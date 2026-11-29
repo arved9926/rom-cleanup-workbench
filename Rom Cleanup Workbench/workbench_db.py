@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS platforms (
     files INTEGER,
     games INTEGER,
     marked INTEGER,
-    problematic INTEGER,
+    problematic INTEGER,  -- unused since 2026-11-29: the problem detection was removed
     summary_key TEXT,
     config_json TEXT,
     no_games INTEGER NOT NULL DEFAULT 0,
@@ -143,7 +143,6 @@ class PlatformRow:
     files: int | None = None
     games: int | None = None
     marked: int | None = None
-    problematic: int | None = None
     summary_key: str | None = None
     has_own_config: bool = False
     removed: int | None = None
@@ -259,11 +258,11 @@ class Collection:
 
     def platform(self, folder: str) -> PlatformRow:
         row = self._db.execute(
-            "SELECT folder, last_scan, files, games, marked, problematic, summary_key, config_json, removed "
+            "SELECT folder, last_scan, files, games, marked, summary_key, config_json, removed "
             "FROM platforms WHERE folder = ?", (folder,)).fetchone()
         if row is None:
             return PlatformRow(folder)
-        return PlatformRow(*row[:7], has_own_config=row[7] is not None, removed=row[8])
+        return PlatformRow(*row[:6], has_own_config=row[6] is not None, removed=row[7])
 
     # Facts of a scan --------------------------------------------------------------------------
 
@@ -736,13 +735,12 @@ class Collection:
 
     # Summary for the overview ------------------------------------------------------------------
 
-    def save_summary(self, folder: str, games: int, marked: int, problematic: int, removed: int | None = None,
-                     *, key: str) -> None:
+    def save_summary(self, folder: str, games: int, marked: int, removed: int | None = None, *, key: str) -> None:
         """The numbers of the overview, with the settings (key) they were computed with."""
         platform_id = self._platform_id(folder)
         with self._db:
-            self._db.execute("UPDATE platforms SET games = ?, marked = ?, problematic = ?, removed = ?, "
-                             "summary_key = ? WHERE id = ?", (games, marked, problematic, removed, key, platform_id))
+            self._db.execute("UPDATE platforms SET games = ?, marked = ?, removed = ?, "
+                             "summary_key = ? WHERE id = ?", (games, marked, removed, key, platform_id))
 
     # A platform's own configuration -----------------------------------------------------------
 
@@ -763,7 +761,7 @@ class Collection:
                               "gamelist_files"):
                     self._db.execute(f"DELETE FROM {table} WHERE platform_id = ?", (platform_id,))
                 self._db.execute("UPDATE platforms SET last_scan = NULL, files = NULL, games = NULL, marked = NULL, "
-                                 "problematic = NULL, removed = NULL, summary_key = NULL WHERE id = ?",
+                                 "removed = NULL, summary_key = NULL WHERE id = ?",
                                  (platform_id,))
             self._db.execute("UPDATE platforms SET no_games = ? WHERE id = ?", (int(no_games), platform_id))
 
@@ -803,12 +801,11 @@ def config_key(config: Config) -> str:
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def summary_of(results: list[GroupResult]) -> tuple[int, int, int, int]:
-    """Games, marked files, problematic games and games of which nothing remains, as the overview shows them."""
+def summary_of(results: list[GroupResult]) -> tuple[int, int, int]:
+    """Games, marked files and games of which nothing remains, as the overview shows them."""
     from rom_cleanup_workbench import removes_whole_game
 
     return (len(results), sum(len(result.marked) for result in results),
-            sum(1 for result in results if result.problems),
             sum(1 for result in results if removes_whole_game(result)))
 
 
@@ -1170,12 +1167,11 @@ def prefer_known_twin(results: list[GroupResult], info: dict[str, dict]) -> None
     The rules chose by save file and name; a copy the gamelist knows more about takes the place of a
     kept copy without a save file.
     """
-    from rom_cleanup_workbench import Note, find_problems, save_file_stem
+    from rom_cleanup_workbench import Note, save_file_stem
 
     for result in results:
         saves = {save_file_stem(entry.path).casefold() for entry in result.keep
                  if save_file_stem(entry.path) is not None}
-        changed = False
         for twin in list(result.marked):
             note = next((note for note in twin.notes if getattr(note, "kind", None) == "identical"
                          and note.values.get("twin")), None)
@@ -1194,9 +1190,6 @@ def prefer_known_twin(results: list[GroupResult], info: dict[str, dict]) -> None
                     if (other is not keeper and getattr(other_note, "kind", None) == "identical"
                             and other_note.values.get("twin") and other_note.values.get("names") == keeper.path.name):
                         other.notes[index] = Note("identical", names=twin.path.name, twin=True)
-            changed = True
-        if changed:
-            result.problems = find_problems(result.keep, result.marked)
 
 
 def apply_played(results: list[GroupResult], info: dict[str, dict], prefer: bool) -> None:
@@ -1206,7 +1199,7 @@ def apply_played(results: list[GroupResult], info: dict[str, dict], prefer: bool
     game, the favorite (else the file played longest, else most often) is kept; if the rules kept
     a single other file, that one gives way. Save files follow the kept file of their name.
     """
-    from rom_cleanup_workbench import Note, _has_note, find_problems, save_file_stem
+    from rom_cleanup_workbench import Note, _has_note, save_file_stem
 
     for result in results:
         if prefer:
@@ -1236,7 +1229,6 @@ def apply_played(results: list[GroupResult], info: dict[str, dict], prefer: bool
                         result.marked.remove(save)
                         save.notes[:] = [note for note in save.notes if getattr(note, "kind", None) != "save_orphan"]
                         result.keep.append(save)
-                    result.problems = find_problems(result.keep, result.marked)
         for entry in result.marked:
             if is_played(info.get(entry.path.name)) and not _has_note(entry.notes, "played_marked"):
                 entry.notes.append(Note("played_marked"))
@@ -1274,7 +1266,6 @@ class OverviewRow:
     files: int | None = None
     games: int | None = None
     marked: int | None = None
-    problematic: int | None = None
     last_scan: str | None = None
     has_own_config: bool = False
     has_games: bool = True  # False: not a single game file in the folder (side files do not count)
@@ -1310,7 +1301,7 @@ def _overview_row(collection: "Collection", directory: Path, config: Config) -> 
         collection.save_summary(name, *summary_of(results), key=key)
         row = collection.platform(name)
     record = collection.gamelist_record(name)
-    return OverviewRow(name, state, row.files, row.games, row.marked, row.problematic,
+    return OverviewRow(name, state, row.files, row.games, row.marked,
                        row.last_scan, row.has_own_config, has_game_files(stamps),
                        None if state == NOT_SCANNED else collection.info_count(name),
                        None if record is None else len(record["problems"]), row.removed)

@@ -283,8 +283,8 @@ def game_summary(result, info_by_rom: dict, ascii: bool = False) -> str:
 
 
 def heading_note(result, info_by_rom: dict, ascii: bool = False) -> str:
-    """The note of a game's heading row: its problems first, then rating, players and year."""
-    return "; ".join([*result.problems, *filter(None, [game_summary(result, info_by_rom, ascii)])])
+    """The note of a game's heading row: rating, players and year."""
+    return game_summary(result, info_by_rom, ascii)
 
 
 def file_notes(entry, info_by_rom: dict) -> list:

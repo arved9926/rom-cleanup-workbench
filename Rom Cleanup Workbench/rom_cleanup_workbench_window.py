@@ -35,7 +35,7 @@ from tkinter import ttk
 from translations import LANGUAGE_NAMES, current_language, tr
 # The settings file, the views, sizes and folders are shared with the terminal version.
 from workbench_state import (  # noqa: F401  (SETTINGS_PATH and the scope names belong to this module's interface)
-    DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SCOPE_PROBLEMS, SETTINGS_PATH, add_confirmed_saves,
+    DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SETTINGS_PATH, add_confirmed_saves,
     format_kb, load_confirmed_saves, load_hide_empty, load_last_collection, load_list_sort, load_overview_sort,
     load_scope, save_hide_empty, save_last_collection, save_list_sort, save_overview_sort, save_scope,
     load_compact, save_compact,
@@ -645,7 +645,7 @@ class EditPanel:
 class OverviewPanel:
     """The collection: one row per platform folder, in place of the file list. The start page."""
 
-    _NUMERIC = ("files", "games", "marked", "problematic", "removed", "info", "gamelist_problems")
+    _NUMERIC = ("files", "games", "marked", "removed", "info", "gamelist_problems")
     _COLUMNS = (*_NUMERIC, "last_scan", "state")
 
     def __init__(self, window: "ReviewWindow", rows):
@@ -784,13 +784,13 @@ class OverviewPanel:
         texts = {column: [tr(f"overview.{column}")] for column in self._COLUMNS}
         texts["#0"] = [tr("overview.platform"), tr("overview.total")] + [row.folder for row in rows]
         texts["files"].append(_count(999999))
-        for column in ("games", "marked", "problematic", "removed", "info", "gamelist_problems"):
+        for column in ("games", "marked", "removed", "info", "gamelist_problems"):
             texts[column].append(_count(99999))
         texts["last_scan"].append("2026-11-24 13:15")
         texts["state"] += [tr(f"overview.state.{state}") for state in ("not_scanned", "current", "changed",
                                                                         "no_games")]
         for column, values in texts.items():
-            width = max(font.measure(text) for text in values) + (48 if column == "problematic" else 32)
+            width = max(font.measure(text) for text in values) + 32
             self.tree.column(column, width=width, minwidth=width, stretch=column == "#0")
 
     def selected(self) -> str | None:
@@ -1477,7 +1477,6 @@ class ReviewWindow:
         self.tree.tag_configure("moved", background=_MOVED)
         self.tree.tag_configure("striped", background=_DARK_GRAY)
         self.tree.tag_configure("game", font=self.bold_font)
-        self.tree.tag_configure("problem", font=self.bold_font)
         self.tree.tag_configure("keep", font=self.bold_font, foreground=_KEEP_TEXT)
         self.tree.tag_configure("marked", foreground=_MARKED_TEXT)
         self.tree.tag_configure("separator", foreground=_LINE_COLOR)
@@ -1947,7 +1946,7 @@ class ReviewWindow:
             self.tree.insert(
                 "", "end", group_id, text=self._heading(result), open=not compact,
                 values=(self._heading_note(result), "", self._genre_label(result)),
-                tags=self._tags(group_id, "problem" if result.problems else "game"),
+                tags=self._tags(group_id, "game"),
             )
             self._fill_group(result)
         self._restore_selection(selection)
@@ -1956,8 +1955,8 @@ class ReviewWindow:
         if self.root.focus_get() is not self.search_entry and not self._list_locked():
             self.tree.focus_set()
 
-    def _scope_flags(self) -> tuple[bool, bool, str, bool]:
-        """Translates the choice into the values only_problems, show_all, pattern and only_removed of the Review."""
+    def _scope_flags(self) -> tuple[bool, str, bool]:
+        """Translates the choice into the values show_all, pattern and only_removed of the Review."""
         from workbench_state import scope_flags
 
         return scope_flags(self.scope.get(), self.search.get())

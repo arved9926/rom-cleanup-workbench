@@ -696,7 +696,7 @@ class OverviewScreen(Screen):
         rows = [row for row in self.rows.values() if row.has_games or not hide]
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
-    _SORTABLE = ("platform", "files", "games", "marked", "problematic", "removed", "info", "gamelist_problems")
+    _SORTABLE = ("platform", "files", "games", "marked", "removed", "info", "gamelist_problems")
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         """A click on a column heading sorts by it; a second click turns the order round."""
@@ -760,7 +760,7 @@ class OverviewScreen(Screen):
         box = self.query_one("#overview-hide", Checkbox)
         box.value = not box.value
 
-    _NUMBERS = ("files", "games", "marked", "problematic", "removed", "info", "gamelist_problems")
+    _NUMBERS = ("files", "games", "marked", "removed", "info", "gamelist_problems")
 
     def _cells(self, row) -> list[Text]:
         # "changed" in yellow: the platform should be scanned again.
@@ -1570,7 +1570,6 @@ class WorkbenchApp(App):
         Binding("1", "choose_view(0)", show=False),
         Binding("2", "choose_view(1)", show=False),
         Binding("3", "choose_view(2)", show=False),
-        Binding("4", "choose_view(3)", show=False),
         # Priority: Textual hands each key to the focused widget as soon as it arrives and only later
         # looks at the normal bindings. "/" must move the focus at once, or the letters typed right
         # after it (fast, pasted or sent by tmux) would still reach the list. In the field itself
@@ -1767,7 +1766,7 @@ class WorkbenchApp(App):
         self._visible = []
         review = self.review
         flags = scope_flags(self.scope, self.pattern)
-        if review.nothing_to_do() and not flags[1]:
+        if review.nothing_to_do() and not flags[0]:
             self._show_nothing_to_do(True)
             self._set_status(tr("window.nothing_to_do_status"))
             return
