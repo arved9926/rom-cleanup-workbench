@@ -246,7 +246,13 @@ def read_gamelist(path: Path, directory: Path, rom_names, any_rom: bool = False)
     rom_names = set(rom_names)
     result = Gamelist()
     try:
-        root = ET.parse(path).getroot()
+        # In pieces: parsing a large file in one call would hold Python's lock for seconds, and a
+        # window waiting for a thread doing this would freeze meanwhile.
+        parser = ET.XMLParser()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(256 * 1024), b""):
+                parser.feed(chunk)
+        root = parser.close()
     except ET.ParseError as error:
         result.unreadable = True
         result.problems.append(Report(XML_ERROR, Path(path).name, error.position[0]))

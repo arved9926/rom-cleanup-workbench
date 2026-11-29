@@ -158,9 +158,13 @@ class EnrichPlan:
     def message(self) -> str:
         """The dry run: per platform what would be filled, the matches by name to look at, what is left out."""
         lines = [tr("enrich.question", donor=self.donor, games=self.games(), fields=self.fields(), media=self.media())]
+        empty = []
         for platform in self.platforms:
             if platform.problem:
                 lines.append(tr("enrich.platform_skipped", platform=platform.directory.name, reason=platform.problem))
+                continue
+            if not platform.matches:
+                empty.append(platform.directory.name)  # one line for all of these, at the end
                 continue
             steps = platform.steps()
             lines.append(tr("enrich.platform", platform=platform.directory.name, donor=platform.donor.name,
@@ -173,6 +177,8 @@ class EnrichPlan:
             if len(by_name) > 40:
                 shown.append(tr("enrich.more", count=len(by_name) - 40))
             lines.append(tr("enrich.by_name") + "\n" + "\n".join(shown))
+        if empty:
+            lines.append(tr("enrich.no_match", names=", ".join(empty)))
         if self.unpaired:
             lines.append(tr("enrich.unpaired", names=", ".join(self.unpaired)))
         return "\n\n".join(lines)
@@ -341,27 +347,34 @@ def apply_enrich(plan: EnrichPlan, progress=None) -> EnrichOutcome:
             if platform.problem or not platform.matches:
                 continue
             source = f"{plan.donor.name}/{platform.donor.name}"
-            for match in platform.matches:
-                copied = []
-                for category, file, target in match.media:
-                    destination = platform.directory / target
-                    try:
-                        if destination.exists():
-                            continue
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(file, destination)
-                        copied.append((category, target))
-                    except OSError as error:
-                        outcome.errors.append(f"{platform.directory.name}/{target}: {error}")
-                if match.values or match.genreid is not None or copied:
-                    collection.enrich(platform.directory.name, match.rom, match.values, match.genreid, copied,
-                                      f"{source}/{match.donor_rom}")
-                    outcome.games += 1
-                    outcome.fields += len(match.values) + (match.genreid is not None)
-                    outcome.media += len(copied)
-                done += 1
-                if progress:
-                    progress(done, total)
+            with collection._db:  # one transaction per platform
+                _apply_platform(collection, platform, source, outcome, progress, total, done)
+            done += len(platform.matches)
             if platform.directory not in outcome.changed:
                 outcome.changed.append(platform.directory)
     return outcome
+
+
+def _apply_platform(collection, platform, source: str, outcome, progress, total: int, done: int) -> None:
+    """One platform of the enrichment: copies its media and fills its entries."""
+    for match in platform.matches:
+        copied = []
+        for category, file, target in match.media:
+            destination = platform.directory / target
+            try:
+                if destination.exists():
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(file, destination)
+                copied.append((category, target))
+            except OSError as error:
+                outcome.errors.append(f"{platform.directory.name}/{target}: {error}")
+        if match.values or match.genreid is not None or copied:
+            collection.enrich(platform.directory.name, match.rom, match.values, match.genreid, copied,
+                              f"{source}/{match.donor_rom}")
+            outcome.games += 1
+            outcome.fields += len(match.values) + (match.genreid is not None)
+            outcome.media += len(copied)
+        done += 1
+        if progress:
+            progress(done, total)

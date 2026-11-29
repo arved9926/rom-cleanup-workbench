@@ -74,6 +74,7 @@ _MAX_FONT_SIZE = 32
 _MIN_WIDTH = 800  # Below this, the rows above and below the list overlap.
 _MIN_HEIGHT = 400
 _FILTER_MIN_CHARS = 16
+_LONG_QUESTION_LINES = 12  # from this many lines on, a question's text scrolls
 _DELETE_REDRAW_S = 0.05
 _CELL_GAP = "  "  # Treeview cells have no padding: Keeps the right-aligned size away from the note.
 _SEARCH_DELAY_MS = 200  # Rebuilding a long list on every keystroke would make typing sluggish.
@@ -2683,9 +2684,25 @@ class ReviewWindow:
         dot.create_oval(2, 2, 20, 20, fill=colors.get(kind, _GREEN), outline="")
         dot.grid(row=0, column=0, sticky="nw", padx=(0, 12), pady=(4, 0))
         ttk.Label(frame, text=title, font=self.bold_font).grid(row=0, column=1, sticky="w")
-        body = ttk.Label(frame, text=message, justify="left")
-        body.grid(row=1, column=1, sticky="ew", pady=(12, 24))
-        frame.bind("<Configure>", lambda event: body.configure(wraplength=max(event.width - 120, 200)))
+        if message.count("\n") >= _LONG_QUESTION_LINES:
+            # A long text (the dry run of enriching, say) scrolls, so that the buttons stay visible below it.
+            box = ttk.Frame(frame)
+            box.grid(row=1, column=1, sticky="nsew", pady=(12, 24))
+            box.columnconfigure(0, weight=1)
+            box.rowconfigure(0, weight=1)
+            frame.rowconfigure(1, weight=1)
+            body = tk.Text(box, wrap="word", background=_BLACK, foreground="#ffffff", relief="flat",
+                           highlightthickness=0, font=tkfont.nametofont("TkDefaultFont"), height=8)
+            scrollbar = ttk.Scrollbar(box, orient="vertical", command=body.yview)
+            body.configure(yscrollcommand=scrollbar.set)
+            body.insert("1.0", message)
+            body.configure(state="disabled")
+            body.grid(row=0, column=0, sticky="nsew")
+            scrollbar.grid(row=0, column=1, sticky="ns")
+        else:
+            body = ttk.Label(frame, text=message, justify="left")
+            body.grid(row=1, column=1, sticky="ew", pady=(12, 24))
+            frame.bind("<Configure>", lambda event: body.configure(wraplength=max(event.width - 120, 200)))
         row = ttk.Frame(frame)
         row.grid(row=2, column=1, sticky="w")
         answer = tk.IntVar(self.root, -1)
