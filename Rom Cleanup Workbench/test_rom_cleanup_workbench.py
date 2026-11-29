@@ -1580,6 +1580,15 @@ class OverviewWindowBase(CollectionDatabaseBase):
         self.write("nes", "Title (Japan).nes", b"jap")
         self.write("snes", "Game (USA).sfc", b"g")
 
+    def finish(self, window):
+        """Waits until merge, enrich or F12 for all platforms are done in the background."""
+        deadline = time.monotonic() + 10
+        while window._busy is not None and time.monotonic() < deadline:
+            window.root.update()
+            time.sleep(0.01)
+        self.assertIsNone(window._busy)
+        window.root.update()
+
 
 class OverviewWindowTests(OverviewWindowBase):
 
@@ -2144,6 +2153,38 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
 
 
 class OverviewTerminalTests(OverviewTerminalBase):
+
+    async def test_long_work_shows_its_progress_at_the_bottom_of_the_overview(self):
+        import threading
+
+        from textual.widgets import ProgressBar
+
+        app = self.app(self.roms)
+        release, results = threading.Event(), []
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            screen = app.screen
+
+            def work(report):
+                report("Step 3 of 10", 3, 10)
+                release.wait(10)
+                return "done"
+
+            app._in_background(screen, work, lambda result, error: results.append((result, error)))
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if self.text_of(screen, "#overview-status") == "Step 3 of 10":
+                    break
+            bar = screen.query_one("#overview-progress", ProgressBar)
+            self.assertEqual(self.text_of(screen, "#overview-status"), "Step 3 of 10")
+            self.assertTrue(bar.display)
+            self.assertEqual((bar.progress, bar.total), (3, 10))
+            self.assertTrue(app.deleting)
+            release.set()
+            await self.settle(app, pilot)
+            self.assertEqual(results, [("done", None)])
+            self.assertFalse(bar.display)
+            self.assertFalse(app.deleting)
 
     async def test_i_enriches_from_another_roms_folder(self):
         import workbench_db
@@ -8172,21 +8213,56 @@ class CleanupAllTests(OverviewWindowBase):
         window.open_folder(self.roms)
         with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=False) as ask:
             window.confirm_delete()
+            self.finish(window)
         self.assertIn("Clean up 2 platform(s)", ask.call_args.args[1])
         self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
         with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True), \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.confirm_delete()
+            self.finish(window)
         self.assertEqual(info.call_args.args[1], "2 file(s) deleted.\n1 file(s) renamed.")
         self.assertFalse((self.roms / "nes" / "Title (Japan).nes").exists())
         self.assertIsNotNone(window.overview_panel)
         self.assertEqual(window.overview_panel.tree.item("nes", "values")[2], "0")  # nothing marked any more
+
+    def test_long_work_shows_its_progress_at_the_bottom_and_keeps_the_window_open(self):
+        import threading
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        release, results = threading.Event(), []
+
+        def work(report):
+            report("Step 3 of 10", 3, 10)
+            release.wait(10)
+            return "done"
+
+        window._in_background(work, lambda result, error: results.append((result, error)), writing=True)
+        deadline = time.monotonic() + 5
+        while window.status.get() != "Step 3 of 10" and time.monotonic() < deadline:
+            window.root.update()
+            time.sleep(0.01)
+        self.assertEqual(window.status.get(), "Step 3 of 10")  # the window answers while the work runs
+        self.assertEqual(window.bottom_progress.winfo_manager(), "place")
+        self.assertEqual(str(window.bottom_progress.place_info()["in"]), str(window.status_label))
+        self.assertEqual(float(window.bottom_progress.cget("value")), 3)
+        self.assertFalse(window._overview_keys_work())
+        with mock.patch.object(window.root, "destroy") as destroy:
+            window.close()
+        destroy.assert_not_called()
+        self.assertEqual(window.status.get(), "Please wait: files are being moved or deleted.")
+        release.set()
+        self.finish(window)
+        self.assertEqual(results, [("done", None)])
+        self.assertEqual(window.bottom_progress.winfo_manager(), "")
+        self.assertTrue(window._overview_keys_work())
 
     def test_f12_with_nothing_to_do_says_so(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)  # nothing scanned yet
         with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.confirm_delete()
+            self.finish(window)
         self.assertIn("No scanned platform has anything to delete or rename.", info.call_args.args[1])
         self.assertIn("Left alone, never scanned: gb, nes, snes", info.call_args.args[1])
 
@@ -8324,6 +8400,7 @@ class MergePlatformsTests(OverviewWindowBase):
         with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", side_effect=[True, False]) as ask, \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window._merge_key()
+            self.finish(window)
         self.assertIn("Merge famicom into nes?", ask.call_args_list[0].args[1])
         self.assertIn("gamelist.xml", ask.call_args_list[1].args[1])  # then: write the gamelist.xml anew?
         self.assertIn("famicom merged into nes: 4 file(s) moved, 2 deleted, 1 renamed.", info.call_args.args[1])
@@ -8459,6 +8536,7 @@ class EnrichTests(OverviewWindowBase):
         with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", side_effect=[True, False]) as ask, \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.folder_chosen(self.donor)
+            self.finish(window)
         self.assertIn("Enrich from", ask.call_args_list[0].args[1])
         self.assertIn("gamelist.xml", ask.call_args_list[1].args[1])  # then: write the gamelist.xml anew?
         self.assertIn("3 game(s) enriched", info.call_args.args[1])

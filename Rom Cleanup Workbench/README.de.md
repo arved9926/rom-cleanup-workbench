@@ -254,6 +254,8 @@ In ES-DE und RetroPie sind `nes` und `famicom` eigene Systeme: Nach dem Zusammen
 
 Für die Herkunft der Felder bekommt die Datenbank eine neue Spalte (Version 6); ältere Programmversionen öffnen sie danach nicht mehr.
 
+**Fortschritt.** `F12` für alle Plattformen, das Zusammenführen und das Ergänzen arbeiten im Hintergrund: Die Zeile unten zeigt, was gerade geschieht (etwa `Prüfe die Dateien zum Zusammenführen: 120 von 900` oder `Führe zusammen: 450 von 900 Dateien`), daneben ein Fortschrittsbalken. Das Fenster bleibt dabei bedienbar, die Übersicht ist aber gesperrt. Solange Dateien verschoben oder gelöscht werden, lässt sich das Fenster nicht schließen; die Zeile unten sagt dann `Bitte warten`. In der Terminal-Version steht der Balken unter der Statuszeile der Übersicht.
+
 **Ordner ohne Spiele.** Ein Ordner wie `bios` oder `saves` enthält keine Spiele. `n` kennzeichnet den markierten Ordner als `keine Spiele`: Er wird weder gescannt (auch nicht von `Alle scannen` und `--scan-all`) noch geöffnet, zählt nicht in der Summe, und `Leere ausblenden` blendet ihn aus. Was die Datenbank über ihn wusste, wird gelöscht. Ein zweites `n` hebt das wieder auf; der Ordner ist dann `nicht gescannt`. Einen Knopf dafür gibt es bewusst nicht.
 
 **Änderungen von Hand** (`k`/`x`) bleiben gespeichert, auch nach dem Schließen, bis du ausführst oder die Plattform neu scannst. Ändert sich eine Datei, verfällt ihre Änderung von Hand.

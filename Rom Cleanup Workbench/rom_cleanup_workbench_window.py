@@ -808,7 +808,7 @@ class OverviewPanel:
 
     def open(self, rescan: bool = False, full: bool = False) -> None:
         folder = self.selected()
-        if folder is None or self.window._batch is not None:
+        if folder is None or (self.window._batch is not None or self.window._busy is not None):
             return
         if self.rows[folder].state == "no_games":  # never scanned, never opened
             self.window.status.set(tr("overview.no_games_locked", platform=folder))
@@ -820,7 +820,7 @@ class OverviewPanel:
         from workbench_db import toggle_no_games
 
         folder = self.selected()
-        if folder is None or self.window._batch is not None:
+        if folder is None or (self.window._batch is not None or self.window._busy is not None):
             return
         self.rows[folder] = toggle_no_games(self.window.collection_root, folder, self.window.config_loader())
         self._fill()
@@ -864,6 +864,7 @@ class ReviewWindow:
         self._batch = None  # the running scan of all platforms: (queue, cancel flag)
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
         self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
+        self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
         # The roms folder of the collection; None while a folder is open on its own.
         self.collection_root = None
         self.config_loader = config_loader
@@ -1130,7 +1131,7 @@ class ReviewWindow:
         from workbench_db import ScanCancelled, scan_all
 
         panel = self.overview_panel
-        if panel is None or self._batch is not None:
+        if panel is None or self._batch is not None or self._busy is not None:
             return
         answer, cancel, state = queue.Queue(), threading.Event(), {"rows": queue.Queue()}
         self._batch = (answer, cancel)
@@ -1482,6 +1483,8 @@ class ReviewWindow:
         self.nothing_font.configure(size=self.font_size * _NOTHING_TO_DO_SCALE)
         self.nothing_label = ttk.Label(middle, text=tr("window.nothing_to_do"), font=self.nothing_font)
         self.progress_bar = ttk.Progressbar(middle, orient="horizontal", mode="determinate")
+        # Merge, enrich and F12 for all platforms: the progress at the bottom, in the green row.
+        self.bottom_progress = ttk.Progressbar(self.root, orient="horizontal", mode="determinate")
         # Tags created earlier take precedence: A moved file stays brown even inside a stripe.
         self.tree.tag_configure("moved", background=_MOVED)
         self.tree.tag_configure("striped", background=_DARK_GRAY)
@@ -1568,9 +1571,9 @@ class ReviewWindow:
             self._on_escape()
 
     def _overview_keys_work(self) -> bool:
-        """The overview is shown and nothing lies on top of it."""
+        """The overview is shown, nothing lies on top of it, and no merge, enrichment or cleanup is running."""
         return (self.overview_panel is not None and self.settings_panel is None and self.folder_panel is None
-                and self.keys_panel is None and not self._questions)
+                and self.keys_panel is None and not self._questions and self._busy is None)
 
     # The keys ---------------------------------------------------------------------------------
 
@@ -2278,57 +2281,109 @@ class ReviewWindow:
         self.show_review(self.review)
         self._offer_gamelist()
 
+    # Long work in the background, with the progress at the bottom -------------------------------
+
+    def _in_background(self, work, finished, writing: bool = False) -> None:
+        """Runs work(report) in a thread, so that the window keeps answering and redrawing.
+
+        report(text, done, total) shows the progress at the bottom, in the green row, with a bar.
+        finished(result, error) follows in the main thread. writing: files are moved or deleted, so
+        the window cannot be closed meanwhile. Tk is only touched here, never in the thread.
+        """
+        answer, state = queue.Queue(), {}
+        self._busy = "writing" if writing else "reading"
+        panel = self.overview_panel
+        widgets = (panel.buttons + [panel.full_box]) if panel is not None else []
+        for widget in widgets:
+            widget.state(["disabled"])
+        bar = self.bottom_progress
+        bar.configure(mode="indeterminate", value=0, maximum=100)
+        bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
+        bar.lift()
+        bar.start(15)  # moves until the first figures arrive
+
+        def report(text: str, done: int, total: int) -> None:
+            state["now"] = (text, done, total)
+
+        def run() -> None:
+            try:
+                answer.put((work(report), None))
+            except Exception as error:  # every error must reach the window
+                answer.put((None, str(error) or type(error).__name__))
+
+        def poll() -> None:
+            try:
+                result, error = answer.get_nowait()
+            except queue.Empty:
+                if "now" in state:
+                    text, done, total = state["now"]
+                    self.status.set(text)
+                    if str(bar.cget("mode")) != "determinate":
+                        bar.stop()
+                        bar.configure(mode="determinate")
+                    bar.configure(value=done, maximum=max(total, 1))
+                self.root.after(100, poll)
+                return
+            self._busy = None
+            bar.stop()
+            bar.place_forget()
+            for widget in widgets:
+                if widget.winfo_exists():
+                    widget.state(["!disabled"])
+            self._enable_gc_when_idle()
+            finished(result, error)
+
+        gc.disable()  # as for the analysis: Tk objects must not be collected in the worker thread
+        worker = threading.Thread(target=run, daemon=True)
+        self._workers.append(worker)
+        worker.start()
+        self.root.after(100, poll)
+
     def cleanup_all(self) -> None:
         """F12 in the overview: the cleanup of every scanned platform, after one question."""
         from workbench_db import cleanup_plan, run_cleanup
 
-        panel = self.overview_panel
+        root = self.collection_root
         try:
-            plan = cleanup_plan(self.collection_root, self.config_loader())
+            config = self.config_loader()
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
             return
-        if not plan.platforms:
-            message = "\n\n".join([tr("cleanup_all.nothing"), *plan.left_alone()])
-            messagebox.showinfo(tr("cleanup_all.title"), message, parent=self.root)
-            return
-        if not messagebox.askyesno(tr("cleanup_all.title"), plan.message(), icon="warning", default="no",
-                                   parent=self.root):
-            return
-        last_redraw = 0.0
 
-        def report(platform, number, count, done, total) -> None:
-            nonlocal last_redraw
-            now = time.monotonic()
-            if done not in (0, total) and now - last_redraw < _DELETE_REDRAW_S:
+        def planned(plan, error) -> None:
+            if error is not None:
+                messagebox.showerror(tr("window.analysis_failed_title"), error, parent=self.root)
                 return
-            last_redraw = now
-            self.status.set(tr("cleanup_all.progress", platform=platform, number=number, count=count,
-                               done=done, total=total))
-            self.progress_bar.configure(value=done, maximum=max(total, 1))
-            self.root.update_idletasks()
+            self.status.set("")
+            if not plan.platforms:
+                message = "\n\n".join([tr("cleanup_all.nothing"), *plan.left_alone()])
+                messagebox.showinfo(tr("cleanup_all.title"), message, parent=self.root)
+                return
+            if not messagebox.askyesno(tr("cleanup_all.title"), plan.message(), icon="warning", default="no",
+                                       parent=self.root):
+                return
+            self._in_background(lambda report: run_cleanup(plan, lambda platform, number, count, done, total: report(
+                tr("cleanup_all.progress", platform=platform, number=number, count=count, done=done, total=total),
+                done, total)), cleaned, writing=True)
 
-        # In the main thread, as F12 in a platform: nothing can start a scan or close the window meanwhile.
-        for widget in panel.buttons + [panel.full_box]:
-            widget.state(["disabled"])
-        self.progress_bar.configure(value=0, maximum=1)
-        self.progress_bar.place(in_=panel.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
-        self.progress_bar.lift()
-        try:
-            outcome = run_cleanup(plan, report)
-        finally:
-            self.progress_bar.place_forget()
-            for widget in panel.buttons + [panel.full_box]:
-                widget.state(["!disabled"])
-        if outcome.errors:
-            self.had_errors = True
-            messagebox.showwarning(tr("window.partly_deleted_title"),
-                                   tr("window.partly_deleted", count=outcome.deleted, errors="\n".join(outcome.errors)),
-                                   parent=self.root)
-        else:
-            messagebox.showinfo(tr("window.deleted_title"), outcome.message(), parent=self.root)
-        self._offer_gamelists(outcome.gamelists)
-        self.show_overview()
+        def cleaned(outcome, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                messagebox.showerror(tr("window.partly_deleted_title"), error, parent=self.root)
+                self.show_overview()
+                return
+            if outcome.errors:
+                self.had_errors = True
+                messagebox.showwarning(tr("window.partly_deleted_title"),
+                                       tr("window.partly_deleted", count=outcome.deleted,
+                                          errors="\n".join(outcome.errors)), parent=self.root)
+            else:
+                messagebox.showinfo(tr("window.deleted_title"), outcome.message(), parent=self.root)
+            self._offer_gamelists(outcome.gamelists)
+            self.show_overview()
+
+        self._in_background(lambda report: cleanup_plan(root, config, lambda platform, number, count: report(
+            tr("cleanup_all.planning", platform=platform, number=number, count=count), number, count)), planned)
 
     def _offer_gamelists(self, folders) -> None:
         """After cleaning up all platforms: one question for every gamelist.xml that names deleted files."""
@@ -2372,55 +2427,44 @@ class ReviewWindow:
         if Path(donor).resolve() == root.resolve():
             messagebox.showinfo(tr("enrich.title"), tr("enrich.same_folder"), parent=self.root)
             return
-        panel = self.overview_panel
-        last_redraw = 0.0
-
-        def show(text: str, done: int, total: int) -> None:
-            nonlocal last_redraw
-            now = time.monotonic()
-            if done not in (0, total) and now - last_redraw < _DELETE_REDRAW_S:
-                return
-            last_redraw = now
-            self.status.set(text)
-            self.progress_bar.configure(value=done, maximum=max(total, 1))
-            self.root.update_idletasks()
-
-        def run(work):
-            # In the main thread, as deleting: nothing can start a scan or close the window meanwhile.
-            for widget in panel.buttons + [panel.full_box]:
-                widget.state(["disabled"])
-            self.progress_bar.configure(value=0, maximum=1)
-            self.progress_bar.place(in_=panel.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
-            self.progress_bar.lift()
-            try:
-                return work()
-            finally:
-                self.progress_bar.place_forget()
-                for widget in panel.buttons + [panel.full_box]:
-                    widget.state(["!disabled"])
-
         try:
-            plan = run(lambda: enrich_plan(root, donor, self.config_loader(), lambda platform, done, total: show(
-                tr("enrich.reading", platform=platform, done=done, total=total), done, total)))
+            config = self.config_loader()
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("enrich.title"), str(error), parent=self.root)
             return
-        if not plan.games():
-            messagebox.showinfo(tr("enrich.title"), tr("enrich.nothing") + "\n\n" + plan.message().split("\n\n", 1)[-1],
-                                parent=self.root)
-            return
-        if not messagebox.askyesno(tr("enrich.title"), plan.message(), default="no", parent=self.root):
-            return
-        outcome = run(lambda: apply_enrich(plan, lambda done, total: show(
-            tr("enrich.progress", done=done, total=total), done, total)))
-        if outcome.errors:
-            self.had_errors = True
-            messagebox.showwarning(tr("enrich.title"), outcome.message(), parent=self.root)
-        else:
-            messagebox.showinfo(tr("enrich.title"), outcome.message(), parent=self.root)
-        self.show_overview()
-        self.status.set(outcome.message().split("\n")[0])
-        self._offer_enriched_gamelists(outcome.changed)
+
+        def planned(plan, error) -> None:
+            self.status.set("")
+            if error is not None:
+                messagebox.showerror(tr("enrich.title"), error, parent=self.root)
+                return
+            if not plan.games():
+                messagebox.showinfo(tr("enrich.title"),
+                                    tr("enrich.nothing") + "\n\n" + plan.message().split("\n\n", 1)[-1],
+                                    parent=self.root)
+                return
+            if not messagebox.askyesno(tr("enrich.title"), plan.message(), default="no", parent=self.root):
+                return
+            self._in_background(lambda report: apply_enrich(plan, lambda done, total: report(
+                tr("enrich.progress", done=done, total=total), done, total)), enriched, writing=True)
+
+        def enriched(outcome, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                messagebox.showerror(tr("enrich.title"), error, parent=self.root)
+                self.show_overview()
+                return
+            if outcome.errors:
+                self.had_errors = True
+                messagebox.showwarning(tr("enrich.title"), outcome.message(), parent=self.root)
+            else:
+                messagebox.showinfo(tr("enrich.title"), outcome.message(), parent=self.root)
+            self.show_overview()
+            self.status.set(outcome.message().split("\n")[0])
+            self._offer_enriched_gamelists(outcome.changed)
+
+        self._in_background(lambda report: enrich_plan(root, donor, config, lambda platform, done, total: report(
+            tr("enrich.reading", platform=platform, done=done, total=total), done, total)), planned)
 
     def _offer_enriched_gamelists(self, folders) -> None:
         from workbench_db import writable_entries, write_gamelist
@@ -2457,57 +2501,46 @@ class ReviewWindow:
         self.merge_platforms(source, folder)
 
     def merge_platforms(self, source: str, target: str) -> None:
-        """Asks with everything the merge does, then moves the files and the database entries."""
+        """Checks in the background, asks with everything the merge does, then moves files and entries."""
         from workbench_db import merge_plan, run_merge
 
         root = self.collection_root
-        try:
-            plan = merge_plan(root, root / source, root / target)
-        except OSError as error:
-            messagebox.showerror(tr("merge.title"), str(error), parent=self.root)
-            return
-        if plan.problem:
-            messagebox.showinfo(tr("merge.title"), plan.problem, parent=self.root)
-            return
-        if not messagebox.askyesno(tr("merge.title"), plan.message(), icon="warning", default="no",
-                                   parent=self.root):
-            self.status.set(tr("merge.cancelled"))
-            return
-        panel = self.overview_panel
-        last_redraw = 0.0
 
-        def report(done, total) -> None:
-            nonlocal last_redraw
-            now = time.monotonic()
-            if done not in (0, total) and now - last_redraw < _DELETE_REDRAW_S:
+        def planned(plan, error) -> None:
+            self.status.set("")
+            if error is not None:
+                messagebox.showerror(tr("merge.title"), error, parent=self.root)
                 return
-            last_redraw = now
-            self.status.set(tr("merge.progress", done=done, total=total))
-            self.progress_bar.configure(value=done, maximum=max(total, 1))
-            self.root.update_idletasks()
+            if plan.problem:
+                messagebox.showinfo(tr("merge.title"), plan.problem, parent=self.root)
+                return
+            if not messagebox.askyesno(tr("merge.title"), plan.message(), icon="warning", default="no",
+                                       parent=self.root):
+                self.status.set(tr("merge.cancelled"))
+                return
+            self._in_background(lambda report: run_merge(plan, lambda done, total: report(
+                tr("merge.progress", done=done, total=total), done, total)),
+                lambda outcome, error: merged(plan, outcome, error), writing=True)
 
-        # In the main thread, as deleting: nothing can start a scan or close the window meanwhile.
-        for widget in panel.buttons + [panel.full_box]:
-            widget.state(["disabled"])
-        self.progress_bar.configure(value=0, maximum=1)
-        self.progress_bar.place(in_=panel.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
-        self.progress_bar.lift()
-        try:
-            outcome = run_merge(plan, report)
-        finally:
-            self.progress_bar.place_forget()
-            for widget in panel.buttons + [panel.full_box]:
-                widget.state(["!disabled"])
-        message = outcome.message(source, target)
-        if outcome.errors:
-            self.had_errors = True
-            messagebox.showwarning(tr("merge.title"), message, parent=self.root)
-        else:
-            messagebox.showinfo(tr("merge.title"), message, parent=self.root)
-        self.show_overview()
-        self.status.set(message.split("\n")[0])
-        if plan.kept_gamelists:  # the information of both is in the database: one gamelist.xml for the target
-            self.write_gamelist(root / target)
+        def merged(plan, outcome, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                messagebox.showerror(tr("merge.title"), error, parent=self.root)
+                self.show_overview()
+                return
+            message = outcome.message(source, target)
+            if outcome.errors:
+                self.had_errors = True
+                messagebox.showwarning(tr("merge.title"), message, parent=self.root)
+            else:
+                messagebox.showinfo(tr("merge.title"), message, parent=self.root)
+            self.show_overview()
+            self.status.set(message.split("\n")[0])
+            if plan.kept_gamelists:  # the information of both is in the database: one gamelist.xml for the target
+                self.write_gamelist(root / target)
+
+        self._in_background(lambda report: merge_plan(root, root / source, root / target, lambda done, total: report(
+            tr("merge.checking", done=done, total=total), done, total)), planned)
 
     def _offer_gamelist(self) -> None:
         """After a cleanup: a gamelist.xml that names deleted files may be written anew."""
@@ -2630,6 +2663,9 @@ class ReviewWindow:
     def close(self) -> None:
         if self._questions:
             self._answer(self._questions[-1][3])  # The X of the window answers an open question like Esc.
+            return
+        if self._busy == "writing":  # files are being moved or deleted: closing would leave half a job
+            self.status.set(tr("window.busy_writing"))
             return
         if self._may_discard_changes(tr("window.discard_close")):
             self.root.destroy()

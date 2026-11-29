@@ -682,6 +682,7 @@ class OverviewScreen(Screen):
                 yield _plain_radio(switch) if getattr(self.app, "ascii", False) else switch
             yield Button(tr("settings.cancel"), id="overview-cancel", compact=True)
         yield Static("", id="overview-status", markup=False)
+        yield ProgressBar(id="overview-progress", show_eta=False)
 
     def on_mount(self) -> None:
         self.sort_column, self.sort_descending = load_overview_sort(self.app.settings_path)
@@ -691,6 +692,7 @@ class OverviewScreen(Screen):
             table.add_column(tr(f"overview.{column}"), key=column)
         self._show_sort_arrow()
         self.query_one("#overview-cancel", Button).display = False
+        self.query_one("#overview-progress", ProgressBar).display = False
         self._fill(self.message)
         table.focus()
 
@@ -899,10 +901,19 @@ class OverviewScreen(Screen):
 
     def set_scanning(self, scanning: bool) -> None:
         self.scanning = scanning
+        if not scanning:
+            self.query_one("#overview-progress", ProgressBar).display = False
         for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge",
                           "#overview-enrich", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         self.query_one("#overview-cancel", Button).display = scanning
+
+    def show_progress(self, text: str, done: int, total: int) -> None:
+        """Merge, enrich and F12 for all platforms: the step in the status line, the bar below it."""
+        self.show_status(text)
+        bar = self.query_one("#overview-progress", ProgressBar)
+        bar.display = True
+        bar.update(total=max(total, 1), progress=done)
 
     def show_status(self, text: str) -> None:
         self.query_one("#overview-status", Static).update(text)
@@ -2347,49 +2358,72 @@ class WorkbenchApp(App):
 
         self.run_worker(work, thread=True, group="scan-all", exit_on_error=False)
 
+    def _in_background(self, screen: OverviewScreen, work, finished) -> None:
+        """Runs work(report) in a thread; report(text, done, total) shows the progress at the bottom of the
+        overview. finished(result, error) follows in the main thread. Meanwhile the overview is locked."""
+        self.deleting = True
+        screen.set_scanning(True)
+        screen.query_one("#overview-cancel", Button).display = False  # this work is not cancelled halfway
+        last_redraw = 0.0
+
+        def report(text: str, done: int, total: int) -> None:
+            nonlocal last_redraw
+            now = time.monotonic()
+            if done not in (0, total) and now - last_redraw < DELETE_REDRAW:
+                return
+            last_redraw = now
+            self.call_from_thread(screen.show_progress, text, done, total)
+
+        def run() -> None:
+            try:
+                result, error = work(report), None
+            except Exception as problem:  # the overview must not stay locked, whatever happens
+                result, error = None, str(problem) or type(problem).__name__
+            self.call_from_thread(done, result, error)
+
+        def done(result, error) -> None:
+            self.deleting = False
+            if screen.is_attached:
+                screen.set_scanning(False)
+                screen.show_status("")
+            finished(result, error)
+
+        self.run_worker(run, thread=True, group="background", exit_on_error=False)
+
     def cleanup_all(self, screen: OverviewScreen) -> None:
-        """F12 in the overview: asks once, then cleans up every scanned platform in the background."""
-        from workbench_db import cleanup_plan, run_cleanup
+        """F12 in the overview: decides in the background, asks once, then cleans up every scanned platform."""
+        from workbench_db import CleanupOutcome, cleanup_plan, run_cleanup
 
         title = tr("cleanup_all.title")
         try:
-            plan = cleanup_plan(self.collection_root, self.config_loader())
+            config = self.config_loader()
         except (OSError, ValueError) as error:
             self.show_message("error", tr("window.analysis_failed_title"), str(error))
             return
-        if not plan.platforms:
-            self.show_message("info", title, "\n\n".join([tr("cleanup_all.nothing"), *plan.left_alone()]))
-            return
 
-        def answered(yes) -> None:
-            if not yes or self.deleting:
+        def planned(plan, error) -> None:
+            if error is not None:
+                self.show_message("error", tr("window.analysis_failed_title"), error)
                 return
-            self.deleting = True
-            screen.set_scanning(True)
-            screen.query_one("#overview-cancel", Button).display = False  # a deletion is not cancelled halfway
-            last_redraw = 0.0
+            if not plan.platforms:
+                self.show_message("info", title, "\n\n".join([tr("cleanup_all.nothing"), *plan.left_alone()]))
+                return
 
-            def report(platform, number, count, done, total) -> None:
-                nonlocal last_redraw
-                now = time.monotonic()
-                if done not in (0, total) and now - last_redraw < DELETE_REDRAW:
+            def answered(yes) -> None:
+                if not yes or self.deleting:
                     return
-                last_redraw = now
-                self.call_from_thread(screen.show_status, tr("cleanup_all.progress", platform=platform,
-                                                             number=number, count=count, done=done, total=total))
+                self._in_background(screen, lambda report: run_cleanup(
+                    plan, lambda platform, number, count, done, total: report(
+                        tr("cleanup_all.progress", platform=platform, number=number, count=count, done=done,
+                           total=total), done, total)),
+                    lambda outcome, error: self._cleanup_all_finished(
+                        screen, outcome if error is None else CleanupOutcome(errors=[error], gamelists=[])))
 
-            def work() -> None:
-                try:
-                    outcome = run_cleanup(plan, report)
-                except Exception as error:  # the overview must not stay locked, whatever happens
-                    from workbench_db import CleanupOutcome
+            self.ask("warning", title, plan.message(), then=answered)
 
-                    outcome = CleanupOutcome(errors=[str(error) or type(error).__name__], gamelists=[])
-                self.call_from_thread(self._cleanup_all_finished, screen, outcome)
-
-            self.run_worker(work, thread=True, group="cleanup-all", exit_on_error=False)
-
-        self.ask("warning", title, plan.message(), then=answered)
+        self._in_background(screen, lambda report: cleanup_plan(
+            self.collection_root, config, lambda platform, number, count: report(
+                tr("cleanup_all.planning", platform=platform, number=number, count=count), number, count)), planned)
 
     def _donor_chosen(self, folder: Path | None) -> None:
         self.action_overview()
@@ -2398,7 +2432,7 @@ class WorkbenchApp(App):
 
     def enrich_from(self, donor: Path) -> None:
         """The dry run in the background, one question with its result, then the enrichment."""
-        from workbench_enrich import enrich_plan
+        from workbench_enrich import EnrichOutcome, apply_enrich, enrich_plan
 
         screen = self.screen
         root = self.collection_root
@@ -2413,58 +2447,27 @@ class WorkbenchApp(App):
         except (OSError, ValueError) as error:
             self.show_message("error", title, str(error))
             return
-        self.deleting = True
-        screen.set_scanning(True)
-        screen.query_one("#overview-cancel", Button).display = False
 
-        def report(platform, done, total) -> None:
-            self.call_from_thread(screen.show_status, tr("enrich.reading", platform=platform, done=done, total=total))
-
-        def work() -> None:
-            try:
-                plan, error = enrich_plan(root, donor, config, report), None
-            except Exception as problem:  # the overview must not stay locked, whatever happens
-                plan, error = None, str(problem) or type(problem).__name__
-            self.call_from_thread(self._enrich_planned, screen, plan, error)
-
-        self.run_worker(work, thread=True, group="enrich", exit_on_error=False)
-
-    def _enrich_planned(self, screen: OverviewScreen, plan, error: str | None) -> None:
-        self.deleting = False
-        screen.set_scanning(False)
-        screen.show_status("")
-        title = tr("enrich.title")
-        if error is not None:
-            self.show_message("error", title, error)
-            return
-        if not plan.games():
-            self.show_message("info", title, tr("enrich.nothing") + "\n\n" + plan.message().split("\n\n", 1)[-1])
-            return
-
-        def answered(yes) -> None:
-            if not yes or self.deleting:
+        def planned(plan, error) -> None:
+            if error is not None:
+                self.show_message("error", title, error)
                 return
-            from workbench_enrich import apply_enrich
+            if not plan.games():
+                self.show_message("info", title, tr("enrich.nothing") + "\n\n" + plan.message().split("\n\n", 1)[-1])
+                return
 
-            self.deleting = True
-            screen.set_scanning(True)
-            screen.query_one("#overview-cancel", Button).display = False
+            def answered(yes) -> None:
+                if not yes or self.deleting:
+                    return
+                self._in_background(screen, lambda report: apply_enrich(plan, lambda done, total: report(
+                    tr("enrich.progress", done=done, total=total), done, total)),
+                    lambda outcome, error: self._enrich_finished(
+                        screen, outcome if error is None else EnrichOutcome(errors=[error])))
 
-            def report(done, total) -> None:
-                self.call_from_thread(screen.show_status, tr("enrich.progress", done=done, total=total))
+            self.ask("question", title, plan.message(), then=answered)
 
-            def work() -> None:
-                try:
-                    outcome = apply_enrich(plan, report)
-                except Exception as problem:  # the overview must not stay locked, whatever happens
-                    from workbench_enrich import EnrichOutcome
-
-                    outcome = EnrichOutcome(errors=[str(problem) or type(problem).__name__])
-                self.call_from_thread(self._enrich_finished, screen, outcome)
-
-            self.run_worker(work, thread=True, group="enrich", exit_on_error=False)
-
-        self.ask("question", title, plan.message(), then=answered)
+        self._in_background(screen, lambda report: enrich_plan(root, donor, config, lambda platform, done, total: report(
+            tr("enrich.reading", platform=platform, done=done, total=total), done, total)), planned)
 
     def _enrich_finished(self, screen: OverviewScreen, outcome) -> None:
         from workbench_db import writable_entries, write_gamelist
@@ -2497,49 +2500,33 @@ class WorkbenchApp(App):
         self.show_message("warning" if outcome.errors else "info", tr("enrich.title"), message)
 
     def merge_platforms(self, screen: OverviewScreen, source: str, target: str) -> None:
-        """Asks with everything the merge does, then moves the files and the database entries in the background."""
-        from workbench_db import merge_plan, run_merge
+        """Checks in the background, asks with everything the merge does, then moves files and entries."""
+        from workbench_db import MergeOutcome, merge_plan, run_merge
 
         root = self.collection_root
         title = tr("merge.title")
-        try:
-            plan = merge_plan(root, root / source, root / target)
-        except OSError as error:
-            self.show_message("error", title, str(error))
-            return
-        if plan.problem:
-            self.show_message("info", title, plan.problem)
-            return
 
-        def answered(yes) -> None:
-            if not yes or self.deleting:
-                screen.show_status(tr("merge.cancelled"))
+        def planned(plan, error) -> None:
+            if error is not None:
+                self.show_message("error", title, error)
                 return
-            self.deleting = True
-            screen.set_scanning(True)
-            screen.query_one("#overview-cancel", Button).display = False  # a merge is not cancelled halfway
-            last_redraw = 0.0
+            if plan.problem:
+                self.show_message("info", title, plan.problem)
+                return
 
-            def report(done, total) -> None:
-                nonlocal last_redraw
-                now = time.monotonic()
-                if done not in (0, total) and now - last_redraw < DELETE_REDRAW:
+            def answered(yes) -> None:
+                if not yes or self.deleting:
+                    screen.show_status(tr("merge.cancelled"))
                     return
-                last_redraw = now
-                self.call_from_thread(screen.show_status, tr("merge.progress", done=done, total=total))
+                self._in_background(screen, lambda report: run_merge(plan, lambda done, total: report(
+                    tr("merge.progress", done=done, total=total), done, total)),
+                    lambda outcome, error: self._merge_finished(
+                        screen, plan, outcome if error is None else MergeOutcome(errors=[error])))
 
-            def work() -> None:
-                try:
-                    outcome = run_merge(plan, report)
-                except Exception as error:  # the overview must not stay locked, whatever happens
-                    from workbench_db import MergeOutcome
+            self.ask("warning", title, plan.message(), then=answered)
 
-                    outcome = MergeOutcome(errors=[str(error) or type(error).__name__])
-                self.call_from_thread(self._merge_finished, screen, plan, outcome)
-
-            self.run_worker(work, thread=True, group="merge", exit_on_error=False)
-
-        self.ask("warning", title, plan.message(), then=answered)
+        self._in_background(screen, lambda report: merge_plan(root, root / source, root / target, lambda done, total: report(
+            tr("merge.checking", done=done, total=total), done, total)), planned)
 
     def _merge_finished(self, screen: OverviewScreen, plan, outcome) -> None:
         self.deleting = False
