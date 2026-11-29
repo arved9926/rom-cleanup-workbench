@@ -90,12 +90,16 @@ def game_blocks(result, entry, info_by_rom: dict, size_text) -> tuple[str, str, 
         if info.get("created"):
             blocks.append(("note", tr("game.empty_entry")))
         edited = info.get("edited") or set()
+        donor = info.get("donor") or {}
         for column, label in FIELD_LABELS:
             value = _value(column, info.get(column))
             if value is not None and not (info.get("created") and column == "name"):
-                blocks.append(("field", tr(label), value + ("  ✎" if column in edited else "")))
+                mark = "  ✎" if column in edited else "  ⇐" if column in donor else ""
+                blocks.append(("field", tr(label), value + mark))
         if edited:
             blocks.append(("note", tr("game.edited_note")))
+        if donor:
+            blocks.append(("note", tr("game.donor_note", sources=", ".join(sorted(set(donor.values()))))))
         blocks.append(("note", tr("game.edit_hint")))
     extra = (info or {}).get("extra") or []
     if extra:

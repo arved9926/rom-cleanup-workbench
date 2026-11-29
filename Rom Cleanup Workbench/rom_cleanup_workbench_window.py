@@ -660,7 +660,8 @@ class OverviewPanel:
         self.buttons = []
         for key, command in (("overview.scan_all", window.scan_all),
                              ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
-                             ("overview.open", self.open), ("overview.merge", window._merge_key)):
+                             ("overview.open", self.open), ("overview.merge", window._merge_key),
+                             ("overview.enrich", window._enrich_key)):
             button = ttk.Button(heading, text=tr(key), command=command)
             button.pack(side="right", padx=(8, 0))
             self.buttons.append(button)
@@ -862,6 +863,7 @@ class ReviewWindow:
         self.overview_panel = None
         self._batch = None  # the running scan of all platforms: (queue, cancel flag)
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
+        self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
         # The roms folder of the collection; None while a folder is open on its own.
         self.collection_root = None
         self.config_loader = config_loader
@@ -1059,8 +1061,12 @@ class ReviewWindow:
         panel.tree.focus_set()
 
     def folder_chosen(self, folder: Path) -> None:
+        donor = self._choosing_donor
         self.close_folder_panel()
-        self.open_folder(folder)
+        if donor:
+            self.enrich_from(folder)
+        else:
+            self.open_folder(folder)
 
     def open_folder(self, folder: Path) -> None:
         """A roms folder opens its overview; any other folder is analyzed on its own, as before.
@@ -1212,6 +1218,7 @@ class ReviewWindow:
             return
         self.folder_panel.frame.destroy()
         self.folder_panel = None
+        self._choosing_donor = False
         self._hide_panel()
         if self.review is None and self._analysis is None and self.collection_root is not None:
             self.show_overview()  # Cancel from the overview goes back to it
@@ -1494,7 +1501,7 @@ class ReviewWindow:
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
             "n": self._no_games_key, "g": self.toggle_report, "w": self._write_key,
             "e": self._edit_key, "m": self._unused_media_key, "z": self.toggle_compact,
-            "j": self._merge_key,
+            "j": self._merge_key, "i": self._enrich_key,
         }
         for key, action in keys.items():
             for variant in (key, key.upper()):
@@ -2343,6 +2350,97 @@ class ReviewWindow:
             messagebox.showerror(tr("gamelist.write_title"), tr("gamelist.write_failed", error="\n".join(errors)),
                                  parent=self.root)
         self.status.set(tr("cleanup_all.gamelists_written", count=written))
+
+    def _enrich_key(self) -> None:
+        """i or Enrich... in the overview: choose the other roms folder, then the dry run asks."""
+        if not self._overview_keys_work() or self._batch is not None:
+            return
+        self.close_overview()
+        self._choosing_donor = True
+        panel = self.folder_panel = FolderPanel(self, self.collection_root.parent)
+        self._show_panel(panel.frame)
+        self.status.set(tr("enrich.choose"))
+        panel.tree.focus_set()
+
+    def enrich_from(self, donor: Path) -> None:
+        """The dry run, one question with its result, then the enrichment and the offer to write the gamelists."""
+        from workbench_enrich import apply_enrich, enrich_plan
+
+        root = self.collection_root
+        if root is None or self.overview_panel is None:
+            return
+        if Path(donor).resolve() == root.resolve():
+            messagebox.showinfo(tr("enrich.title"), tr("enrich.same_folder"), parent=self.root)
+            return
+        panel = self.overview_panel
+        last_redraw = 0.0
+
+        def show(text: str, done: int, total: int) -> None:
+            nonlocal last_redraw
+            now = time.monotonic()
+            if done not in (0, total) and now - last_redraw < _DELETE_REDRAW_S:
+                return
+            last_redraw = now
+            self.status.set(text)
+            self.progress_bar.configure(value=done, maximum=max(total, 1))
+            self.root.update_idletasks()
+
+        def run(work):
+            # In the main thread, as deleting: nothing can start a scan or close the window meanwhile.
+            for widget in panel.buttons + [panel.full_box]:
+                widget.state(["disabled"])
+            self.progress_bar.configure(value=0, maximum=1)
+            self.progress_bar.place(in_=panel.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
+            self.progress_bar.lift()
+            try:
+                return work()
+            finally:
+                self.progress_bar.place_forget()
+                for widget in panel.buttons + [panel.full_box]:
+                    widget.state(["!disabled"])
+
+        try:
+            plan = run(lambda: enrich_plan(root, donor, self.config_loader(), lambda platform, done, total: show(
+                tr("enrich.reading", platform=platform, done=done, total=total), done, total)))
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("enrich.title"), str(error), parent=self.root)
+            return
+        if not plan.games():
+            messagebox.showinfo(tr("enrich.title"), tr("enrich.nothing") + "\n\n" + plan.message().split("\n\n", 1)[-1],
+                                parent=self.root)
+            return
+        if not messagebox.askyesno(tr("enrich.title"), plan.message(), default="no", parent=self.root):
+            return
+        outcome = run(lambda: apply_enrich(plan, lambda done, total: show(
+            tr("enrich.progress", done=done, total=total), done, total)))
+        if outcome.errors:
+            self.had_errors = True
+            messagebox.showwarning(tr("enrich.title"), outcome.message(), parent=self.root)
+        else:
+            messagebox.showinfo(tr("enrich.title"), outcome.message(), parent=self.root)
+        self.show_overview()
+        self.status.set(outcome.message().split("\n")[0])
+        self._offer_enriched_gamelists(outcome.changed)
+
+    def _offer_enriched_gamelists(self, folders) -> None:
+        from workbench_db import writable_entries, write_gamelist
+
+        folders = [folder for folder in folders if writable_entries(folder)]
+        if not folders or not messagebox.askyesno(
+                tr("gamelist.write_title"),
+                tr("enrich.gamelists", count=len(folders), names=", ".join(folder.name for folder in folders)),
+                parent=self.root):
+            return
+        errors = []
+        for folder in folders:
+            try:
+                write_gamelist(folder)
+            except (OSError, ValueError) as error:
+                errors.append(f"{folder.name}: {error}")
+        if errors:
+            messagebox.showerror(tr("gamelist.write_title"), tr("gamelist.write_failed", error="\n".join(errors)),
+                                 parent=self.root)
+        self.show_overview()
 
     def _merge_key(self) -> None:
         """j or Merge... in the overview: first on the platform to merge, then on the target."""
