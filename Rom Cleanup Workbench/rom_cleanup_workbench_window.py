@@ -2238,6 +2238,9 @@ class ReviewWindow:
         self._move_selected("promote")
 
     def confirm_delete(self) -> None:
+        if self._overview_keys_work() and self._batch is None:
+            self.cleanup_all()  # F12 in the overview: every platform
+            return
         if self.review is None or self._list_locked():
             return
         if not self.review.has_work():
@@ -2264,6 +2267,79 @@ class ReviewWindow:
         # The Review object has dropped the deleted files; the folder is not analyzed again.
         self.show_review(self.review)
         self._offer_gamelist()
+
+    def cleanup_all(self) -> None:
+        """F12 in the overview: the cleanup of every scanned platform, after one question."""
+        from workbench_db import cleanup_plan, run_cleanup
+
+        panel = self.overview_panel
+        try:
+            plan = cleanup_plan(self.collection_root, self.config_loader())
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
+            return
+        if not plan.platforms:
+            message = "\n\n".join([tr("cleanup_all.nothing"), *plan.left_alone()])
+            messagebox.showinfo(tr("cleanup_all.title"), message, parent=self.root)
+            return
+        if not messagebox.askyesno(tr("cleanup_all.title"), plan.message(), icon="warning", default="no",
+                                   parent=self.root):
+            return
+        last_redraw = 0.0
+
+        def report(platform, number, count, done, total) -> None:
+            nonlocal last_redraw
+            now = time.monotonic()
+            if done not in (0, total) and now - last_redraw < _DELETE_REDRAW_S:
+                return
+            last_redraw = now
+            self.status.set(tr("cleanup_all.progress", platform=platform, number=number, count=count,
+                               done=done, total=total))
+            self.progress_bar.configure(value=done, maximum=max(total, 1))
+            self.root.update_idletasks()
+
+        # In the main thread, as F12 in a platform: nothing can start a scan or close the window meanwhile.
+        for widget in panel.buttons + [panel.full_box]:
+            widget.state(["disabled"])
+        self.progress_bar.configure(value=0, maximum=1)
+        self.progress_bar.place(in_=panel.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
+        self.progress_bar.lift()
+        try:
+            outcome = run_cleanup(plan, report)
+        finally:
+            self.progress_bar.place_forget()
+            for widget in panel.buttons + [panel.full_box]:
+                widget.state(["!disabled"])
+        if outcome.errors:
+            self.had_errors = True
+            messagebox.showwarning(tr("window.partly_deleted_title"),
+                                   tr("window.partly_deleted", count=outcome.deleted, errors="\n".join(outcome.errors)),
+                                   parent=self.root)
+        else:
+            messagebox.showinfo(tr("window.deleted_title"), outcome.message(), parent=self.root)
+        self._offer_gamelists(outcome.gamelists)
+        self.show_overview()
+
+    def _offer_gamelists(self, folders) -> None:
+        """After cleaning up all platforms: one question for every gamelist.xml that names deleted files."""
+        from workbench_db import write_gamelist
+
+        if not folders:
+            return
+        question = tr("cleanup_all.gamelists", count=len(folders), names=", ".join(folder.name for folder in folders))
+        if not messagebox.askyesno(tr("gamelist.write_title"), question, parent=self.root):
+            return
+        written, errors = 0, []
+        for folder in folders:
+            try:
+                write_gamelist(folder)
+                written += 1
+            except (OSError, ValueError) as error:
+                errors.append(f"{folder.name}: {error}")
+        if errors:
+            messagebox.showerror(tr("gamelist.write_title"), tr("gamelist.write_failed", error="\n".join(errors)),
+                                 parent=self.root)
+        self.status.set(tr("cleanup_all.gamelists_written", count=written))
 
     def _offer_gamelist(self) -> None:
         """After a cleanup: a gamelist.xml that names deleted files may be written anew."""

@@ -2145,6 +2145,29 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
 
 class OverviewTerminalTests(OverviewTerminalBase):
 
+    async def test_f12_cleans_up_every_scanned_platform(self):
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("f12")
+            await pilot.pause()
+            self.assertTrue(app.question_open())
+            self.assertIn("Clean up 1 platform(s) (nes)", self.text_of(app.screen, "#question-text"))
+            await pilot.press("left", "enter")  # Yes
+            await self.settle(app, pilot)
+            self.assertEqual(self.text_of(app.screen, "#question-text"), "1 file(s) deleted.")
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            self.assertEqual(self.overview_rows(app)["nes"][1:4], ["1", "1", "0"])
+        self.assertEqual(sorted(path.name for path in (self.roms / "nes").iterdir()), ["Title (USA).nes"])
+
+    def text_of(self, screen, selector):
+        return str(screen.query_one(selector).render())
+
     async def test_a_roms_folder_starts_with_the_overview(self):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
@@ -8008,6 +8031,109 @@ class MediaFollowTests(OverviewWindowBase):
         self.assertEqual(review.media_renamed, 1)
         info = workbench_db.load_game_info(nes)
         self.assertEqual(info["Alpha (USA).nes"]["media"]["image"], ["images/Alpha (USA)-image.png"])
+
+
+class CleanupAllTests(OverviewWindowBase):
+    """F12 in the overview: the cleanup of every scanned platform."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.write("nes", "Title (Japan).nes", b"jap")
+        self.write("snes", "057 Game (USA).sfc", b"g")
+        self.write("snes", "Game (Japan).sfc", b"j")
+        (self.roms / "gb").mkdir(exist_ok=True)
+        self.write("gb", "Clear (USA).gb", b"c")
+
+    def scan(self):
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+
+    def test_every_scanned_platform_is_cleaned_up(self):
+        import workbench_db
+
+        self.scan()
+        plan = workbench_db.cleanup_plan(self.roms, self.config)
+        self.assertEqual([directory.name for directory, _review in plan.platforms], ["nes", "snes"])
+        message = plan.message()
+        self.assertIn("Clean up 2 platform(s) (nes, snes) and permanently delete 2 file(s)", message)
+        self.assertIn("1 kept file(s) lose the number in front of the name.", message)
+        outcome = workbench_db.run_cleanup(plan)
+        self.assertEqual((outcome.deleted, outcome.renamed, outcome.errors), (2, 1, []))
+        self.assertEqual(sorted(path.name for path in (self.roms / "nes").iterdir()), ["Title (USA).nes"])
+        self.assertEqual(sorted(path.name for path in (self.roms / "snes").iterdir()), ["Game (USA).sfc"])
+        self.assertEqual(outcome.message(), "2 file(s) deleted.\n1 file(s) renamed.")
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual((rows["nes"].marked, rows["nes"].state), (0, "current"))
+        self.assertEqual((rows["snes"].marked, rows["snes"].state), (0, "current"))
+        self.assertEqual(workbench_db.cleanup_plan(self.roms, self.config).platforms, [])
+
+    def test_changed_and_unscanned_platforms_are_left_alone(self):
+        import workbench_db
+
+        self.scan()
+        self.write("nes", "Title (Europe).nes", b"eur")  # changed since the scan
+        (self.roms / "new").mkdir()
+        self.write("new", "Other (USA).nes", b"o")
+        self.write("new", "Other (Japan).nes", b"p")
+        plan = workbench_db.cleanup_plan(self.roms, self.config)
+        self.assertEqual([directory.name for directory, _review in plan.platforms], ["snes"])
+        self.assertEqual((plan.changed, plan.not_scanned), (["nes"], ["new"]))
+        message = plan.message()
+        self.assertIn("Left alone, changed since the last scan (scan them first): nes", message)
+        self.assertIn("Left alone, never scanned: new", message)
+        workbench_db.run_cleanup(plan)
+        self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
+        self.assertTrue((self.roms / "new" / "Other (Japan).nes").exists())
+
+    def test_changes_by_hand_and_problems_count(self):
+        import workbench_db
+
+        self.write("snes", "Game (Europe).nes", b"e")  # a problem: another file type may get lost
+        self.scan()
+        results = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
+        review = rf.Review(results, self.config, collection_root=self.roms, directory=self.roms / "nes")
+        review.promote(results[0], results[0].marked[0])  # keep the Japanese file as well (k)
+        plan = workbench_db.cleanup_plan(self.roms, self.config)
+        self.assertEqual([directory.name for directory, _review in plan.platforms], ["snes"])
+        self.assertIn("1 problematic game(s) are among them.", plan.message())
+        workbench_db.run_cleanup(plan)
+        self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
+
+    def test_gamelists_that_name_deleted_files_are_offered(self):
+        import workbench_db
+
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (Japan).nes</path><name>T</name></game>"
+            "<game><path>./Title (USA).nes</path><name>T</name></game></gameList>", encoding="utf-8")
+        self.scan()
+        outcome = workbench_db.run_cleanup(workbench_db.cleanup_plan(self.roms, self.config))
+        self.assertEqual([folder.name for folder in outcome.gamelists], ["nes"])
+
+    def test_f12_in_the_overview_asks_once_and_cleans_up(self):
+        self.scan()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=False) as ask:
+            window.confirm_delete()
+        self.assertIn("Clean up 2 platform(s)", ask.call_args.args[1])
+        self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window.confirm_delete()
+        self.assertEqual(info.call_args.args[1], "2 file(s) deleted.\n1 file(s) renamed.")
+        self.assertFalse((self.roms / "nes" / "Title (Japan).nes").exists())
+        self.assertIsNotNone(window.overview_panel)
+        self.assertEqual(window.overview_panel.tree.item("nes", "values")[2], "0")  # nothing marked any more
+
+    def test_f12_with_nothing_to_do_says_so(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)  # nothing scanned yet
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window.confirm_delete()
+        self.assertIn("No scanned platform has anything to delete or rename.", info.call_args.args[1])
+        self.assertIn("Left alone, never scanned: gb, nes, snes", info.call_args.args[1])
 
 
 class PlayedSettingTests(OverviewWindowBase):
