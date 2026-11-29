@@ -2199,9 +2199,10 @@ class WorkbenchApp(App):
     def open_folder(self, folder: Path) -> None:
         """A roms folder opens its overview; any other folder is analyzed on its own, as before.
 
+        A platform folder of a collection opens as part of it, so that q and Esc lead to its overview.
         Either way the folder opens again at the next start without a folder.
         """
-        from workbench_db import is_collection
+        from workbench_db import collection_root, is_collection
 
         if self.config_loader is not None:
             save_last_collection(self.settings_path, folder)
@@ -2209,7 +2210,7 @@ class WorkbenchApp(App):
             self.collection_root = folder
             self.action_overview()
             return
-        self.collection_root = None
+        self.collection_root = collection_root(folder) if self.config_loader is not None else None
         self.directory = folder
         self.query_one("#folder", Static).update(self._folder_text())
         self.query_one("#games", GameTable).focus()

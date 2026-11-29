@@ -1891,6 +1891,21 @@ class OverviewWindowTests(OverviewWindowBase):
             window._on_escape()
         close.assert_called_once()
 
+    def test_a_platform_of_a_known_collection_opened_on_its_own_returns_to_its_overview(self):
+        import workbench_db
+
+        self.fill()
+        workbench_db.scan_all(self.roms)  # the roms folder has its database
+        window = self.make_window(None)
+        window.open_folder(self.roms / "nes")
+        self.wait(window)
+        self.assertEqual(window.collection_root, self.roms)
+        self.assertTrue(window.overview_button.winfo_manager())
+        with mock.patch.object(window, "close") as close:
+            window._on_escape()
+        close.assert_not_called()
+        self.assertIsNotNone(window.overview_panel)
+
     def test_side_files_do_not_hide_a_roms_folder(self):
         import workbench_db
 
@@ -2266,6 +2281,20 @@ class OverviewTerminalTests(OverviewTerminalBase):
             await self.settle(app, pilot)
             self.assertTrue(app.overview_open())
             self.assertEqual(app.collection_root, self.roms)
+
+    async def test_a_platform_of_a_known_collection_opened_on_its_own_returns_to_its_overview(self):
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)  # the roms folder has its database
+        self.tui.save_last_collection(self.settings, self.roms / "nes")
+        app = self.app(None)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            self.assertFalse(app.overview_open())
+            self.assertEqual(app.collection_root, self.roms)
+            await pilot.press("escape")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
 
     async def test_a_platform_folder_on_its_own_opens_as_before(self):
         app = self.app(self.roms / "nes")
