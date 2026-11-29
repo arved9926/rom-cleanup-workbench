@@ -642,6 +642,7 @@ class OverviewScreen(Screen):
         Binding("enter", "open", show=False, priority=True),
         Binding("r,R,f5", "scan", show=False),
         Binding("a,A", "scan_all", show=False),
+        Binding("f12", "cleanup_all", show=False),
         Binding("d,D", "toggle_full", show=False),
         Binding("h,H", "toggle_hide_empty", show=False),
         Binding("n,N", "toggle_no_games", show=False),
@@ -855,6 +856,11 @@ class OverviewScreen(Screen):
     def action_scan_all(self) -> None:
         if not self.scanning:
             self.app.scan_all(self, self._full())
+
+    def action_cleanup_all(self) -> None:
+        """F12: the cleanup of every scanned platform, after one question."""
+        if not self.scanning:
+            self.app.cleanup_all(self)
 
     def action_folder(self) -> None:
         if not self.scanning:
@@ -2306,6 +2312,88 @@ class WorkbenchApp(App):
             self.call_from_thread(self._scan_all_finished, screen, message)
 
         self.run_worker(work, thread=True, group="scan-all", exit_on_error=False)
+
+    def cleanup_all(self, screen: OverviewScreen) -> None:
+        """F12 in the overview: asks once, then cleans up every scanned platform in the background."""
+        from workbench_db import cleanup_plan, run_cleanup
+
+        title = tr("cleanup_all.title")
+        try:
+            plan = cleanup_plan(self.collection_root, self.config_loader())
+        except (OSError, ValueError) as error:
+            self.show_message("error", tr("window.analysis_failed_title"), str(error))
+            return
+        if not plan.platforms:
+            self.show_message("info", title, "\n\n".join([tr("cleanup_all.nothing"), *plan.left_alone()]))
+            return
+
+        def answered(yes) -> None:
+            if not yes or self.deleting:
+                return
+            self.deleting = True
+            screen.set_scanning(True)
+            screen.query_one("#overview-cancel", Button).display = False  # a deletion is not cancelled halfway
+            last_redraw = 0.0
+
+            def report(platform, number, count, done, total) -> None:
+                nonlocal last_redraw
+                now = time.monotonic()
+                if done not in (0, total) and now - last_redraw < DELETE_REDRAW:
+                    return
+                last_redraw = now
+                self.call_from_thread(screen.show_status, tr("cleanup_all.progress", platform=platform,
+                                                             number=number, count=count, done=done, total=total))
+
+            def work() -> None:
+                try:
+                    outcome = run_cleanup(plan, report)
+                except Exception as error:  # the overview must not stay locked, whatever happens
+                    from workbench_db import CleanupOutcome
+
+                    outcome = CleanupOutcome(errors=[str(error) or type(error).__name__], gamelists=[])
+                self.call_from_thread(self._cleanup_all_finished, screen, outcome)
+
+            self.run_worker(work, thread=True, group="cleanup-all", exit_on_error=False)
+
+        self.ask("warning", title, plan.message(), then=answered)
+
+    def _cleanup_all_finished(self, screen: OverviewScreen, outcome) -> None:
+        self.deleting = False
+        if self.screen is screen:
+            self.pop_screen()
+        self._show_overview(outcome.message())
+        if outcome.gamelists:  # below the message, so that it comes after it
+            self._offer_gamelists(outcome.gamelists)
+        if outcome.errors:
+            self.had_errors = True
+            self.show_message("warning", tr("window.partly_deleted_title"),
+                              tr("window.partly_deleted", count=outcome.deleted, errors="\n".join(outcome.errors)))
+        else:
+            self.show_message("info", tr("window.deleted_title"), outcome.message())
+
+    def _offer_gamelists(self, folders) -> None:
+        """After cleaning up all platforms: one question for every gamelist.xml that names deleted files."""
+        from workbench_db import write_gamelist
+
+        def answered(yes) -> None:
+            if not yes:
+                return
+            written, errors = 0, []
+            for folder in folders:
+                try:
+                    write_gamelist(folder)
+                    written += 1
+                except (OSError, ValueError) as error:
+                    errors.append(f"{folder.name}: {error}")
+            text = tr("cleanup_all.gamelists_written", count=written)
+            if errors:
+                self.show_message("error", tr("gamelist.write_title"), tr("gamelist.write_failed", error="\n".join(errors)))
+            if self.overview_open():
+                self.screen.show_status(text)
+
+        self.ask("question", tr("gamelist.write_title"),
+                 tr("cleanup_all.gamelists", count=len(folders), names=", ".join(folder.name for folder in folders)),
+                 then=answered)
 
     def cancel_scan_all(self) -> None:
         if self._batch is not None:

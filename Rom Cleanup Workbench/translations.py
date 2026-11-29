@@ -76,6 +76,17 @@ _EN = {
     "confirm.no_trash": "Deleted files do not go to the trash.",
     "confirm.hidden_filtered": "Not shown: {count} file(s) from games hidden by the filter or the view.",
     "confirm.moved": "Changed by hand: {count} file(s).",
+    "cleanup_all.title": "Clean up all platforms",
+    "cleanup_all.question": "Clean up {platforms} platform(s) ({names}) and permanently delete {count} file(s) ({size} MB)?",
+    "cleanup_all.renames": "{count} kept file(s) lose the number in front of the name.",
+    "cleanup_all.problems": "{count} problematic game(s) are among them.",
+    "cleanup_all.changed": "Left alone, changed since the last scan (scan them first): {names}",
+    "cleanup_all.not_scanned": "Left alone, never scanned: {names}",
+    "cleanup_all.nothing": "No scanned platform has anything to delete or rename.",
+    "cleanup_all.progress": "Cleaning up {platform} ({number} of {count}): {done} of {total} files",
+    "cleanup_all.gamelists": "The gamelist.xml of {count} platform(s) names deleted files: {names}. Write them anew from the database? A backup of each old file is kept.",
+    "cleanup_all.gamelists_written": "gamelist.xml written for {count} platform(s).",
+    "keys.cleanup_all": "clean up all scanned platforms",
     "confirm.save_files": (
         "Kept as status or save files: {count} file(s). "
         "They count as legitimate afterwards and are no longer shown."
@@ -493,6 +504,17 @@ _DE = {
         "Davon nicht angezeigt: {count} Datei(en) aus Spielen, die der Filter oder die Ansicht ausblendet."
     ),
     "confirm.moved": "Von Hand geändert: {count} Datei(en).",
+    "cleanup_all.title": "Alle Plattformen bereinigen",
+    "cleanup_all.question": "{platforms} Plattform(en) bereinigen ({names}) und {count} Datei(en) ({size} MB) endgültig löschen?",
+    "cleanup_all.renames": "Bei {count} behaltenen Datei(en) fällt die Nummer vor dem Namen weg.",
+    "cleanup_all.problems": "Darunter sind {count} problematische Spiel(e).",
+    "cleanup_all.changed": "Ausgelassen, seit dem letzten Scan geändert (erst scannen): {names}",
+    "cleanup_all.not_scanned": "Ausgelassen, nie gescannt: {names}",
+    "cleanup_all.nothing": "Keine gescannte Plattform hat etwas zu löschen oder umzubenennen.",
+    "cleanup_all.progress": "Bereinige {platform} ({number} von {count}): {done} von {total} Dateien",
+    "cleanup_all.gamelists": "Die gamelist.xml von {count} Plattform(en) nennt gelöschte Dateien: {names}. Aus der Datenbank neu schreiben? Von jeder alten Datei bleibt eine Sicherungskopie.",
+    "cleanup_all.gamelists_written": "gamelist.xml für {count} Plattform(en) geschrieben.",
+    "keys.cleanup_all": "alle gescannten Plattformen bereinigen",
     "confirm.save_files": (
         "Als Status- oder Spielstanddatei behalten: {count} Datei(en). "
         "Sie gelten danach als legitim und werden nicht mehr angezeigt."
@@ -908,6 +930,17 @@ _IT = {
     "confirm.no_trash": "I file eliminati non finiscono nel cestino.",
     "confirm.hidden_filtered": "Non visualizzati: {count} file di giochi nascosti dal filtro o dalla vista.",
     "confirm.moved": "Modificati a mano: {count} file.",
+    "cleanup_all.title": "Pulisci tutte le piattaforme",
+    "cleanup_all.question": "Pulire {platforms} piattaforma/e ({names}) ed eliminare definitivamente {count} file ({size} MB)?",
+    "cleanup_all.renames": "{count} file mantenuti perdono il numero davanti al nome.",
+    "cleanup_all.problems": "Tra questi ci sono {count} giochi problematici.",
+    "cleanup_all.changed": "Saltate, modificate dall'ultima scansione (scansionarle prima): {names}",
+    "cleanup_all.not_scanned": "Saltate, mai scansionate: {names}",
+    "cleanup_all.nothing": "Nessuna piattaforma scansionata ha qualcosa da eliminare o rinominare.",
+    "cleanup_all.progress": "Pulizia di {platform} ({number} di {count}): {done} di {total} file",
+    "cleanup_all.gamelists": "Il gamelist.xml di {count} piattaforma/e nomina file eliminati: {names}. Riscriverli dal database? Di ogni vecchio file resta una copia di sicurezza.",
+    "cleanup_all.gamelists_written": "gamelist.xml scritto per {count} piattaforma/e.",
+    "keys.cleanup_all": "pulisci tutte le piattaforme scansionate",
     "confirm.save_files": (
         "Mantenuti come file di stato o salvataggio: {count} file. "
         "In seguito sono considerati legittimi e non vengono più visualizzati."
@@ -1323,6 +1356,17 @@ _ES = {
     "confirm.no_trash": "Los archivos eliminados no van a la papelera.",
     "confirm.hidden_filtered": "No mostrados: {count} archivo(s) de juegos ocultos por el filtro o la vista.",
     "confirm.moved": "Cambiados a mano: {count} archivo(s).",
+    "cleanup_all.title": "Limpiar todas las plataformas",
+    "cleanup_all.question": "¿Limpiar {platforms} plataforma(s) ({names}) y eliminar definitivamente {count} archivo(s) ({size} MB)?",
+    "cleanup_all.renames": "{count} archivo(s) conservado(s) pierden el número delante del nombre.",
+    "cleanup_all.problems": "Entre ellos hay {count} juego(s) problemático(s).",
+    "cleanup_all.changed": "Omitidas, cambiadas desde el último escaneo (escanéalas antes): {names}",
+    "cleanup_all.not_scanned": "Omitidas, nunca escaneadas: {names}",
+    "cleanup_all.nothing": "Ninguna plataforma escaneada tiene nada que eliminar o renombrar.",
+    "cleanup_all.progress": "Limpiando {platform} ({number} de {count}): {done} de {total} archivos",
+    "cleanup_all.gamelists": "El gamelist.xml de {count} plataforma(s) nombra archivos eliminados: {names}. ¿Escribirlos de nuevo desde la base de datos? De cada archivo antiguo queda una copia de seguridad.",
+    "cleanup_all.gamelists_written": "gamelist.xml escrito para {count} plataforma(s).",
+    "keys.cleanup_all": "limpiar todas las plataformas escaneadas",
     "confirm.save_files": (
         "Conservados como archivos de estado o partida guardada: {count} archivo(s). "
         "Después se consideran legítimos y ya no se muestran."
@@ -1736,6 +1780,17 @@ _FR = {
     "confirm.no_trash": "Les fichiers supprimés ne vont pas dans la corbeille.",
     "confirm.hidden_filtered": "Non affichés : {count} fichier(s) de jeux masqués par le filtre ou la vue.",
     "confirm.moved": "Modifiés à la main : {count} fichier(s).",
+    "cleanup_all.title": "Nettoyer toutes les plateformes",
+    "cleanup_all.question": "Nettoyer {platforms} plateforme(s) ({names}) et supprimer définitivement {count} fichier(s) ({size} Mo) ?",
+    "cleanup_all.renames": "{count} fichier(s) conservé(s) perdent le numéro devant le nom.",
+    "cleanup_all.problems": "Parmi eux, {count} jeu(x) problématique(s).",
+    "cleanup_all.changed": "Laissées de côté, modifiées depuis le dernier scan (à scanner d'abord) : {names}",
+    "cleanup_all.not_scanned": "Laissées de côté, jamais scannées : {names}",
+    "cleanup_all.nothing": "Aucune plateforme scannée n'a rien à supprimer ni à renommer.",
+    "cleanup_all.progress": "Nettoyage de {platform} ({number} sur {count}) : {done} sur {total} fichiers",
+    "cleanup_all.gamelists": "Le gamelist.xml de {count} plateforme(s) nomme des fichiers supprimés : {names}. Les réécrire depuis la base de données ? Une copie de sauvegarde de chaque ancien fichier est conservée.",
+    "cleanup_all.gamelists_written": "gamelist.xml écrit pour {count} plateforme(s).",
+    "keys.cleanup_all": "nettoyer toutes les plateformes scannées",
     "confirm.save_files": (
         "Conservés comme fichiers d'état ou de sauvegarde : {count} fichier(s). "
         "Ils sont ensuite considérés comme légitimes et ne sont plus affichés."
@@ -2151,6 +2206,17 @@ _JA = {
     "confirm.no_trash": "削除したファイルはごみ箱に移動しません。",
     "confirm.hidden_filtered": "非表示: フィルターまたは表示設定で隠れているゲームの {count} ファイル。",
     "confirm.moved": "手動変更: {count} ファイル。",
+    "cleanup_all.title": "すべてのプラットフォームをクリーンアップ",
+    "cleanup_all.question": "{platforms} 個のプラットフォーム ({names}) をクリーンアップし、{count} 個のファイル ({size} MB) を完全に削除しますか?",
+    "cleanup_all.renames": "保持する {count} 個のファイルから名前の前の番号を取り除きます。",
+    "cleanup_all.problems": "そのうち {count} 本は要確認のゲームです。",
+    "cleanup_all.changed": "前回のスキャン以降に変更があるため対象外 (先にスキャンしてください): {names}",
+    "cleanup_all.not_scanned": "未スキャンのため対象外: {names}",
+    "cleanup_all.nothing": "スキャン済みのプラットフォームに削除・名前変更するものはありません。",
+    "cleanup_all.progress": "{platform} をクリーンアップ中 ({count} 中 {number}): {total} 中 {done} ファイル",
+    "cleanup_all.gamelists": "{count} 個のプラットフォームの gamelist.xml が削除したファイルを含んでいます: {names}。データベースから書き直しますか? 古いファイルはそれぞれバックアップされます。",
+    "cleanup_all.gamelists_written": "{count} 個のプラットフォームの gamelist.xml を書き込みました。",
+    "keys.cleanup_all": "スキャン済みのすべてのプラットフォームをクリーンアップ",
     "confirm.save_files": (
         "ステータスファイルまたはセーブデータとして保持: {count} ファイル。"
         "今後は正当なファイルとして扱い、表示しません。"

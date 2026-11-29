@@ -1347,6 +1347,135 @@ def scan_all(root: Path, full: bool = False, progress=None, config: Config | Non
     return finished
 
 
+# F12 in the overview: the cleanup of every platform ------------------------------------------
+
+@dataclass
+class CleanupPlan:
+    """What F12 in the overview would do: the platforms with work, and those it leaves alone."""
+
+    platforms: list  # [(platform folder, Review)], each with something to delete or rename
+    changed: list[str]  # changed since the last scan: decided on old facts, so left alone
+    not_scanned: list[str]
+
+    def files(self) -> list[Path]:
+        from rom_cleanup_workbench import marked_paths
+
+        return [path for _directory, review in self.platforms for path in marked_paths(review.results)]
+
+    def message(self) -> str:
+        """The question before the cleanup: what is deleted and renamed, and what is left alone."""
+        from rom_cleanup_workbench import _total_size, rename_plan
+        from translations import tr
+
+        files = self.files()
+        renames = sum(len(rename_plan(review.results)[0]) for _directory, review in self.platforms)
+        problems = sum(1 for _directory, review in self.platforms for result in review.results
+                       if result.problems and result.marked)
+        moved = sum(review.moved_count() for _directory, review in self.platforms)
+        names = ", ".join(directory.name for directory, _review in self.platforms)
+        lines = [tr("cleanup_all.question", platforms=len(self.platforms), names=names, count=len(files),
+                    size=f"{_total_size(files) / 1024 / 1024:.1f}"),
+                 tr("confirm.no_recycle_bin" if os.name == "nt" else "confirm.no_trash")]
+        if renames:
+            lines.append(tr("cleanup_all.renames", count=renames))
+        if problems:
+            lines.append(tr("cleanup_all.problems", count=problems))
+        if moved:
+            lines.append(tr("confirm.moved", count=moved))
+        return "\n\n".join(lines + self.left_alone())
+
+    def left_alone(self) -> list[str]:
+        """The platforms F12 in the overview does not touch, and why."""
+        from translations import tr
+
+        lines = []
+        if self.changed:
+            lines.append(tr("cleanup_all.changed", names=", ".join(self.changed)))
+        if self.not_scanned:
+            lines.append(tr("cleanup_all.not_scanned", names=", ".join(self.not_scanned)))
+        return lines
+
+
+def cleanup_plan(root: Path, config: Config) -> CleanupPlan:
+    """Decides every scanned platform from the database, with its own settings and the changes by hand.
+
+    A platform changed since its last scan is left alone (a scan would drop the changes by hand, and
+    the old facts may not match the folder); so is one never scanned. Confirmed save files count as
+    in the list; suspected ones stay, as always, and are not confirmed here.
+    """
+    from rom_cleanup_workbench import Review
+
+    with Collection(root) as collection:
+        folders = [directory for directory in collection.platform_folders()
+                   if not collection.is_no_games(directory.name)]
+        states = {directory.name: collection.state(directory, _stamps(directory)) for directory in folders}
+        settings = {directory.name: with_own_settings(config, collection.own_config(directory.name))
+                    for directory in folders}
+    plan = CleanupPlan([], [], [])
+    for directory in folders:
+        state = states[directory.name]
+        if state == NOT_SCANNED:
+            plan.not_scanned.append(directory.name)
+            continue
+        if state == CHANGED:
+            plan.changed.append(directory.name)
+            continue
+        effective = settings[directory.name]
+        results = open_platform(root, directory, effective)
+        review = Review(results, effective, collection_root=root, directory=directory)
+        review.confirm_save_files(confirmed_saves_of(root, directory, {}))
+        if review.has_work():
+            plan.platforms.append((directory, review))
+    return plan
+
+
+@dataclass
+class CleanupOutcome:
+    deleted: int = 0
+    renamed: int = 0
+    media_deleted: int = 0
+    media_renamed: int = 0
+    errors: list | None = None
+    gamelists: list | None = None  # platform folders whose gamelist.xml names deleted files
+
+    def message(self) -> str:
+        from translations import tr
+
+        text = tr("terminal.deleted", count=self.deleted)
+        for key, count in (("terminal.renamed", self.renamed), ("terminal.media_deleted", self.media_deleted),
+                           ("terminal.media_renamed", self.media_renamed)):
+            if count:
+                text += "\n" + tr(key, count=count)
+        return text
+
+
+def run_cleanup(plan: CleanupPlan, progress=None) -> CleanupOutcome:
+    """Carries out the plan platform by platform, as F12 does in each; never stops at an error.
+
+    progress(platform, number, count, done, total) reports the state of the deletion.
+    """
+    from workbench_gamelist import find_gamelist
+
+    outcome = CleanupOutcome(errors=[], gamelists=[])
+    for number, (directory, review) in enumerate(plan.platforms, 1):
+        def report(done, total, directory=directory, number=number):
+            if progress:
+                progress(directory.name, number, len(plan.platforms), done, total)
+
+        try:
+            deleted, errors = review.delete(report)
+        except Exception as error:  # one platform must not stop the others
+            deleted, errors = 0, [str(error) or type(error).__name__]
+        outcome.deleted += deleted
+        outcome.renamed += getattr(review, "renamed", 0)
+        outcome.media_deleted += getattr(review, "media_deleted", 0)
+        outcome.media_renamed += getattr(review, "media_renamed", 0)
+        outcome.errors.extend(f"{directory.name}: {error}" for error in errors)
+        if deleted and find_gamelist(directory) is not None and writable_entries(directory):
+            outcome.gamelists.append(directory)
+    return outcome
+
+
 def confirmed_saves_of(root: Path, directory: Path, from_settings: dict[str, int]) -> dict[str, int]:
     """The confirmed files of a platform, keyed as save_file_key does.
 
