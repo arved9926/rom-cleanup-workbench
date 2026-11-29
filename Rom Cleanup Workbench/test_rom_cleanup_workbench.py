@@ -2145,6 +2145,35 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
 
 class OverviewTerminalTests(OverviewTerminalBase):
 
+    async def test_j_merges_one_platform_into_another(self):
+        import workbench_db
+
+        (self.roms / "snes" / "Title (Japan).nes").write_bytes(b"j")  # the same file as in nes
+        workbench_db.scan_all(self.roms)
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("down", "j")  # snes
+            await pilot.pause()
+            self.assertIn("Merge snes into:", self.text_of(app.screen, "#overview-status"))
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertTrue(app.is_running)
+            self.assertEqual(self.text_of(app.screen, "#overview-status"), "Merging cancelled.")
+            await pilot.press("j", "up", "j")
+            await pilot.pause()
+            self.assertIn("Merge snes into nes?", self.text_of(app.screen, "#question-text"))
+            await pilot.press("left", "enter")  # Yes
+            await self.settle(app, pilot)
+            self.assertIn("snes merged into nes: 1 file(s) moved, 1 deleted, 0 renamed.",
+                          self.text_of(app.screen, "#question-text"))
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            self.assertNotIn("snes", self.overview_rows(app))
+        self.assertEqual(sorted(path.name for path in (self.roms / "nes").iterdir()),
+                         ["Game (USA).sfc", "Title (Japan).nes", "Title (USA).nes"])
+
     async def test_f12_cleans_up_every_scanned_platform(self):
         import workbench_db
 
@@ -8134,6 +8163,146 @@ class CleanupAllTests(OverviewWindowBase):
             window.confirm_delete()
         self.assertIn("No scanned platform has anything to delete or rename.", info.call_args.args[1])
         self.assertIn("Left alone, never scanned: gb, nes, snes", info.call_args.args[1])
+
+
+class MergePlatformsTests(OverviewWindowBase):
+    """j in the overview: merging two platforms, files and database entries."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("nes", "Contra (Japan).nes", b"same")
+        self.write("nes", "Zelda (USA).nes", b"zel-usa")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (Japan).nes</path><name>Contra</name><playtime>100</playtime></game>"
+            "</gameList>", encoding="utf-8")
+        (self.roms / "famicom").mkdir()
+        (self.roms / "famicom" / "images").mkdir()
+        self.write("famicom", "Contra (Japan).nes", b"same")
+        self.write("famicom", "Zelda (USA).nes", b"zel-fc!")  # same name, other content
+        self.write("famicom", "Only (Japan).nes", b"only")
+        self.write("famicom", ".DS_Store", b"mac")
+        self.write("nes", ".DS_Store", b"other mac")
+        (self.roms / "famicom" / "images" / "Only (Japan)-image.png").write_bytes(b"png")
+        (self.roms / "famicom" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (Japan).nes</path><name>Contra</name><desc>Run and gun</desc>"
+            "<playtime>500</playtime></game>"
+            "<game><path>./Only (Japan).nes</path><name>Only</name><favorite>true</favorite>"
+            "<image>./images/Only (Japan)-image.png</image></game>"
+            "<game><path>./Zelda (USA).nes</path><name>Zelda FC</name></game></gameList>", encoding="utf-8")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+
+    def merge(self, **kwargs):
+        import workbench_db
+
+        plan = workbench_db.merge_plan(self.roms, self.roms / "famicom", self.roms / "nes")
+        self.assertIsNone(plan.problem)
+        return plan, workbench_db.run_merge(plan, **kwargs)
+
+    def test_the_plan_names_what_happens(self):
+        import workbench_db
+
+        plan = workbench_db.merge_plan(self.roms, self.roms / "famicom", self.roms / "nes")
+        self.assertEqual(sorted(plan.duplicates), [".DS_Store", "Contra (Japan).nes"])
+        self.assertEqual(plan.renamed, [("Zelda (USA).nes", "Zelda (USA) [famicom].nes")])
+        self.assertEqual(plan.kept_gamelists, [("gamelist.xml", "gamelist.xml.famicom.bak")])
+        message = plan.message()
+        self.assertIn("Merge famicom into nes? 4 file(s) move from famicom to nes", message)
+        self.assertIn("2 file(s) of famicom exist in nes with the same content: they are deleted.", message)
+        self.assertIn("they get [famicom] in their name, for example Zelda (USA).nes \u2192 Zelda (USA) [famicom].nes",
+                      message)
+        self.assertIn("kept as gamelist.xml.famicom.bak", message)
+        self.assertIn("This cannot be undone.", message)
+        self.assertTrue((self.roms / "famicom" / "Only (Japan).nes").exists())  # the plan changes nothing
+
+    def test_files_and_entries_are_merged(self):
+        import workbench_db
+
+        _plan, outcome = self.merge()
+        self.assertEqual((outcome.moved, outcome.deleted, outcome.renamed, outcome.errors), (4, 2, 1, []))
+        self.assertTrue(outcome.source_removed)
+        self.assertFalse((self.roms / "famicom").exists())
+        nes = self.roms / "nes"
+        self.assertEqual(sorted(path.name for path in nes.iterdir()),
+                         [".DS_Store", "Contra (Japan).nes", "Only (Japan).nes", "Zelda (USA) [famicom].nes",
+                          "Zelda (USA).nes", "gamelist.xml", "gamelist.xml.famicom.bak", "images"])
+        self.assertEqual((nes / ".DS_Store").read_bytes(), b"other mac")
+        self.assertEqual((nes / "Zelda (USA) [famicom].nes").read_bytes(), b"zel-fc!")
+        self.assertTrue((nes / "images" / "Only (Japan)-image.png").exists())
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertNotIn("famicom", rows)
+        self.assertEqual((rows["nes"].state, rows["nes"].files), ("current", 4))
+        info = workbench_db.load_game_info(nes)
+        self.assertEqual(info["Contra (Japan).nes"]["description"], "Run and gun")  # filled in
+        self.assertEqual(info["Contra (Japan).nes"]["playtime"], 500)  # the larger one
+        self.assertTrue(info["Only (Japan).nes"]["favorite"])
+        self.assertEqual(info["Only (Japan).nes"]["media"]["image"], ["images/Only (Japan)-image.png"])
+        self.assertEqual(info["Zelda (USA) [famicom].nes"]["name"], "Zelda FC")
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertIsNone(collection._platform_id("famicom", create=False))
+
+    def test_the_platforms_must_be_scanned_and_current(self):
+        import workbench_db
+
+        self.write("famicom", "New (Japan).nes", b"new")
+        plan = workbench_db.merge_plan(self.roms, self.roms / "famicom", self.roms / "nes")
+        self.assertEqual(plan.problem, "famicom must be scanned and current first (state: changed).")
+        plan = workbench_db.merge_plan(self.roms, self.roms / "nes", self.roms / "nes")
+        self.assertEqual(plan.problem, "Choose another platform than nes as the target.")
+
+    def test_own_settings_of_the_source_are_named(self):
+        import workbench_db
+
+        with workbench_db.Collection(self.roms) as collection:
+            collection.set_own_config("famicom", {"delete_tags": ["Beta"]})
+        plan = workbench_db.merge_plan(self.roms, self.roms / "famicom", self.roms / "nes")
+        self.assertIn("The own settings of famicom are dropped; those of nes apply.", plan.message())
+
+    def test_a_file_that_cannot_be_moved_stays_with_the_source(self):
+        import shutil
+
+        import workbench_db
+
+        original = shutil.move
+
+        def move(source, destination):
+            if source.endswith("Only (Japan).nes"):
+                raise PermissionError("locked")
+            return original(source, destination)
+
+        with mock.patch("shutil.move", side_effect=move):
+            _plan, outcome = self.merge()
+        self.assertEqual(len(outcome.errors), 1)
+        self.assertFalse(outcome.source_removed)
+        self.assertTrue((self.roms / "famicom" / "Only (Japan).nes").exists())
+        self.assertIn("Could not be moved; they stay in famicom:", outcome.message("famicom", "nes"))
+        with workbench_db.Collection(self.roms) as collection:
+            names = [item.name for item in collection.load_facts("famicom")]
+        self.assertEqual(names, ["Only (Japan).nes"])
+        info = workbench_db.load_game_info(self.roms / "famicom")
+        self.assertEqual(list(info), ["Only (Japan).nes"])
+
+    def test_j_twice_in_the_window_merges_and_esc_cancels(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        panel.tree.selection_set("famicom")
+        window._merge_key()
+        self.assertIn("Merge famicom into:", window.status.get())
+        window._on_escape()
+        self.assertIsNone(window._merge_source)
+        self.assertEqual(window.status.get(), "Merging cancelled.")
+        window._merge_key()
+        window.overview_panel.tree.selection_set("nes")
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", side_effect=[True, False]) as ask, \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window._merge_key()
+        self.assertIn("Merge famicom into nes?", ask.call_args_list[0].args[1])
+        self.assertIn("gamelist.xml", ask.call_args_list[1].args[1])  # then: write the gamelist.xml anew?
+        self.assertIn("famicom merged into nes: 4 file(s) moved, 2 deleted, 1 renamed.", info.call_args.args[1])
+        self.assertFalse((self.roms / "famicom").exists())
+        self.assertNotIn("famicom", window.overview_panel.rows)
 
 
 class PlayedSettingTests(OverviewWindowBase):
