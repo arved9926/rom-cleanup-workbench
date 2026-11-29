@@ -365,9 +365,52 @@ def category_of(word: str) -> str | None:
 class FoundMedia:
     assigned: list = field(default_factory=list)  # (rom, category, path, (size, change time))
     unassigned: list = field(default_factory=list)  # (category or "other", path, (size, change time))
+    # Assigned by the name comparison of the rules (same game), not by the exact name: as assigned.
+    equivalent: list = field(default_factory=list)
 
 
-def find_media(directory: Path, rom_names, known_paths=(), root: Path | None = None) -> FoundMedia:
+class _Games:
+    """The ROMs by game, compared as the rules compare file names ("Pac-Man" = "PacMan",
+    "X, The" = "X  The"), with their brackets (region, version ...) to prefer the very same one."""
+
+    def __init__(self, rom_names):
+        from rom_cleanup_workbench import game_key, parse_filename
+
+        self._key, self._parse = game_key, parse_filename
+        self.games: dict[str, list[tuple[frozenset, str]]] = {}
+        for name in rom_names:
+            game, tags = parse_filename(Path(name).name)
+            self.games.setdefault(game_key(game), []).append((self._tags(tags), name))
+
+    @staticmethod
+    def _tags(tags) -> frozenset:
+        return frozenset(" ".join(tag.split()).casefold() for tag in tags)
+
+    def roms_of(self, base: str, strict: bool) -> list[str] | None:
+        """The ROMs a medium named base belongs to: those with the same brackets, else every ROM of the
+        game. strict: only exactly one ROM with the same brackets (another collection's media)."""
+        game, tags = self._parse(base + ".x")
+        candidates = self.games.get(self._key(game))
+        if not candidates:
+            return None
+        same = [name for other, name in candidates if other == self._tags(tags)]
+        if strict:
+            return same if len(same) == 1 else None
+        return same or [name for _tags, name in candidates]
+
+
+def _split_ending(stem: str) -> tuple[str | None, str | None]:
+    """"Pac-Man (USA)-image" -> ("Pac-Man (USA)", "image"): the name before a separator and a category."""
+    for index in range(len(stem) - 1, 0, -1):
+        if stem[index] in _SEPARATORS:
+            category = category_of(stem[index + 1:])
+            if category:
+                return stem[:index], category
+    return None, None
+
+
+def find_media(directory: Path, rom_names, known_paths=(), root: Path | None = None,
+               strict: bool = False) -> FoundMedia:
     """Media in the subfolders of a platform, assigned to a ROM only where the name says so clearly.
 
     Two ways of keeping them are recognised:
@@ -377,6 +420,9 @@ def find_media(directory: Path, rom_names, known_paths=(), root: Path | None = N
     gamelist.xml already links (known_paths) are left out; files directly in the platform folder too.
     root: search there instead (a frontend's media folder outside the collection); the paths are then
     absolute, so that nothing outside the collection is ever deleted or renamed.
+    A medium no name fits exactly may still fit by the rules' name comparison (equivalent): it belongs
+    to the ROM with the same brackets, else to every ROM of the game (strict: only to exactly one ROM
+    with the same brackets, for another collection's media).
     """
     directory = Path(directory)
     base = Path(root) if root is not None else directory
@@ -388,6 +434,7 @@ def find_media(directory: Path, rom_names, known_paths=(), root: Path | None = N
         exact.setdefault(stem, []).append(name)
         stems.setdefault(stem.casefold(), []).append(name)
     result = FoundMedia()
+    games = None  # built on the first medium no name fits exactly
     pending = [base]
     while pending:
         folder = pending.pop()
@@ -425,6 +472,18 @@ def find_media(directory: Path, rom_names, known_paths=(), root: Path | None = N
             if roms:
                 for rom in roms:
                     result.assigned.append((rom, category, path, stamp))
+                continue
+            # 3. the same game by the rules' name comparison, in a category folder or with a category ending
+            name, ending = _split_ending(stem)  # an ending names the category, also in a category folder
+            if not name and folder_category is not None:
+                name, ending = stem, folder_category
+            if name:
+                if games is None:
+                    games = _Games(rom_names)
+                roms = games.roms_of(name, strict)
+            if name and roms:
+                for rom in roms:
+                    result.equivalent.append((rom, ending, path, stamp))
             else:
                 result.unassigned.append((folder_category or _ending_category(stem) or "other", path, stamp))
     return result

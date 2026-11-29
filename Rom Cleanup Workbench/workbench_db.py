@@ -598,7 +598,8 @@ class Collection:
             edited = set(json.loads(row[0] or "[]"))
             if no_game:
                 edited.add("kind")
-                self._db.execute("DELETE FROM media WHERE platform_id = ? AND rom = ? AND origin = 'found'",
+                self._db.execute("DELETE FROM media WHERE platform_id = ? AND rom = ? "
+                                 "AND origin IN ('found', 'equivalent')",
                                  (platform_id, rom))
             else:
                 edited.discard("kind")
@@ -607,8 +608,27 @@ class Collection:
                              ("no_game" if no_game else "game", json.dumps(sorted(edited)) if edited else None, name,
                               platform_id, rom))
 
-    def media_only_of(self, folder: str, roms) -> list[str]:
-        """The media files (inside the platform folder) that belong to these ROMs and to no other one."""
+    def inherited_media(self, folder: str, heirs: dict) -> list[tuple[str, str, str]]:
+        """(heir, category, path): a deleted ROM's media that a remaining file of the same game takes
+        over, because it has none of that category. heirs: deleted ROM -> the game's remaining files."""
+        platform_id = self._platform_id(folder, create=False)
+        if platform_id is None or not heirs:
+            return []
+        rows = self._db.execute("SELECT rom, category, path FROM media WHERE platform_id = ? AND rom IS NOT NULL "
+                                "ORDER BY rom, category, path", (platform_id,)).fetchall()
+        have = {(rom, category) for rom, category, _path in rows}
+        inherited = []
+        for rom, category, path in rows:
+            for heir in heirs.get(rom, ()):
+                if (heir, category) not in have and not Path(path).is_absolute():
+                    inherited.append((heir, category, path))
+                    have.add((heir, category))
+                    break
+        return inherited
+
+    def media_only_of(self, folder: str, roms, heirs: dict | None = None) -> list[str]:
+        """The media files (inside the platform folder) that belong to these ROMs and to no other one,
+        and that no remaining file of the same game takes over (heirs, see inherited_media)."""
         platform_id = self._platform_id(folder, create=False)
         if platform_id is None or not roms:
             return []
@@ -616,6 +636,7 @@ class Collection:
         rows = self._db.execute("SELECT rom, path FROM media WHERE platform_id = ? AND rom IS NOT NULL",
                                 (platform_id,)).fetchall()
         used_elsewhere = {path for rom, path in rows if rom not in gone}
+        used_elsewhere |= {path for _heir, _category, path in self.inherited_media(folder, heirs or {})}
         return sorted({path for rom, path in rows
                        if rom in gone and path not in used_elsewhere and not Path(path).is_absolute()})
 
@@ -713,12 +734,17 @@ class Collection:
         """The media found in the subfolders replace those found before; the gamelist's links stay."""
         platform_id = self._platform_id(folder)
         with self._db:
-            self._db.execute("DELETE FROM media WHERE platform_id = ? AND origin = 'found'", (platform_id,))
+            self._db.execute("DELETE FROM media WHERE platform_id = ? AND origin IN ('found', 'equivalent')",
+                             (platform_id,))
             self._db.executemany(
                 "INSERT OR IGNORE INTO media (platform_id, rom, category, path, origin, size, mtime_ns) "
                 "VALUES (?, ?, ?, ?, 'found', ?, ?)",
                 [(platform_id, rom, category, path, *stamp) for rom, category, path, stamp in found.assigned]
                 + [(platform_id, None, category, path, *stamp) for category, path, stamp in found.unassigned])
+            self._db.executemany(
+                "INSERT OR IGNORE INTO media (platform_id, rom, category, path, origin, size, mtime_ns) "
+                "VALUES (?, ?, ?, ?, 'equivalent', ?, ?)",
+                [(platform_id, rom, category, path, *stamp) for rom, category, path, stamp in found.equivalent])
 
     def media_counts(self, folder: str) -> tuple[int, int]:
         """(media files assigned to a ROM, media files without one)."""
@@ -1167,7 +1193,7 @@ def record_move(root: Path, directory: Path, entry, kept: bool) -> None:
 
 
 def record_changes(root: Path, directory: Path, deleted: list[str], renamed: list[tuple[str, str]],
-                   results: list[GroupResult], config: Config) -> tuple[int, int, list[str]]:
+                   results: list[GroupResult], config: Config, heirs: dict | None = None) -> tuple[int, int, list[str]]:
     """After Proceed: deleted and renamed files go into the database, and the overview numbers.
 
     The media of deleted ROMs are deleted as well, unless a remaining ROM uses them too; media named
@@ -1177,7 +1203,17 @@ def record_changes(root: Path, directory: Path, deleted: list[str], renamed: lis
     directory = Path(directory)
     errors: list[str] = []
     removed = renamed_media = 0
+    # heirs (media_heirs, taken before deleting): a remaining file of the same game takes over media
+    gone = set(deleted)
+    heirs = {rom: kept for rom, kept in (heirs or {}).items() if rom in gone}
     with Collection(root) as collection:
+        inherited = collection.inherited_media(name, heirs)
+        if inherited:  # a remaining file of the same game takes over what would otherwise be lost
+            with collection._db:
+                platform_id = collection._platform_id(name)
+                collection._db.executemany(
+                    "INSERT OR IGNORE INTO media (platform_id, rom, category, path, origin) "
+                    "VALUES (?, ?, ?, ?, 'equivalent')", [(platform_id, *item) for item in inherited])
         for path in collection.media_only_of(name, deleted):
             try:
                 (directory / path).unlink()
@@ -1283,10 +1319,30 @@ def delete_unused_media(directory: Path, paths: list[str]) -> tuple[int, list[st
     return deleted, errors
 
 
-def media_to_delete(root: Path, directory: Path, names: list[str]) -> list[str]:
-    """For the question before deleting: the media that go with these ROMs."""
+def media_heirs(results, gone) -> dict[str, list[str]]:
+    """Deleted ROM -> the remaining files of its game (best first), which may take over its media.
+
+    Taken before deleting and renaming: the names are those of the database.
+    """
+    from rom_cleanup_workbench import save_file_stem
+
+    gone = set(gone)
+    heirs = {}
+    for result in results:
+        kept = [entry.path.name for entry in result.keep
+                if save_file_stem(entry.path) is None and entry.path.name not in gone]
+        if not kept:
+            continue
+        for entry in result.keep + result.marked:
+            if entry.path.name in gone:
+                heirs[entry.path.name] = kept
+    return heirs
+
+
+def media_to_delete(root: Path, directory: Path, names: list[str], results=None) -> list[str]:
+    """For the question before deleting: the media that go with these ROMs (and no other file of their game takes over)."""
     with Collection(root) as collection:
-        return collection.media_only_of(Path(directory).name, names)
+        return collection.media_only_of(Path(directory).name, names, media_heirs(results or [], names))
 
 
 def is_played(info: dict | None) -> bool:
@@ -1991,6 +2047,9 @@ def gamelist_report(directory: Path | None) -> dict | None:
         unassigned = [] if platform_id is None else collection._db.execute(
             "SELECT category, path FROM media WHERE platform_id = ? AND rom IS NULL ORDER BY path",
             (platform_id,)).fetchall()
+        equivalent = [] if platform_id is None else collection._db.execute(
+            "SELECT rom, path FROM media WHERE platform_id = ? AND origin = 'equivalent' ORDER BY rom, path",
+            (platform_id,)).fetchall()
     from workbench_view import shows_info
 
     return {
@@ -2001,6 +2060,7 @@ def gamelist_report(directory: Path | None) -> dict | None:
         "without_info": sorted((rom for rom, item in info.items() if item["kind"] == "game" and not shows_info(item)),
                                key=str.casefold),
         "unassigned": [tuple(row) for row in unassigned],
+        "equivalent": [tuple(row) for row in equivalent],
         "no_games": sorted((rom for rom, item in info.items() if item["kind"] == "no_game"), key=str.casefold),
     }
 

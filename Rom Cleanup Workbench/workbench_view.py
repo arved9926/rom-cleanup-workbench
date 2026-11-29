@@ -129,6 +129,7 @@ def report_blocks(report: dict) -> list:
         ("report.notes", [f"{tr('problem.' + item['kind'])}: {item.get('path', '')}" for item in report["notes"]]),
         ("report.without_info", report["without_info"]),
         ("report.unassigned", [f"{category}: {path}" for category, path in report["unassigned"]]),
+        ("report.equivalent", [f"{rom} \u2190 {path}" for rom, path in report.get("equivalent", [])]),
         ("report.no_games", report["no_games"]),
     ]
     if not report["has_gamelist"]:

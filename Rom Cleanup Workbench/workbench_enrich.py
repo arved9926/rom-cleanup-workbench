@@ -119,7 +119,8 @@ class Match:
     step: int
     values: dict = field(default_factory=dict)  # column -> value to fill
     genreid: str | None = None
-    media: list = field(default_factory=list)  # (category, source file, path in our platform folder)
+    # (category, source file, path in our platform folder, found only by the rules' name comparison)
+    media: list = field(default_factory=list)
 
     def gives(self) -> bool:
         return bool(self.values or self.genreid is not None or self.media)
@@ -152,12 +153,18 @@ class EnrichPlan:
     def media(self) -> int:
         return sum(len(match.media) for platform in self.platforms for match in platform.matches)
 
+    def media_by_name(self) -> int:
+        return sum(1 for platform in self.platforms for match in platform.matches
+                   for item in match.media if item[3])
+
     def games(self) -> int:
         return sum(len(platform.matches) for platform in self.platforms)
 
     def message(self) -> str:
         """The dry run: per platform what would be filled, the matches by name to look at, what is left out."""
         lines = [tr("enrich.question", donor=self.donor, games=self.games(), fields=self.fields(), media=self.media())]
+        if self.media_by_name():
+            lines.append(tr("enrich.media_by_name", count=self.media_by_name()))
         empty = []
         for platform in self.platforms:
             if platform.problem:
@@ -187,7 +194,7 @@ class EnrichPlan:
 def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None) -> PlatformPlan:
     from rom_cleanup_workbench import save_file_stem
     from workbench_db import Collection
-    from workbench_gamelist import COLUMNS, GAMELIST_NAME, read_gamelist
+    from workbench_gamelist import COLUMNS, GAMELIST_NAME, find_media, read_gamelist
 
     plan = PlatformPlan(directory, donor)
     with Collection(root) as collection:
@@ -207,6 +214,15 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
         return plan
     entries = [entry for entry in gamelist.entries if entry.kind == "game"]
     plan.entries = len(entries)
+    # Media in the donor's folders that its gamelist.xml does not link: by the exact name, or strictly by
+    # the rules' name comparison (same game, same brackets, exactly one entry).
+    linked = {path for entry in entries for _category, path in entry.media}
+    found = find_media(donor, [entry.rom for entry in entries], linked, strict=True)
+    unlinked: dict[str, list] = {}
+    for rom, category, path, _stamp in found.assigned:
+        unlinked.setdefault(rom, []).append((category, path, False))
+    for rom, category, path, _stamp in found.equivalent:
+        unlinked.setdefault(rom, []).append((category, path, True))
 
     ours = [item for item in facts if save_file_stem(Path(item.name)) is None
             and (info.get(item.name) or {}).get("kind") != "no_game"]
@@ -263,14 +279,16 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
         if match is None:
             continue
         used.add(id(match))
-        found = _fill(item.name, match, step, info.get(item.name), donor, directory, COLUMNS)
+        found = _fill(item.name, match, step, info.get(item.name), donor, directory, COLUMNS,
+                      unlinked.get(match.rom, []))
         if found.gives():
             plan.matches.append(found)
     plan.unmatched = sum(1 for entry in entries if id(entry) not in used)
     return plan
 
 
-def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory: Path, columns) -> Match:
+def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory: Path, columns,
+          unlinked=()) -> Match:
     """What the donor entry gives our ROM: empty fields, a genre number, media of a missing category."""
     match = Match(rom, entry.rom, step)
     ours = ours or {}
@@ -288,9 +306,9 @@ def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory:
     donor_genreid = next((item[1] for item in entry.extra if item[0] == "genreid" and item[1]), None)
     if donor_genreid and not has_genreid and "genreid" not in edited:
         match.genreid = donor_genreid
-    have = set((ours.get("media") or {}).keys())
+    have = set((ours.get("media") or {}).keys())  # also media our files have by the name comparison
     stem = Path(rom).stem
-    for category, path in entry.media:
+    for category, path, by_name in [*((category, path, False) for category, path in entry.media), *unlinked]:
         if category in have:
             continue
         source = Path(path) if Path(path).is_absolute() else donor / path
@@ -300,7 +318,7 @@ def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory:
         if (directory / target).exists():
             continue
         have.add(category)
-        match.media.append((category, source, target))
+        match.media.append((category, source, target, by_name))
     return match
 
 
@@ -359,7 +377,7 @@ def _apply_platform(collection, platform, source: str, outcome, progress, total:
     """One platform of the enrichment: copies its media and fills its entries."""
     for match in platform.matches:
         copied = []
-        for category, file, target in match.media:
+        for category, file, target, _by_name in match.media:
             destination = platform.directory / target
             try:
                 if destination.exists():
