@@ -51,13 +51,22 @@ _EN = {
     "note.save_suspected": "Suspected status or save file: less than 1/{ratio} of the size of {name}",
     "note.save_orphan": 'Save file without a ROM file of the same name ({name})',
     "note.save_confirmed": "Status or save file, confirmed when deleting",
+    "problem.nothing_kept": "No file is kept",
+    "problem.same_version_differs": "Same version as the kept file, but different content",
+    "problem.zip_defective": "ZIP defective or encrypted",
+    "problem.zip_unreadable": "ZIP unreadable",
+    "problem.save_file": "Suspected status or save file",
+    "problem.tie": "Tie at priority",
+    "problem.zip_differs": "ZIPs with different content",
+    "problem.spellings": "Different spellings of the name",
+    "problem.file_type": "Different file type than the kept file",
     "report.game": "{title} (game name)",
     "report.marked": "Marked for deletion",
     "review.priority": "Priority: {regions}  (from {source})",
     "review.defaults": "defaults",
     "review.status": (
         "Showing: {visible} of {total} games  |  To delete: {marked} file(s)  |  "
-        "Changed by hand: {moved}"
+        "Problematic: {problems}  |  Changed by hand: {moved}"
     ),
     "confirm.rename": "{count} kept file(s) lose the number in front of the name, for example {example}.",
     "confirm.rename_only": "Nothing is marked. Remove the number in front of the name of {count} file(s), for example {example}?",
@@ -457,13 +466,22 @@ _DE = {
     "note.save_suspected": "Verdacht auf Status- oder Spielstanddatei: kleiner als 1/{ratio} von {name}",
     "note.save_orphan": 'Spielstand ohne ROM-Datei gleichen Namens ({name})',
     "note.save_confirmed": "Status- oder Spielstanddatei, beim Löschen bestätigt",
+    "problem.nothing_kept": "Keine Datei bleibt erhalten",
+    "problem.same_version_differs": "Gleiche Fassung wie die behaltene Datei, aber anderer Inhalt",
+    "problem.zip_defective": "ZIP defekt oder verschlüsselt",
+    "problem.zip_unreadable": "ZIP nicht lesbar",
+    "problem.save_file": "Verdacht auf Status- oder Spielstanddatei",
+    "problem.tie": "Gleichstand bei der Priorität",
+    "problem.zip_differs": "ZIPs mit anderem Inhalt",
+    "problem.spellings": "Unterschiedliche Schreibweisen des Namens",
+    "problem.file_type": "Anderer Dateityp als die behaltene Datei",
     "report.game": "{title} (Spielname)",
     "report.marked": "Zum Löschen markiert",
     "review.priority": "Priorität: {regions}  (aus {source})",
     "review.defaults": "Standardwerte",
     "review.status": (
         "Angezeigt: {visible} von {total} Spielen  |  Zum Löschen: {marked} Datei(en)  |  "
-        "Von Hand geändert: {moved}"
+        "Problematisch: {problems}  |  Von Hand geändert: {moved}"
     ),
     "confirm.rename": "Bei {count} behaltenen Datei(en) fällt die Nummer vor dem Namen weg, zum Beispiel {example}.",
     "confirm.rename_only": "Nichts ist markiert. Bei {count} Datei(en) die Nummer vor dem Namen entfernen, zum Beispiel {example}?",
@@ -865,13 +883,22 @@ _IT = {
     "note.save_suspected": "Possibile file di stato o salvataggio: meno di 1/{ratio} della dimensione di {name}",
     "note.save_orphan": 'Salvataggio senza un file ROM con lo stesso nome ({name})',
     "note.save_confirmed": "File di stato o salvataggio, confermato durante l'eliminazione",
+    "problem.nothing_kept": "Nessun file viene mantenuto",
+    "problem.same_version_differs": "Stessa versione del file mantenuto, ma contenuto diverso",
+    "problem.zip_defective": "ZIP danneggiato o cifrato",
+    "problem.zip_unreadable": "ZIP non leggibile",
+    "problem.save_file": "Possibile file di stato o salvataggio",
+    "problem.tie": "Parità di priorità",
+    "problem.zip_differs": "ZIP con contenuto diverso",
+    "problem.spellings": "Grafie diverse del nome",
+    "problem.file_type": "Tipo di file diverso da quello mantenuto",
     "report.game": "{title} (nome del gioco)",
     "report.marked": "Da eliminare",
     "review.priority": "Priorità: {regions}  (da {source})",
     "review.defaults": "valori predefiniti",
     "review.status": (
         "Visualizzati: {visible} di {total} giochi  |  Da eliminare: {marked} file  |  "
-        "Modificati a mano: {moved}"
+        "Problematici: {problems}  |  Modificati a mano: {moved}"
     ),
     "confirm.rename": "{count} file mantenuti perdono il numero davanti al nome, per esempio {example}.",
     "confirm.rename_only": "Nulla è marcato. Togliere il numero davanti al nome di {count} file, per esempio {example}?",
@@ -1271,13 +1298,22 @@ _ES = {
     "note.save_suspected": "Posible archivo de estado o partida guardada: menos de 1/{ratio} del tamaño de {name}",
     "note.save_orphan": 'Partida guardada sin archivo ROM del mismo nombre ({name})',
     "note.save_confirmed": "Archivo de estado o partida guardada, confirmado al eliminar",
+    "problem.nothing_kept": "No se conserva ningún archivo",
+    "problem.same_version_differs": "Misma versión que el archivo conservado, pero contenido distinto",
+    "problem.zip_defective": "ZIP dañado o cifrado",
+    "problem.zip_unreadable": "ZIP no legible",
+    "problem.save_file": "Posible archivo de estado o partida guardada",
+    "problem.tie": "Empate en la prioridad",
+    "problem.zip_differs": "ZIP con contenido distinto",
+    "problem.spellings": "Distintas grafías del nombre",
+    "problem.file_type": "Tipo de archivo distinto al del archivo conservado",
     "report.game": "{title} (nombre del juego)",
     "report.marked": "Marcado para eliminar",
     "review.priority": "Prioridad: {regions}  (de {source})",
     "review.defaults": "valores predeterminados",
     "review.status": (
         "Mostrados: {visible} de {total} juegos  |  Para eliminar: {marked} archivo(s)  |  "
-        "Cambiados a mano: {moved}"
+        "Problemáticos: {problems}  |  Cambiados a mano: {moved}"
     ),
     "confirm.rename": "{count} archivo(s) conservado(s) pierden el número delante del nombre, por ejemplo {example}.",
     "confirm.rename_only": "No hay nada marcado. ¿Quitar el número delante del nombre de {count} archivo(s), por ejemplo {example}?",
@@ -1675,13 +1711,22 @@ _FR = {
     "note.save_suspected": "Fichier d'état ou de sauvegarde présumé : moins de 1/{ratio} de la taille de {name}",
     "note.save_orphan": 'Sauvegarde sans fichier ROM du même nom ({name})',
     "note.save_confirmed": "Fichier d'état ou de sauvegarde, confirmé lors de la suppression",
+    "problem.nothing_kept": "Aucun fichier n'est conservé",
+    "problem.same_version_differs": "Même version que le fichier conservé, mais contenu différent",
+    "problem.zip_defective": "ZIP endommagé ou chiffré",
+    "problem.zip_unreadable": "ZIP illisible",
+    "problem.save_file": "Fichier d'état ou de sauvegarde présumé",
+    "problem.tie": "Égalité de priorité",
+    "problem.zip_differs": "ZIP au contenu différent",
+    "problem.spellings": "Orthographes différentes du nom",
+    "problem.file_type": "Type de fichier différent du fichier conservé",
     "report.game": "{title} (nom du jeu)",
     "report.marked": "Marqué pour suppression",
     "review.priority": "Priorité : {regions}  (source : {source})",
     "review.defaults": "valeurs par défaut",
     "review.status": (
         "Affichés : {visible} sur {total} jeux  |  À supprimer : {marked} fichier(s)  |  "
-        "Modifiés à la main : {moved}"
+        "Problématiques : {problems}  |  Modifiés à la main : {moved}"
     ),
     "confirm.rename": "{count} fichier(s) conservé(s) perdent le numéro devant le nom, par exemple {example}.",
     "confirm.rename_only": "Rien n'est marqué. Retirer le numéro devant le nom de {count} fichier(s), par exemple {example} ?",
@@ -2081,13 +2126,22 @@ _JA = {
     "note.save_suspected": "ステータスファイルまたはセーブデータの疑い: {name} の 1/{ratio} 未満のサイズ",
     "note.save_orphan": '同じ名前の ROM ファイルがないセーブファイル ({name})',
     "note.save_confirmed": "ステータスファイルまたはセーブデータ (削除時に確認済み)",
+    "problem.nothing_kept": "保持されるファイルがありません",
+    "problem.same_version_differs": "保持するファイルと同じバージョンですが、内容が異なります",
+    "problem.zip_defective": "ZIP が破損または暗号化されています",
+    "problem.zip_unreadable": "ZIP を読み込めません",
+    "problem.save_file": "ステータスファイルまたはセーブデータの疑い",
+    "problem.tie": "優先度が同じ",
+    "problem.zip_differs": "内容の異なる ZIP",
+    "problem.spellings": "名前の表記が異なります",
+    "problem.file_type": "保持するファイルとファイル形式が異なります",
     "report.game": "{title} (ゲーム名)",
     "report.marked": "削除対象",
     "review.priority": "優先順位: {regions}  ({source} より)",
     "review.defaults": "既定値",
     "review.status": (
         "表示: {total} 本中 {visible} 本  |  削除対象: {marked} ファイル  |  "
-        "手動変更: {moved}"
+        "要確認: {problems}  |  手動変更: {moved}"
     ),
     "confirm.rename": "保持する {count} 個のファイルから名前の前の番号を取り除きます。例: {example}",
     "confirm.rename_only": "削除対象はありません。{count} 個のファイルから名前の前の番号を取り除きますか? 例: {example}",
