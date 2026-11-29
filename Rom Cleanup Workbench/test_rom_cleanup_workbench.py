@@ -5340,6 +5340,78 @@ class MainTests(RedundanzTestCase):
                 self.assertEqual(len(self.remaining()), 2)
 
 
+
+class IdenticalPlainFilesTests(OverviewWindowBase):
+    """Plain files of the same version with the same content: one stays (rules version 6)."""
+
+    def decided(self, gamelist=None):
+        import workbench_db
+
+        if gamelist is not None:
+            (self.roms / "nes" / "gamelist.xml").write_text(f"<gameList>{gamelist}</gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        result = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)[0]
+        return ([entry.path.name for entry in result.keep], [entry.path.name for entry in result.marked],
+                {entry.path.name: [str(note) for note in entry.notes] for entry in result.marked}, result)
+
+    def test_the_name_without_double_spaces_stays(self):
+        self.write("nes", "Bard's Tale  The (USA).nes", b"same")
+        self.write("nes", "Bard's Tale, The (USA).nes", b"same")
+        keep, marked, notes, result = self.decided()
+        self.assertEqual(keep, ["Bard's Tale, The (USA).nes"])
+        self.assertEqual(marked, ["Bard's Tale  The (USA).nes"])
+        self.assertEqual(notes["Bard's Tale  The (USA).nes"], ["Content identical to Bard's Tale, The (USA).nes"])
+        self.assertEqual(result.problems, [])
+
+    def test_different_content_keeps_both(self):
+        self.write("nes", "Bard's Tale  The (USA).nes", b"one")
+        self.write("nes", "Bard's Tale, The (USA).nes", b"two")
+        keep, marked, _notes, _result = self.decided()
+        self.assertEqual(sorted(keep), ["Bard's Tale  The (USA).nes", "Bard's Tale, The (USA).nes"])
+        self.assertEqual(marked, [])
+
+    def test_the_copy_with_a_save_file_stays_with_it(self):
+        self.write("nes", "Bard's Tale  The (USA).nes", b"same")
+        self.write("nes", "Bard's Tale  The (USA).srm", b"save")
+        self.write("nes", "Bard's Tale, The (USA).nes", b"same")
+        keep, marked, _notes, _result = self.decided()
+        self.assertEqual(sorted(keep), ["Bard's Tale  The (USA).nes", "Bard's Tale  The (USA).srm"])
+        self.assertEqual(marked, ["Bard's Tale, The (USA).nes"])
+
+    def test_the_copy_with_game_information_stays(self):
+        self.write("nes", "Bard's Tale  The (USA).nes", b"same")
+        self.write("nes", "Bard's Tale, The (USA).nes", b"same")
+        keep, marked, notes, _result = self.decided(
+            "<game><path>./Bard's Tale  The (USA).nes</path><name>The Bard's Tale</name></game>")
+        self.assertEqual(keep, ["Bard's Tale  The (USA).nes"])
+        self.assertEqual(notes["Bard's Tale, The (USA).nes"], ["Content identical to Bard's Tale  The (USA).nes"])
+
+    def test_the_played_copy_wins_over_the_one_with_information_only(self):
+        for name in ("Bard's Tale  The (USA).nes", "Bard's Tale, The (USA).nes", "The Bard's Tale (USA).nes"):
+            self.write("nes", name, b"same")
+        keep, marked, notes, _result = self.decided(
+            "<game><path>./Bard's Tale, The (USA).nes</path><name>A</name></game>"
+            "<game><path>./Bard's Tale  The (USA).nes</path><name>A</name><playcount>3</playcount></game>")
+        self.assertEqual(keep, ["Bard's Tale  The (USA).nes"])
+        self.assertEqual(sorted(marked), ["Bard's Tale, The (USA).nes", "The Bard's Tale (USA).nes"])
+        self.assertTrue(all(note == ["Content identical to Bard's Tale  The (USA).nes"] for note in notes.values()))
+
+    def test_discs_and_cue_files_are_no_copies_of_each_other(self):
+        for name in ("Game (USA) (Disc 1).bin", "Game (USA) (Disc 2).bin", "Game (USA) (Disc 1).img"):
+            self.write("nes", name, b"same")
+        keep, marked, _notes, _result = self.decided()
+        self.assertEqual(len(keep), 3)
+        self.assertEqual(marked, [])
+
+    def test_a_folder_on_its_own_decides_the_same(self):
+        folder = self.roms.parent / "loose"
+        folder.mkdir()
+        (folder / "Bard's Tale  The (USA).nes").write_bytes(b"same")
+        (folder / "Bard's Tale, The (USA).nes").write_bytes(b"same")
+        result = rf.scan_directory(folder, self.config)[0]
+        self.assertEqual([entry.path.name for entry in result.keep], ["Bard's Tale, The (USA).nes"])
+        self.assertEqual([entry.path.name for entry in result.marked], ["Bard's Tale  The (USA).nes"])
+
 if __name__ == "__main__":
     unittest.main()
 
