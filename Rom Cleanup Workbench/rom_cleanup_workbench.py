@@ -1267,6 +1267,8 @@ class Review:
         renames, _skipped = rename_plan(self.results)
         to_delete = marked_paths(self.results)
         deleted, errors = delete_files(to_delete, progress)
+        # Decided before the renames: a kept file may take over the name of a deleted one.
+        gone = [path.name for path in to_delete if not path.exists()]
         self.deleted_count = deleted
         self._forget_deleted_files()
         self.renamed = self.media_deleted = self.media_renamed = 0
@@ -1289,7 +1291,6 @@ class Review:
         if self.collection_root is not None and self.directory is not None:
             from workbench_db import record_changes  # only for a collection
 
-            gone = [path.name for path in to_delete if not path.exists()]
             # The media of deleted ROMs go with them; media named like a renamed ROM are renamed too.
             self.media_deleted, self.media_renamed, media_errors = record_changes(
                 self.collection_root, self.directory, gone, done_renames, self.results, self.config)
