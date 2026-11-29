@@ -1533,7 +1533,7 @@ class CleanupPlan:
         return lines
 
 
-def cleanup_plan(root: Path, config: Config) -> CleanupPlan:
+def cleanup_plan(root: Path, config: Config, progress=None) -> CleanupPlan:
     """Decides every scanned platform from the database, with its own settings and the changes by hand.
 
     A platform changed since its last scan is left alone (a scan would drop the changes by hand, and
@@ -1549,7 +1549,9 @@ def cleanup_plan(root: Path, config: Config) -> CleanupPlan:
         settings = {directory.name: with_own_settings(config, collection.own_config(directory.name))
                     for directory in folders}
     plan = CleanupPlan([], [], [])
-    for directory in folders:
+    for number, directory in enumerate(folders, 1):
+        if progress:
+            progress(directory.name, number, len(folders))
         state = states[directory.name]
         if state == NOT_SCANNED:
             plan.not_scanned.append(directory.name)
@@ -1675,8 +1677,10 @@ class MergePlan:
         return "\n\n".join(lines)
 
 
-def merge_plan(root: Path, source: Path, target: Path) -> MergePlan:
+def merge_plan(root: Path, source: Path, target: Path, progress=None) -> MergePlan:
     """Plans merging the platform folder source into target; reads, but changes nothing.
+
+    progress(done, total) counts the source's files; comparing same-named files may take a while.
 
     Both must be scanned and current. A file of the same name and content in the target makes the
     source's copy superfluous; with other content the source's file gets "[source]" in its name. The
@@ -1702,25 +1706,30 @@ def merge_plan(root: Path, source: Path, target: Path) -> MergePlan:
     def taken(relative: str) -> bool:
         return relative.casefold() in planned or (target / relative).exists()
 
-    for folder, _dirs, names in os.walk(source):
-        for name in sorted(names):
-            relative = (Path(folder) / name).relative_to(source).as_posix()
-            destination = relative
-            if "/" not in relative and name.casefold().startswith("gamelist"):
-                destination = f"{name}.{source.name}.bak"
-                number = 2
-                while taken(destination):
-                    destination = f"{name}.{source.name}.{number}.bak"
-                    number += 1
-                plan.kept_gamelists.append((relative, destination))
-            elif taken(relative):
-                if name.startswith(".") or _same_content(source / relative, target / relative):
-                    plan.duplicates.append(relative)  # hidden files such as .DS_Store are system clutter
-                    continue
-                destination = _with_suffix_tag(relative, source.name, taken)
-                plan.renamed.append((relative, destination))
-            planned.add(destination.casefold())
-            plan.moves.append((relative, destination))
+    files = [(Path(folder) / name).relative_to(source).as_posix()
+             for folder, _dirs, names in os.walk(source) for name in sorted(names)]
+    if progress:
+        progress(0, len(files))
+    for done, relative in enumerate(files, 1):
+        if progress:
+            progress(done, len(files))
+        name = PurePosixPath(relative).name
+        destination = relative
+        if "/" not in relative and name.casefold().startswith("gamelist"):
+            destination = f"{name}.{source.name}.bak"
+            number = 2
+            while taken(destination):
+                destination = f"{name}.{source.name}.{number}.bak"
+                number += 1
+            plan.kept_gamelists.append((relative, destination))
+        elif taken(relative):
+            if name.startswith(".") or _same_content(source / relative, target / relative):
+                plan.duplicates.append(relative)  # hidden files such as .DS_Store are system clutter
+                continue
+            destination = _with_suffix_tag(relative, source.name, taken)
+            plan.renamed.append((relative, destination))
+        planned.add(destination.casefold())
+        plan.moves.append((relative, destination))
     return plan
 
 
