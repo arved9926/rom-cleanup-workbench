@@ -433,7 +433,6 @@ class AnalyzeTests(RedundanzTestCase):
         self.assertEqual(self.names(result.keep), ["Title (USA) (Beta 2).bin"])
         self.assertEqual(self.names(result.marked), ["Title (USA) (Beta 1).bin"])
         self.assertIn("Older beta", result.marked[0].notes)
-        self.assertEqual(result.problems, [])
 
     def test_beta_numbers_are_compared_numerically(self):
         self.write("Title (Beta 9).bin")
@@ -562,14 +561,12 @@ class AnalyzeTests(RedundanzTestCase):
         self.assertEqual(result.marked, [])
         [note] = [note for note in result.keep[1].notes if note.startswith("Suspected")]
         self.assertEqual(note, "Suspected status or save file: less than 1/4 of the size of Title (USA).sfc")
-        self.assertIn("Suspected status or save file", result.problems)
 
     def test_file_of_exactly_a_quarter_is_marked_as_usual(self):
         self.write("Title (USA).sfc", b"x" * 1000)
         self.write("Title (Japan).sfc", b"x" * 250)
         result = self.single()
         self.assertEqual(self.names(result.marked), ["Title (Japan).sfc"])
-        self.assertEqual(result.problems, [])
 
     def test_files_of_similar_size_are_marked_as_usual(self):
         self.write("Title (USA).sfc", b"x" * 1000)
@@ -583,7 +580,6 @@ class AnalyzeTests(RedundanzTestCase):
         self.write("Title (Japan).bin", b"x" * 1000)
         result = self.single()
         self.assertEqual(self.names(result.marked), ["Title (Japan).bin", "Title (Japan).cue"])
-        self.assertEqual(result.problems, [])
 
     def test_delete_tag_still_marks_a_small_file(self):
         self.write("Title (USA).sfc", b"x" * 1000)
@@ -648,7 +644,6 @@ class AnalyzeTests(RedundanzTestCase):
         self.write("Title (Japan) (Track 2).bin", b"x" * 100)
         result = self.single()
         self.assertEqual(self.names(result.marked), ["Title (Japan) (Track 1).bin", "Title (Japan) (Track 2).bin"])
-        self.assertEqual(result.problems, [])
 
     def test_small_gdi_of_its_version_stays_marked(self):
         self.write("Title (USA).gdi", b"x" * 10)
@@ -692,16 +687,14 @@ class PreferZipTests(RedundanzTestCase):
         notes = result.marked[0].notes
         self.assertIn("ZIP file preferred", notes)
         self.assertIn("Content identical to Title (USA).zip", notes)
-        self.assertEqual(result.problems, [])
 
-    def test_plain_file_with_other_content_gets_a_warning_and_a_problem(self):
+    def test_plain_file_with_other_content_gets_a_warning(self):
         self.write("Title (USA).bin", b"rom")
         self.write_zip("Title (USA).zip", {"Title (USA).bin": b"different"})
         result = self.single()
         self.assertEqual(self.names(result.keep), ["Title (USA).zip"])
         self.assertEqual(self.names(result.marked), ["Title (USA).bin"])
         self.assertEqual(result.marked[0].notes[-1], "Game content deviates from the kept version")
-        self.assertIn("Same version as the kept file, but different content", result.problems)
 
     def test_all_plain_files_of_the_version_give_way(self):
         self.write("Title (USA).cue", b"cue" * 10)
@@ -710,7 +703,6 @@ class PreferZipTests(RedundanzTestCase):
         result = self.single()
         self.assertEqual(self.names(result.keep), ["Title (USA).zip"])
         self.assertEqual(sorted(self.names(result.marked)), ["Title (USA).bin", "Title (USA).cue"])
-        self.assertEqual(result.problems, [])
 
     def test_the_priority_still_comes_first(self):
         self.write("Title (USA).bin", b"usa")
@@ -751,7 +743,6 @@ class EquivalenceTests(RedundanzTestCase):
         result = self.single()
         self.assertEqual(self.names(result.keep), ["057 Robocop vs Terminator (USA).md"])
         self.assertEqual(self.names(result.marked), ["Robocop versus Terminator (Europe).md"])
-        self.assertIn("Different spellings of the name", result.problems)
 
 
 class NumberInFrontTests(RedundanzTestCase):
@@ -835,7 +826,7 @@ class RenameNumberTests(RedundanzTestCase):
         self.write("073 Batman (USA).sfc", b"rom")
         self.write("Batman (USA).sfc", b"rom")
         review = self.review()
-        message = review.confirm_message(False)
+        message = review.confirm_message()
         self.assertIn("1 kept file(s) lose the number in front of the name, for example "
                       "073 Batman (USA).sfc \u2192 Batman (USA).sfc.", message)
         deleted, errors = review.delete()
@@ -863,7 +854,7 @@ class RenameNumberTests(RedundanzTestCase):
         self.write("073 Batman (USA).sfc", b"rom")
         review = self.review()
         self.assertTrue(review.has_work())
-        self.assertTrue(review.confirm_message(False).startswith(
+        self.assertTrue(review.confirm_message().startswith(
             "Nothing is marked. Remove the number in front of the name of 1 file(s), for example "
             "073 Batman (USA).sfc \u2192 Batman (USA).sfc?"))
         self.assertEqual(review.delete(), (0, []))
@@ -877,7 +868,7 @@ class RenameNumberTests(RedundanzTestCase):
         self.write("Other (USA).bin", b"o")
         self.write("Other (Europe).bin", b"o")
         review = self.review()
-        self.assertIn("2 file(s) keep their number", review.confirm_message(False))
+        self.assertIn("2 file(s) keep their number", review.confirm_message())
         review.delete()
         self.assertIn("073 Batman (USA).cue", self.files())
         self.assertIn("073 Batman (USA).bin", self.files())
@@ -916,7 +907,7 @@ class RenameNumberTests(RedundanzTestCase):
         self.write("073 Batman (USA).sfc", b"one")
         self.write("112 Batman (USA).sfc", b"two")
         review = self.review()
-        self.assertIn("1 file(s) keep their number", review.confirm_message(False))
+        self.assertIn("1 file(s) keep their number", review.confirm_message())
         review.delete()
         self.assertEqual(self.files(), ["112 Batman (USA).sfc", "Batman (USA).sfc"])
 
@@ -993,7 +984,6 @@ class PlainContentNoteTests(RedundanzTestCase):
         self.write("Title (Europe).bin", b"eur!")
         result = self.single()
         self.assertEqual(list(result.marked[0].notes), ["Priority: Europe after USA", "Game content deviates from the kept version"])
-        self.assertEqual(result.problems, [])
 
     def test_the_same_content_under_another_region_is_named(self):
         self.write("Title (USA).bin", b"same")
@@ -1015,8 +1005,7 @@ class DeleteKeywordNoteTests(RedundanzTestCase):
         result = self.single()
         self.assertEqual(result.keep, [])
         self.assertEqual(list(result.marked[0].notes),
-                         ["Deleted according to delete keyword (Hack) - as requested"])
-        self.assertEqual(result.problems, [])  # goes as a whole, as the delete keyword asks
+                         ["Deleted according to delete keyword (Hack) - as requested"])  # goes as a whole, as the delete keyword asks
 
     def test_a_keyword_zip_next_to_kept_files_gets_no_warning_either(self):
         self.write("Title (USA).bin", b"usa")
@@ -1024,7 +1013,6 @@ class DeleteKeywordNoteTests(RedundanzTestCase):
         result = self.single()
         self.assertEqual(list(result.marked[0].notes),
                          ["Deleted according to delete keyword (Hack) - as requested"])
-        self.assertEqual(result.problems, [])
 
 
 class DeleteKeywordAnywhereTests(RedundanzTestCase):
@@ -1146,7 +1134,6 @@ class SaveFileTests(RedundanzTestCase):
         self.assertEqual(sorted(self.orphan_names(result)), ["Mario Kart 64 (U) [!].eep", "Mario Kart 64 (U) [!].mpk"])
         note = next(note for entry in result.marked for note in entry.notes if note.kind == "save_orphan")
         self.assertEqual(note.values["name"], "Mario Kart 64 (U) [!]")
-        self.assertFalse(result.problems)  # clear: no file to ask about
 
     def test_a_save_of_another_region_is_marked(self):
         self.write("Title (USA).sfc", b"u" * 4096)
@@ -1276,7 +1263,7 @@ class CollectionDatabaseBase(unittest.TestCase):
     @staticmethod
     def summary(results):
         return [(result.title, [e.path.name for e in result.keep], [e.path.name for e in result.marked],
-                 [[str(note) for note in e.notes] for e in result.keep + result.marked], list(result.problems))
+                 [[str(note) for note in e.notes] for e in result.keep + result.marked])
                 for result in results]
 
 
@@ -1357,9 +1344,9 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
 
     def test_summary_and_own_config(self):
         collection = self.open()
-        collection.save_summary("nes", games=10, marked=3, problematic=1, key="k1")
+        collection.save_summary("nes", games=10, marked=3, removed=1, key="k1")
         row = collection.platform("nes")
-        self.assertEqual((row.games, row.marked, row.problematic, row.summary_key), (10, 3, 1, "k1"))
+        self.assertEqual((row.games, row.marked, row.removed, row.summary_key), (10, 3, 1, "k1"))
         self.assertFalse(row.has_own_config)
         collection.set_own_config("nes", {"region_priority": ["Japan", "none"]})
         self.assertEqual(collection.own_config("nes"), {"region_priority": ["Japan", "none"]})
@@ -1408,7 +1395,7 @@ class PlatformFromDatabaseTests(PlatformFromDatabaseBase):
             second = self.open_platform()
         self.assertEqual(self.summary(second), self.summary(first))
         row = self.open().platform("nes")
-        self.assertEqual((row.files, row.games, row.marked, row.problematic), (2, 1, 1, 0))
+        self.assertEqual((row.files, row.games, row.marked, row.removed), (2, 1, 1, 0))
         self.assertTrue(row.last_scan)
 
     def test_new_settings_decide_again_without_a_scan(self):
@@ -2050,7 +2037,7 @@ class ScanAllTests(OverviewWindowBase):
         self.fill()
         rows = []
         workbench_db.scan_all(self.roms, config=self.config, finished_row=rows.append)
-        self.assertEqual([(r.folder, r.state, r.files, r.games, r.marked, r.problematic) for r in rows],
+        self.assertEqual([(r.folder, r.state, r.files, r.games, r.marked, r.removed) for r in rows],
                          [("nes", "current", 2, 1, 1, 0), ("snes", "current", 1, 1, 0, 0)])
         with workbench_db.Collection(self.roms) as collection:  # the overview needs no new decision
             self.assertEqual(collection.platform("nes").summary_key, workbench_db.config_key(self.config))
@@ -2062,11 +2049,11 @@ class ScanAllTests(OverviewWindowBase):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         panel = window.overview_panel
-        panel.set_row(workbench_db.OverviewRow("nes", "current", 2, 1, 1, 0, "2026-11-24T20:15:00"))
+        panel.set_row(workbench_db.OverviewRow("nes", "current", 2, 1, 1, "2026-11-24T20:15:00", removed=0))
         self.assertEqual(panel.tree.item("nes", "values")[:4], ("2", "1", "1", "0"))
         self.assertEqual(panel.tree.item("nes", "values")[-2:], ("2026-11-24 20:15", "current"))
         self.assertEqual(panel.tree.item(panel._TOTAL, "values")[:4], ("2", "1", "1", "0"))
-        panel.set_row(workbench_db.OverviewRow("snes", "current", 1, 1, 0, 0, "2026-11-24T20:16:00"))
+        panel.set_row(workbench_db.OverviewRow("snes", "current", 1, 1, 0, "2026-11-24T20:16:00", removed=0))
         self.assertEqual(panel.tree.item(panel._TOTAL, "values")[:4], ("3", "2", "1", "0"))
 
     def test_scan_all_on_the_command_line(self):
@@ -2282,10 +2269,10 @@ class OverviewTerminalTests(OverviewTerminalBase):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-            app.screen.set_row(workbench_db.OverviewRow("nes", "current", 2, 1, 1, 0, "2026-11-24T20:15:00"))
+            app.screen.set_row(workbench_db.OverviewRow("nes", "current", 2, 1, 1, "2026-11-24T20:15:00", removed=0))
             await pilot.pause()
             rows = self.overview_rows(app)
-            self.assertEqual(rows["nes"][1:], ["2", "1", "1", "0", "–", "–", "–", "2026-11-24 20:15", "current"])
+            self.assertEqual(rows["nes"][1:], ["2", "1", "1", "0", "–", "–", "2026-11-24 20:15", "current"])
             self.assertEqual(rows["*total*"][1:5], ["2", "1", "1", "0"])
 
     async def test_the_last_collection_opens_at_the_start(self):
@@ -2739,105 +2726,6 @@ class ZipTests(RedundanzTestCase):
         self.assertFalse((self.dir.parent.parent / "evil.bin").exists())
 
 
-class ProblemTests(RedundanzTestCase):
-    def test_clear_decision_is_no_problem(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).bin")
-        self.assertEqual(self.single().problems, [])
-
-    def assert_problem(self, text):
-        self.assertTrue(any(text in problem for problem in self.single().problems), self.single().problems)
-
-    def test_nothing_left(self):
-        self.write("Title (USA).zip", b"not a zip")
-        self.assert_problem("No file")
-
-    def test_nothing_left_by_delete_keywords_is_no_problem(self):
-        self.write("Title (USA) (Hack).bin")
-        self.write("Title (Japan) (Hack).bin", b"other")
-        self.write("Title (Japan).srm", b"save")  # its ROM goes: the save file is of no use
-        result = self.single()
-        self.assertEqual(result.keep, [])
-        self.assertEqual(result.problems, [])
-        self.assertTrue(rf.removes_whole_game(result))
-
-    def test_a_file_whose_content_is_kept_is_no_problem(self):
-        # Tie, spelling and file type only count when content may get lost.
-        for names in (("Title (USA) (Foo).bin", "Title (USA) (Bar).bin"),
-                      ("Title 1-2 (USA).bin", "Title 12 (Japan).bin"),
-                      ("Title (USA).nes", "Title (Japan).sfc")):
-            for name in names:
-                self.write(name, b"same")
-            self.assertEqual(self.single().problems, [], names)
-            for name in names:
-                (self.dir / name).unlink()
-
-    def test_zip_of_the_same_version_with_other_content(self):
-        self.write("Title (USA).bin", b"rom")
-        self.write_zip("Title (USA).zip", {"a.bin": b"other"})
-        self.assert_problem("Same version as the kept file, but different content")
-
-    def test_zip_of_another_region_with_other_content_is_no_problem(self):
-        self.write("Title (USA).bin", b"rom")
-        self.write_zip("Title (Europe).zip", {"a.bin": b"unique"})
-        result = self.single()
-        self.assertEqual(result.problems, [])
-        self.assertEqual(result.marked[0].notes,
-                         ["Priority: Europe after USA", "Game content deviates from the kept version"])
-
-    def test_arch_rivals_only_names_the_spellings(self):
-        self.config = replace(self.config, region_priority=["Germany", "Europe", "USA", "none", "Japan", "Beta"],
-                              prefer_zip=True)
-        eur, usa = b"e" * 4000, b"u" * 4000
-        self.write_zip("Arch Rivals - A Basketbrawl! (Europe).zip", {"a.nes": eur})
-        self.write("Arch Rivals - A Basketbrawl! (Europe).nes", eur)
-        self.write_zip("Arch Rivals - A Basketbrawl! (USA).zip", {"a.nes": usa})
-        self.write("Arch Rivals - A Basketbrawl! (USA).nes", usa)
-        self.write("160 Arch Rivals-A Basket Brawl!.nes", b"n" * 4000)
-        self.assertEqual(self.single().problems, ["Different spellings of the name"])
-
-    def test_defective_zip(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).zip", b"not a zip")
-        self.assert_problem("ZIP defective")
-
-    def test_unreadable_zip_that_is_kept(self):
-        self.write_zip("Title (USA).zip", {"a.bin": b"rom"})
-        with mock.patch("zipfile.ZipFile", side_effect=PermissionError("locked")):
-            result = self.single()
-        self.assertIn("ZIP unreadable", result.problems)
-
-    def test_tie(self):
-        self.write("Title (USA) (Foo).bin", b"foo")
-        self.write("Title (USA) (Bar).bin", b"bar")
-        self.assert_problem("Tie")
-
-    def test_zips_with_different_content(self):
-        self.write_zip("Title (USA).zip", {"a.bin": b"one"})
-        self.write_zip("Title [USA].zip", {"a.bin": b"two"})
-        self.assert_problem("ZIPs with different content")
-
-    def test_different_spelling(self):
-        self.write("Title 1-2 (USA).bin", b"usa")
-        self.write("Title 12 (Japan).bin", b"jap")
-        self.assert_problem("spellings")
-
-    def test_case_alone_is_no_different_spelling(self):
-        self.write("TITLE (USA).bin")
-        self.write("title (Japan).bin")
-        self.assertEqual(self.single().problems, [])
-
-    def test_other_file_type(self):
-        self.write("Title (USA).nes", b"usa")
-        self.write("Title (Japan).sfc", b"jap")
-        self.assert_problem("Different file type")
-
-    def test_file_type_inside_kept_zip_counts(self):
-        self.write_zip("Title (USA).zip", {"Title (USA).nes": b"usa"})
-        self.write("Title (Japan).nes", b"jap")
-        self.assertEqual(self.single().problems, [])
-
-
 class ReviewTests(RedundanzTestCase):
     def review(self):
         results = self.scan()
@@ -2889,28 +2777,15 @@ class ReviewTests(RedundanzTestCase):
     def test_game_without_marked_file_is_hidden(self):
         self.write("Clear (USA).bin")
         review, [result] = self.review()
-        self.assertFalse(review.is_visible(result, False))
-        self.assertFalse(review.is_visible(result, True))
+        self.assertFalse(review.is_visible(result))
+        self.assertTrue(review.is_visible(result, True))
 
-    def test_problem_without_marked_file_is_hidden_and_not_counted(self):
-        self.write_zip("Title (USA).zip", {"a.bin": b"one"})
-        self.write_zip("Title [USA].zip", {"a.bin": b"two"})
-        review, [result] = self.review()
-        self.assertTrue(result.problems)
-        self.assertFalse(review.is_visible(result, True))
-        self.assertIn("Problematic: 0", review.status(False))
-
-    def test_filter_shows_problems_and_manual_changes(self):
+    def test_manual_changes_stay_visible(self):
         self.write("Clear (USA).bin")
-        self.write("Clear (Japan).bin")
-        self.write("Problem (USA).zip", b"not a zip")
-        review, results = self.review()
-        clear, problem = results
-        self.assertFalse(review.is_visible(clear, True))
-        self.assertTrue(review.is_visible(problem, True))
-        self.assertTrue(review.is_visible(clear, False))
+        review, [clear] = self.review()
+        self.assertFalse(review.is_visible(clear))
         review.demote(clear, clear.keep[0])
-        self.assertTrue(review.is_visible(clear, True))
+        self.assertTrue(review.is_visible(clear))
 
     def write_save_file_game(self):
         self.write("Title (USA).sfc", b"x" * 1000)
@@ -2924,10 +2799,8 @@ class ReviewTests(RedundanzTestCase):
         review.confirm_save_files(keys)
         self.assertEqual(self.names(result.keep), ["Title (USA).sfc", "Title.cht"])
         self.assertEqual(result.keep[1].notes, ["Status or save file, confirmed when deleting"])
-        self.assertEqual(result.problems, [])
-        self.assertFalse(review.is_visible(result, True))
-        self.assertFalse(review.is_visible(result, False))
-        self.assertTrue(review.is_visible(result, False, True))
+        self.assertFalse(review.is_visible(result))
+        self.assertTrue(review.is_visible(result, True))
         self.assertTrue(review.nothing_to_do())
         self.assertEqual(review.save_file_keys(), {})
 
@@ -2935,7 +2808,6 @@ class ReviewTests(RedundanzTestCase):
         self.write_save_file_game()
         review, [result] = self.review()
         review.confirm_save_files({rf.save_file_key(self.dir / "Title.cht"): 99})
-        self.assertIn("Suspected status or save file", result.problems)
         self.assertFalse(review.nothing_to_do())
 
     def test_confirmed_save_file_is_still_never_deleted(self):
@@ -2954,28 +2826,27 @@ class ReviewTests(RedundanzTestCase):
         self.write_save_file_game()
         self.write("Title (Japan).sfc", b"x" * 1000)
         review, _ = self.review()
-        self.assertIn("Kept as status or save files: 1 file(s)", review.confirm_message(False))
+        self.assertIn("Kept as status or save files: 1 file(s)", review.confirm_message())
         review.confirm_save_files(review.save_file_keys())
-        self.assertNotIn("status or save files", review.confirm_message(False))
+        self.assertNotIn("status or save files", review.confirm_message())
 
     def test_suspected_save_file_is_visible_in_every_view(self):
         self.write("Title (USA).sfc", b"x" * 1000)
         self.write("Title.cht", b"x" * 100)
         review, [result] = self.review()
         self.assertEqual(result.marked, [])
-        self.assertTrue(review.is_visible(result, True))
-        self.assertTrue(review.is_visible(result, False))
+        self.assertTrue(review.is_visible(result))
+        self.assertFalse(review.is_visible(result, False, "", True))  # not in "removed completely"
         self.assertFalse(review.nothing_to_do())
-        self.assertIn("Showing: 1 of 1 games", review.status(True))
-        self.assertIn("Problematic: 1", review.status(True))
-        self.assertIn("To delete: 0 file(s)", review.status(True))
+        self.assertIn("Showing: 1 of 1 games", review.status())
+        self.assertIn("To delete: 0 file(s)", review.status())
 
     def test_confirm_message_names_hidden_files_and_lost_games(self):
         self.write("Clear (USA).bin")
         self.write("Clear (Japan).bin")
         self.write("Problem (USA).zip", b"not a zip")
         review, _ = self.review()
-        message = review.confirm_message(True)
+        message = review.confirm_message(False, "Clear")
         self.assertIn("2 file(s)", message)
         self.assertIn("Not shown: 1 file(s)", message)
         self.assertIn("game(s): Problem", message)
@@ -3030,10 +2901,10 @@ class ReviewTests(RedundanzTestCase):
         self.write("Two (Japan).bin")
         review, results = self.review()
         one, two = results
-        self.assertTrue(review.is_visible(one, False, False, "One"))
-        self.assertFalse(review.is_visible(two, False, False, "One"))
-        self.assertIn("Showing: 1 of 2 games", review.status(False, False, "One"))
-        self.assertIn("To delete: 2 file(s)", review.status(False, False, "One"))
+        self.assertTrue(review.is_visible(one, False, "One"))
+        self.assertFalse(review.is_visible(two, False, "One"))
+        self.assertIn("Showing: 1 of 2 games", review.status(False, "One"))
+        self.assertIn("To delete: 2 file(s)", review.status(False, "One"))
 
     def test_search_also_hides_games_changed_by_hand(self):
         self.write("One (USA).bin")
@@ -3041,9 +2912,9 @@ class ReviewTests(RedundanzTestCase):
         review, results = self.review()
         one, two = results
         review.demote(one, one.keep[0])
-        self.assertTrue(review.is_visible(one, True))
-        self.assertTrue(review.is_visible(one, True, False, "One"))
-        self.assertFalse(review.is_visible(one, True, False, "Two"))
+        self.assertTrue(review.is_visible(one))
+        self.assertTrue(review.is_visible(one, False, "One"))
+        self.assertFalse(review.is_visible(one, False, "Two"))
 
     def test_confirm_message_names_files_hidden_by_the_search(self):
         self.write("One (USA).bin")
@@ -3051,7 +2922,7 @@ class ReviewTests(RedundanzTestCase):
         self.write("Two (USA).bin")
         self.write("Two (Japan).bin")
         review, _ = self.review()
-        message = review.confirm_message(False, False, "One")
+        message = review.confirm_message(False, "One")
         self.assertIn("Permanently delete 2 file(s)", message)
         self.assertIn("Not shown: 1 file(s) from games hidden by the filter", message)
 
@@ -3117,14 +2988,14 @@ class LanguageTests(RedundanzTestCase):
             translations.set_language(language)
             review = rf.Review(self.scan(), self.config)
             decisions[language] = [
-                (self.names(result.keep), self.names(result.marked), len(result.problems)) for result in review.results
+                (self.names(result.keep), self.names(result.marked)) for result in review.results
             ]
             review.confirm_save_files(review.save_file_keys())
             self.assertTrue(review.nothing_to_do() is False)
             self.assertEqual(review.save_file_keys(), {}, language)
         self.assertEqual(len({str(value) for value in decisions.values()}), 1, decisions)
 
-    def test_notes_and_problems_are_shown_in_the_chosen_language(self):
+    def test_notes_are_shown_in_the_chosen_language(self):
         translations.set_language("de")
         self.write("Title (USA) (Beta 1).bin")
         self.write("Title (USA) (Beta 2).bin")
@@ -3133,11 +3004,11 @@ class LanguageTests(RedundanzTestCase):
         save, other = self.scan()
         self.assertEqual(save.title, "Save")
         self.assertIn("Ältere Beta", other.marked[0].notes)
-        self.assertIn("Verdacht auf Status- oder Spielstanddatei", save.problems)
+        self.assertTrue(any(note.startswith("Verdacht auf Status- oder Spielstanddatei") for note in save.keep[1].notes))
         review = rf.Review([save], self.config)
         review.confirm_save_files(review.save_file_keys())
         self.assertEqual(save.keep[1].notes, ["Status- oder Spielstanddatei, beim Löschen bestätigt"])
-        self.assertIn("Angezeigt: 0 von 1 Spielen", review.status(False))
+        self.assertIn("Angezeigt: 0 von 1 Spielen", review.status())
 
     def test_format_kb_uses_the_separator_of_the_language(self):
         import rom_cleanup_workbench_window as window_module
@@ -3324,7 +3195,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.addCleanup(temp.cleanup)
         return Path(temp.name) / "settings.json"
 
-    def open_window(self, only_problems=False, settings_path=None, scope="marked"):
+    def open_window(self, settings_path=None, scope="marked"):
         """Most tests need the games with marks; scope=None uses the saved state."""
         try:
             import tkinter
@@ -3332,7 +3203,7 @@ class ReviewWindowTests(RedundanzTestCase):
             import rom_cleanup_workbench_window
             window = rom_cleanup_workbench_window.ReviewWindow(
                 lambda _directory, _progress=None: rf.Review(self.scan(), self.config), self.dir,
-                "problems" if only_problems else scope,
+                scope,
                 settings_path or self.settings_file(),
             )
         except (ImportError, RuntimeError) as error:
@@ -3463,7 +3334,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Title.cht", b"x" * 100)
         self.write("Other (USA).sfc", b"x" * 1000)
         self.write("Other.cht", b"x" * 10)
-        window = self.open_window(only_problems=True)
+        window = self.open_window()
         self.delete_confirmed(window)
         self.assertEqual(
             sorted(path.name for path in self.dir.iterdir()),
@@ -3481,7 +3352,7 @@ class ReviewWindowTests(RedundanzTestCase):
     def test_ctrl_l_without_marked_files_offers_to_confirm_save_files(self):
         self.write("Title (USA).sfc", b"x" * 1000)
         self.write("Title.cht", b"x" * 100)
-        window = self.open_window(only_problems=True)
+        window = self.open_window()
         with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=False) as ask:
             window.confirm_delete()
         self.assertIn("Confirm 1 suspected status or save file(s)", ask.call_args.args[1])
@@ -3531,7 +3402,7 @@ class ReviewWindowTests(RedundanzTestCase):
     def test_window_shows_game_with_only_a_suspected_save_file(self):
         self.write("Title (USA).sfc", b"x" * 1000)
         self.write("Title.cht", b"x" * 100)
-        window = self.open_window(only_problems=True)
+        window = self.open_window()
         self.assertEqual(window.tree.get_children(), ("g0",))
         self.assertEqual(window.nothing_label.place_info(), {})
         self.assertIn("Suspected status or save file", window.tree.set(self.row_of(window, "Title.cht"), "hint"))
@@ -3580,7 +3451,7 @@ class ReviewWindowTests(RedundanzTestCase):
 
     def test_window_has_the_keys_of_the_terminal_version(self):
         window = self.open_window()
-        for key in ("x", "X", "k", "K", "s", "S", "f", "F", "r", "R", "c", "C", "q", "Q", "1", "2", "3", "4"):
+        for key in ("x", "X", "k", "K", "s", "S", "f", "F", "r", "R", "c", "C", "q", "Q", "1", "2", "3"):
             self.assertTrue(window.root.bind(f"<KeyPress-{key}>"), key)
         for sequence in ("<Return>", "<slash>", "<F5>", "<F1>", "<Escape>", "<Tab>", "<Shift-Tab>"):
             self.assertTrue(window.root.bind(sequence), sequence)
@@ -3611,7 +3482,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write_two_games()
         window = self.open_window()
         with mock.patch.object(window, "_scope_changed") as changed:
-            window._choose_scope(3)
+            window._choose_scope(2)
         self.assertEqual(window.scope.get(), "all")
         changed.assert_called_once()
         with mock.patch.object(window, "_list_locked", return_value=True):
@@ -4197,17 +4068,18 @@ class ReviewWindowTests(RedundanzTestCase):
         window._show_all_groups()
         self.assertEqual(window.tree.get_children(), ("g0",))
 
-    def test_all_files_scope_shows_problems_without_marks(self):
+    def test_all_files_scope_shows_games_without_marks(self):
         self.write("Other (USA).bin")
-        self.write_zip("Zip (USA).zip", {"a.bin": b"one"})
-        self.write_zip("Zip [USA].zip", {"a.bin": b"two"})
+        self.write("Zip (USA).bin")
+        self.write("Zip (Japan).bin")
         window = self.open_window()
+        self.assertEqual(window.tree.get_children(), ("g1",))
         window.scope.set("all")
         window._show_all_groups()
         self.assertEqual(window.tree.get_children(), ("g0", "g1s", "g1"))
-        self.assertIn("Problematic: 1", window.status.get())
+        self.assertNotIn("Problematic", window.status.get())
 
-    def test_scope_is_offered_as_four_radio_buttons(self):
+    def test_scope_is_offered_as_three_radio_buttons(self):
         window = self.open_window()
         radios = []
 
@@ -4220,15 +4092,15 @@ class ReviewWindowTests(RedundanzTestCase):
         collect(window.root)
         self.assertEqual(
             [radio.cget("text") for radio in radios],
-            ["To check", "To delete", "Removed completely", "All games"],
+            ["To delete", "Removed completely", "All games"],
         )
         self.assertEqual(window.scope.get(), "marked")
-        radios[3].invoke()
-        self.assertEqual(window.scope.get(), "all")
         radios[2].invoke()
+        self.assertEqual(window.scope.get(), "all")
+        radios[1].invoke()
         self.assertEqual(window.scope.get(), "removed")
         radios[0].invoke()
-        self.assertEqual(window.scope.get(), "problems")
+        self.assertEqual(window.scope.get(), "marked")
 
     def test_each_scope_shows_its_games(self):
         self.write("Other (USA).bin")
@@ -4239,9 +4111,6 @@ class ReviewWindowTests(RedundanzTestCase):
         window = self.open_window()
         titles = lambda: [window.tree.item(row, "text") for row in window.tree.get_children() if not row.endswith("s")]
         self.assertEqual(titles(), ["Clear", "Zelda"])
-        window.scope.set("problems")
-        window._show_all_groups()
-        self.assertEqual(titles(), ["Zelda"])
         window.scope.set("all")
         window._show_all_groups()
         self.assertEqual(titles(), ["Clear", "Other", "Zelda"])
@@ -4252,29 +4121,22 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Clear (Japan).bin")
         self.write("Gone (Japan).bin")
         window = self.open_window(scope="removed")
-        titles = [window.tree.item(row, "text") for row in window.tree.get_children() if not row.endswith("s")]
-        self.assertEqual(titles, ["Gone"])
+        titles_of = lambda window: [window.tree.item(row, "text") for row in window.tree.get_children()
+                                    if not row.endswith("s")]
+        self.assertEqual(titles_of(window), ["Gone"])
         self.assertIn("Removed completely by delete keywords, as requested: 1 game(s): Gone",
                       window.review.confirm_message(*window._scope_flags()))
         window._choose_scope(0)
-        self.assertEqual(window.scope.get(), "problems")
-        self.assertEqual(window.tree.get_children(), ())  # going as requested is no problem
+        self.assertEqual(window.scope.get(), "marked")
+        self.assertEqual(titles_of(window), ["Clear", "Gone"])
 
-    def test_first_start_shows_problematic_marks(self):
+    def test_first_start_shows_the_marked_games(self):
         self.write("Clear (USA).bin")
         self.write("Clear (Japan).bin")
-        self.write("Zelda (USA).nes", b"usa")
-        self.write("Zelda (Japan).sfc", b"jap")
+        self.write("Other (USA).bin")
         window = self.open_window(scope=None)
-        self.assertEqual(window.scope.get(), "problems")
-        self.assertEqual(window.tree.get_children(), ("g1",))
-
-    def test_marks_without_problems_show_an_empty_list_not_nothing_to_do(self):
-        self.write("Clear (USA).bin")
-        self.write("Clear (Japan).bin")
-        window = self.open_window(scope=None)
-        self.assertEqual(window.tree.get_children(), ())
-        self.assertEqual(window.nothing_label.place_info(), {})
+        self.assertEqual(window.scope.get(), "marked")
+        self.assertEqual([window.tree.item(row, "text") for row in window.tree.get_children()], ["Clear"])
         self.assertIn("To delete: 1", window.status.get())
 
     def invoke_radio(self, window, label):
@@ -4309,8 +4171,8 @@ class ReviewWindowTests(RedundanzTestCase):
     def test_scope_from_command_line_is_not_saved_and_wins(self):
         path = self.settings_file()
         path.write_text('{"scope": "all"}', encoding="utf-8")
-        window = self.open_window(only_problems=True, settings_path=path)
-        self.assertEqual(window.scope.get(), "problems")
+        window = self.open_window(settings_path=path)
+        self.assertEqual(window.scope.get(), "marked")
         self.assertEqual(path.read_text(encoding="utf-8"), '{"scope": "all"}')
 
     def test_failed_save_keeps_the_choice_and_reports(self):
@@ -4328,29 +4190,20 @@ class ReviewWindowTests(RedundanzTestCase):
         import rom_cleanup_workbench_window
 
         path = self.settings_file()
-        for content in ("{not json", "[true]", '{"scope": "nonsense"}', '{"scope": 1}', '{"old_key": true}'):
+        for content in ("{not json", "[true]", '{"scope": "nonsense"}', '{"scope": 1}', '{"old_key": true}',
+                        '{"scope": "problems"}'):  # the view "To check" is gone (2026-11-29)
             path.write_text(content, encoding="utf-8")
-            self.assertEqual(rom_cleanup_workbench_window.load_scope(path), "problems", content)
-        self.assertEqual(rom_cleanup_workbench_window.load_scope(path.with_name("missing.json")), "problems")
+            self.assertEqual(rom_cleanup_workbench_window.load_scope(path), "marked", content)
+        self.assertEqual(rom_cleanup_workbench_window.load_scope(path.with_name("missing.json")), "marked")
 
     def test_confirm_message_does_not_count_shown_files_as_hidden(self):
         self.write("Clear (USA).bin")
         self.write("Clear (Japan).bin")
         self.write("Problem (USA).zip", b"not a zip")
         review = rf.Review(self.scan(), self.config)
-        self.assertIn("Not shown", review.confirm_message(True, False))
-        self.assertIn("Not shown", review.confirm_message(True, True))
-        self.assertNotIn("Not shown", review.confirm_message(False, True))
-
-    def test_filter_hides_clear_games(self):
-        self.write("Clear (USA).bin")
-        self.write("Clear (Japan).bin")
-        self.write("Problem (USA).zip", b"not a zip")
-        window = self.open_window(only_problems=True)
-        self.assertEqual(window.tree.get_children(), ("g1",))
-        window.scope.set("marked")
-        window._show_all_groups()
-        self.assertEqual(window.tree.get_children(), ("g0", "g1s", "g1"))
+        self.assertNotIn("Not shown", review.confirm_message())
+        self.assertNotIn("Not shown", review.confirm_message(True))
+        self.assertIn("Not shown", review.confirm_message(False, "Clear"))
 
     def write_three_games(self):
         for game in ("Alpha", "Beta", "Gamma"):
@@ -4388,7 +4241,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Clear (USA).bin")
         self.write("Problem A (USA).zip", b"not a zip")
         self.write("Problem B (USA).zip", b"not a zip")
-        window = self.open_window(only_problems=True)
+        window = self.open_window()
         self.assertEqual(window.tree.get_children(), ("g1", "g2s", "g2"))
         self.assertIn("striped", window.tree.item("g2", "tags"))
 
@@ -4590,9 +4443,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Title (Japan).sfc", b"jap")
         window = self.open_window(scope="all")
         [result] = window.review.results
-        self.assertIn("Different file type than the kept file", result.problems)
         self.delete_confirmed(window)
-        self.assertEqual(result.problems, [])
 
     def test_changes_by_hand_are_done_after_deleting(self):
         self.write("Title (USA).bin")
@@ -4630,7 +4481,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Beta (USA).bin")
         window = self.open_window()
         self.assert_nothing_to_do(window)
-        window.scope.set("problems")
+        window.scope.set("removed")
         window._show_all_groups()
         self.assert_nothing_to_do(window)
 
@@ -5081,11 +4932,11 @@ class MainTests(RedundanzTestCase):
         return code, chosen
 
     def test_tui_option_starts_the_terminal_version(self):
-        code, chosen = self.choose_front_end("--tui", "--review", "problems")
+        code, chosen = self.choose_front_end("--tui", "--review", "all")
         self.assertEqual(code, 0)
         self.assertEqual(chosen[0][0], "tui")
         directory, scope, config_file, ascii_mode = chosen[0][1]
-        self.assertEqual((directory, scope), (self.dir, "problems"))
+        self.assertEqual((directory, scope), (self.dir, "marked"))
         self.assertIsInstance(config_file, rf.ConfigFile)
         self.assertIsNone(ascii_mode)  # the terminal version finds out itself
 
@@ -5230,10 +5081,10 @@ class MainTests(RedundanzTestCase):
         self.run_main("--yes")
         self.assertEqual(self.remaining(), ["Title (USA).bin"])
 
-    def test_review_option_opens_window_with_problems(self):
+    def test_review_option_opens_window_with_the_marked_games(self):
         self.prepare()
-        self.run_window_main("--review", "problems")
-        self.assertEqual(self.window_calls, [(self.dir, "problems")])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.run_window_main("--review", "problems")  # the view "To check" is gone (2026-11-29)
         self.run_window_main("--review", "all")
         self.assertEqual(self.window_calls, [(self.dir, "marked")])
 
@@ -5361,7 +5212,6 @@ class IdenticalPlainFilesTests(OverviewWindowBase):
         self.assertEqual(keep, ["Bard's Tale, The (USA).nes"])
         self.assertEqual(marked, ["Bard's Tale  The (USA).nes"])
         self.assertEqual(notes["Bard's Tale  The (USA).nes"], ["Content identical to Bard's Tale, The (USA).nes"])
-        self.assertEqual(result.problems, [])
 
     def test_different_content_keeps_both(self):
         self.write("nes", "Bard's Tale  The (USA).nes", b"one")
@@ -5739,7 +5589,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             await self.analyzed(app, pilot)
             before = self.text(app, "#status")
             await pilot.press("x")
-            self.assertEqual(self.text(app, "#status"), app.review.status(False, False, ""))
+            self.assertEqual(self.text(app, "#status"), app.review.status(False, ""))
             self.assertNotEqual(self.text(app, "#status"), before)
 
     async def test_d_and_p_do_nothing_before_the_analysis(self):
@@ -5758,38 +5608,40 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         return [str(app.query_one("#games").get_row(key)[0]) for key in app._keys()
                 if key[0] == "g" and key[1:].isdigit()]
 
-    async def test_keys_1_to_4_show_each_view(self):
+    async def test_keys_1_to_3_show_each_view(self):
         app = self.app_for(self.VIEW_GAMES)
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
             self.assertEqual(self.titles(app), ["Clear", "Zelda"])
-            await pilot.press("1")
-            self.assertEqual(app.scope, "problems")
-            self.assertEqual(self.titles(app), ["Zelda"])
-            await pilot.press("4")
+            await pilot.press("2")
+            self.assertEqual(app.scope, "removed")
+            self.assertEqual(self.titles(app), [])
+            await pilot.press("3")
             self.assertEqual(self.titles(app), ["Clear", "Other", "Zelda"])
             self.assertIn("Showing: 3 of 3", self.text(app, "#status"))
-            await pilot.press("2")
+            await pilot.press("4")  # no view any more: nothing changes
+            self.assertEqual(app.scope, "all")
+            await pilot.press("1")
             self.assertEqual(self.titles(app), ["Clear", "Zelda"])
             self.assertTrue(app.query_one("#view-marked").value)
             self.assertFalse(app.query_one("#view-all").value)
 
-    async def test_views_are_four_clickable_radio_items(self):
+    async def test_views_are_three_clickable_radio_items(self):
         from textual.widgets import RadioButton
 
         app = self.app_for(self.VIEW_GAMES)
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
             labels = [str(button.label) for button in app.query(RadioButton)]
-            self.assertEqual(labels, ["To check", "To delete", "Removed completely", "All games"])
+            self.assertEqual(labels, ["To delete", "Removed completely", "All games"])
             await pilot.click("#view-all")
             await pilot.pause()
             self.assertEqual(app.scope, "all")
             self.assertEqual(self.titles(app), ["Clear", "Other", "Zelda"])
             self.assertIs(app.focused, app.query_one("#games"))  # d and the arrows still act on the list
-            await pilot.click("#view-problems")
+            await pilot.click("#view-marked")
             await pilot.pause()
-            self.assertEqual(self.titles(app), ["Zelda"])
+            self.assertEqual(self.titles(app), ["Clear", "Zelda"])
 
     async def test_view_is_saved_and_used_at_the_next_start(self):
         import workbench_state
@@ -5797,7 +5649,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         app = self.app_for(self.VIEW_GAMES)
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
-            await pilot.press("4")
+            await pilot.press("3")
         self.assertEqual(workbench_state.load_scope(app.settings_path), "all")
         again = self.tui.WorkbenchApp(app.analyze, app.directory, settings_path=app.settings_path)
         async with again.run_test() as pilot:
@@ -5810,13 +5662,13 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         app.settings_path = app.directory  # a folder: writing fails
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
-            await pilot.press("1")
+            await pilot.press("3")
             await pilot.pause()
             self.assertTrue(app.question_open())
             self.assertEqual(self.text(app.screen, "#question-title"), "Choice not saved")
             self.assertTrue(self.text(app.screen, "#question-text"))  # the error of the system
             self.assertIn("kind-error", app.screen.classes)
-            self.assertEqual(self.titles(app), ["Zelda"])
+            self.assertEqual(self.titles(app), ["Clear", "Other", "Zelda"])
             await pilot.press("enter")  # OK
             await pilot.pause()
             self.assertFalse(app.question_open())
@@ -5828,23 +5680,23 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             await self.analyzed(app, pilot)
             await pilot.press("tab")  # Zelda
             zelda = app.selected_keys()
-            await pilot.press("4")
+            await pilot.press("3")
             self.assertEqual(app.selected_keys(), zelda)
             self.assertEqual(app.cursor_key(), zelda[0])
             await pilot.press("shift+tab")
             self.assertEqual(str(app.query_one("#games").get_row(app.cursor_key())[0]).strip(), "+ Other (USA).bin")
             await pilot.press("1")  # Other is not shown there: the first file is selected
-            self.assertEqual(app.selected_keys(), [zelda[0]])
+            self.assertEqual(app.selected_keys(), ["g0f0"])  # Clear's first file
 
     async def test_all_files_view_replaces_nothing_to_do_and_demoted_games_stay(self):
         app = self.app_for({"Other (USA).bin": b"a"})
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
             self.assertTrue(app.query_one("#nothing").display)
-            await pilot.press("4")
+            await pilot.press("3")
             self.assertFalse(app.query_one("#nothing").display)
             await pilot.press("x")
-            await pilot.press("2")
+            await pilot.press("1")
             self.assertEqual(self.titles(app), ["Other"])
             self.assertEqual(app.review.moved_count(), 1)
 
@@ -5937,7 +5789,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             app.start_analysis()
             await self.analyzed(app, pilot)
             self.assertEqual(self.titles(app), ["Two"])
-            self.assertEqual(self.text(app, "#status"), app.review.status(False, True, "two"))
+            self.assertEqual(self.text(app, "#status"), app.review.status(True, "two"))
 
     async def test_filter_field_is_labelled_in_the_language(self):
         translations.set_language("de")
@@ -6127,7 +5979,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("f12")
             await pilot.pause()
             self.assertIn("kind-warning", app.screen.classes)
-            self.assertEqual(self.text(app.screen, "#question-text"), app.review.confirm_message(False, False, ""))
+            self.assertEqual(self.text(app.screen, "#question-text"), app.review.confirm_message(False, ""))
             self.assertIn("Permanently delete 1 file(s)", self.text(app.screen, "#question-text"))
             self.assertEqual(str(app.focused.label), "No")
             await pilot.press("enter")
@@ -6252,7 +6104,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
 
         app = self.app_for({"Title (USA).sfc": b"x" * 1000, "Title (Japan).sfc": b"x" * 1000,
                             "Title.cht": b"x" * 100, "Other (USA).sfc": b"x" * 1000, "Other.cht": b"x" * 10},
-                           scope="problems")
+                           scope="marked")
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
             await self.proceed(app, pilot)
@@ -6264,7 +6116,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
                 rf.save_file_key(app.directory / "Title.cht"): 100,
                 rf.save_file_key(app.directory / "Other.cht"): 10,
             })
-        again = self.tui.WorkbenchApp(app.analyze, app.directory, "problems", settings_path=app.settings_path)
+        again = self.tui.WorkbenchApp(app.analyze, app.directory, "marked", settings_path=app.settings_path)
         async with again.run_test() as pilot:
             await self.analyzed(again, pilot)
             self.assertTrue(again.query_one("#nothing").display)
@@ -6284,7 +6136,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((app.directory / "Title (Japan).sfc").exists())
 
     async def test_without_marked_files_proceed_offers_to_confirm_save_files(self):
-        app = self.app_for({"Title (USA).sfc": b"x" * 1000, "Title.cht": b"x" * 100}, scope="problems")
+        app = self.app_for({"Title (USA).sfc": b"x" * 1000, "Title.cht": b"x" * 100}, scope="marked")
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
             await pilot.press("f12")
@@ -6812,7 +6664,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         app = self.app_with_settings()
         async with app.run_test(size=(110, 32)) as pilot:
             await self.analyzed(app, pilot)
-            self.assertEqual(self.text(app, "#status"), app.review.status(False, False, ""))
+            self.assertEqual(self.text(app, "#status"), app.review.status(False, ""))
             before = app.review
             screen = await self.open_settings(app, pilot)
             listing = screen.query_one("#regions")
@@ -7215,11 +7067,11 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         config = rules_config()
         review = rf.Review(rf.scan_directory(folder, config), config)
         with mock.patch.object(rf.os, "name", "nt"):
-            self.assertIn("Recycle Bin", review.confirm_message(False))
+            self.assertIn("Recycle Bin", review.confirm_message())
         with mock.patch.object(rf.os, "name", "posix"):
-            self.assertIn("do not go to the trash", review.confirm_message(False))
+            self.assertIn("do not go to the trash", review.confirm_message())
             translations.set_language("es")
-            self.assertIn("papelera.", review.confirm_message(False))
+            self.assertIn("papelera.", review.confirm_message())
 
     # r and F5: analyze again (the help row named r, but it was missing until step 14) -----------
 
@@ -7284,8 +7136,8 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             strips = self.strips(app)
             pac = next(index for index, line in enumerate(lines) if line.startswith(" Pac-Man "))
             tetris = next(index for index, line in enumerate(lines) if line.startswith(" Tetris "))
-            self.assertRegex(lines[pac], r"^ Pac-Man -+ Different spellings of the name -+$")
-            self.assertRegex(lines[tetris], r"^ Tetris -+$")  # no note: dashes all the way
+            self.assertRegex(lines[pac], r"^ Pac-Man -+$")  # no note: dashes all the way
+            self.assertRegex(lines[tetris], r"^ Tetris -+$")
             self.assertEqual(len(lines[tetris]), 90)  # up to the right edge
             for row in (pac, tetris):
                 self.assertTrue(all(segment.style.bold for segment in strips[row] if segment.text.strip()))
@@ -7997,7 +7849,7 @@ class MediaFollowTests(OverviewWindowBase):
         review = self.analyze(self.roms / "nes")
         self.assertEqual([entry.path.name for result in review.results for entry in result.marked],
                          ["Game (Europe).nes"])
-        message = review.confirm_message(False, True)
+        message = review.confirm_message(True)
         self.assertIn("2 media file(s)", message)
         deleted, errors = review.delete()
         self.assertEqual((deleted, errors, review.media_deleted), (1, [], 2))
@@ -8881,15 +8733,14 @@ class GameSummaryTests(unittest.TestCase):
             return item
 
         usa, japan = entry("A (USA).nes"), entry("A (Japan).nes")
-        result = mock.Mock(keep=[usa], marked=[japan], title="A", problems=[])
+        result = mock.Mock(keep=[usa], marked=[japan], title="A")
         info = {"A (USA).nes": {"kind": "game", "rating": 0.9, "players": "1-2", "release_date": "1991-03-15"}}
         self.assertEqual(workbench_view.game_summary(result, info), "★ 4.5 · 1-2 players · 1991")
         self.assertEqual(workbench_view.game_summary(result, info, ascii=True), "* 4.5 - 1-2 players - 1991")
         info["A (USA).nes"].update(rating=0, players=None)  # 0 is no rating
         self.assertEqual(workbench_view.game_summary(result, info), "1991")
-        result.problems = ["Tie"]
-        self.assertEqual(workbench_view.heading_note(result, info), "Tie; 1991")
-        self.assertEqual(workbench_view.heading_note(result, {}), "Tie")
+        self.assertEqual(workbench_view.heading_note(result, info), "1991")
+        self.assertEqual(workbench_view.heading_note(result, {}), "")
         # without information for the kept file: that of a marked one
         self.assertEqual(workbench_view.game_summary(result, {"A (Japan).nes": {"kind": "game", "players": "2"}}),
                          "2 players")
@@ -8913,7 +8764,7 @@ class CompactListTests(OverviewWindowBase):
         window = self.make_window(self.roms / "nes", settings=self.roms.parent / "list.json")
         window.open_folder(self.roms / "nes")
         self.wait(window)
-        window._choose_scope(3)  # all games
+        window._choose_scope(2)  # all games
         return window
 
     def test_only_game_names_and_the_note(self):

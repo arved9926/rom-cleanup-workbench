@@ -36,9 +36,8 @@ from translations import DEFAULT_LANGUAGE, LANGUAGES, NO_REGION_WORDS, set_langu
 
 NO_REGION = "none"
 REVIEW_ALL = "all"
-REVIEW_PROBLEMS = "problems"
 # The radio button values in the window; without --review the saved choice applies there.
-_REVIEW_SCOPES = {REVIEW_ALL: "marked", REVIEW_PROBLEMS: "problems"}
+_REVIEW_SCOPES = {REVIEW_ALL: "marked"}
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("redundanz_config.json")
 DEFAULT_CONFIG = {
     # Entries after "none", such as "Beta", push a file back (see Config.rank). Japan stays a
@@ -606,7 +605,6 @@ class GroupResult:
     title: str
     keep: list[Entry]
     marked: list[Entry]
-    problems: list[str] = field(default_factory=list)
 
 
 def read_zip(entry: Entry) -> None:
@@ -744,60 +742,9 @@ def _goes_as_requested(entry: Entry) -> bool:
     return _has_note(entry.notes, "extra_info", "save_orphan")
 
 
-def _may_be_lost(entry: Entry) -> bool:
-    """A marked file whose content no kept file holds and that no delete keyword asked for."""
-    return not _goes_as_requested(entry) and not _has_note(entry.notes, "identical")
-
-
 def removes_whole_game(result) -> bool:
     """Nothing of the game remains: all its files are marked."""
     return bool(result.marked) and not result.keep
-
-
-def find_problems(keep: list[Entry], marked: list[Entry]) -> list[str]:
-    """Names the reasons why a person should look at this decision.
-
-    A problem is only what may get lost unintentionally. What the delete keywords ask for and a
-    file whose content a kept file holds are no reason to look closer, so a game that goes as a
-    whole through its delete keywords is no problem (it shows in the view "removed completely").
-    """
-    entries = keep + marked
-    notes = [note for entry in entries for note in entry.notes]
-    at_risk = [entry for entry in marked if _may_be_lost(entry)]
-    problems = []
-    if not keep and at_risk:
-        problems.append(tr("problem.nothing_kept"))
-    # Same version as a kept file, but other content: which dump is the right one?
-    if _has_note(notes, "warning", "warning_plain"):
-        problems.append(tr("problem.same_version_differs"))
-    if any(entry.zip_defective for entry in entries):
-        problems.append(tr("problem.zip_defective"))
-    if any(entry.zip_error and not entry.zip_defective for entry in entries):
-        problems.append(tr("problem.zip_unreadable"))
-    if _has_note(notes, "save_suspected"):
-        problems.append(tr("problem.save_file"))
-    if any(_has_note(entry.notes, "tie") for entry in at_risk):
-        problems.append(tr("problem.tie"))
-    if _has_note(notes, "differs"):
-        problems.append(tr("problem.zip_differs"))
-    # If names only match through the comparison, they may be two games ("Title 1-2", "Title 12"):
-    # a problem when a file of another spelling than every kept one may get lost.
-    kept_names = {normalize(entry.game) for entry in keep}
-    if len({normalize(entry.game) for entry in entries}) > 1 and any(
-            normalize(entry.game) not in kept_names for entry in at_risk):
-        problems.append(tr("problem.spellings"))
-    # Same name, different file type: This may be the same game for another system.
-    kept_types = set()
-    for entry in keep:
-        if entry.is_zip:
-            kept_types.update(PurePosixPath(member.name).suffix.casefold() for member in entry.members or [])
-        else:
-            kept_types.add(entry.path.suffix.casefold())
-    # Save files always have another type than their ROM: they are no reason to look closer.
-    if keep and any(not entry.is_zip and save_file_stem(entry.path) is None
-                    and entry.path.suffix.casefold() not in kept_types for entry in at_risk):
-        problems.append(tr("problem.file_type"))
-    return problems
 
 
 def _suspected_save_files(entries: list[Entry], config: Config) -> list[Entry]:
@@ -1051,7 +998,7 @@ def analyze_group(entries: list[Entry], config: Config) -> GroupResult:
     keep.extend(suspected)
     marked.sort(key=sort_key)
     title = game_title((keep or marked)[0], keep + marked)
-    return GroupResult(title, keep, marked, find_problems(keep, marked))
+    return GroupResult(title, keep, marked)
 
 
 def _is_hidden(path: Path) -> bool:
@@ -1352,7 +1299,6 @@ class Review:
                 entry.moved = False
             if result.keep or result.marked:
                 result.title = game_title((result.keep or result.marked)[0], result.keep + result.marked)
-                result.problems = find_problems(result.keep, result.marked)
                 remaining.append(result)
         self.results = remaining
 
@@ -1389,19 +1335,15 @@ class Review:
     def confirm_save_files(self, confirmed: dict[str, int]) -> None:
         """Treats remembered files as legitimate, as long as their size has not changed.
 
-        They stay kept, but no longer make their game visible or problematic.
+        They stay kept, but no longer make their game visible.
         """
         for result in self.results:
-            changed = False
             for entry in result.keep:
                 if confirmed.get(save_file_key(entry.path)) != entry.size() or entry.size() is None:
                     continue
                 notes = [note for note in entry.notes if not _has_note([note], "save_suspected")]
                 if len(notes) != len(entry.notes):
                     entry.notes = notes + [Note("save_confirmed")]
-                    changed = True
-            if changed:
-                result.problems = find_problems(result.keep, result.marked)
 
     def promote(self, result: GroupResult, entry: Entry) -> bool:
         """Keeps the file and sorts it in where the rules place it."""
@@ -1437,7 +1379,7 @@ class Review:
 
             record_move(self.collection_root, self.directory, entry, kept)
 
-    def is_visible(self, result: GroupResult, only_problems: bool, show_all: bool = False, pattern: str = "",
+    def is_visible(self, result: GroupResult, show_all: bool = False, pattern: str = "",
                    only_removed: bool = False) -> bool:
         """Shows games with marked files, with show_all also the others; only_removed shows only the games
         of which nothing remains.
@@ -1450,8 +1392,7 @@ class Review:
             return True
         if only_removed:
             return removes_whole_game(result)
-        relevant = bool(result.marked) or show_all or has_suspected_save_file(result)
-        return relevant and (not only_problems or bool(result.problems))
+        return bool(result.marked) or show_all or has_suspected_save_file(result)
 
     def nothing_to_do(self) -> bool:
         return (
@@ -1467,21 +1408,12 @@ class Review:
     def moved_count(self) -> int:
         return self._moved_count(self.results)
 
-    def status(self, only_problems: bool, show_all: bool = False, pattern: str = "", only_removed: bool = False) -> str:
-        visible = sum(self.is_visible(result, only_problems, show_all, pattern, only_removed)
-                      for result in self.results)
+    def status(self, show_all: bool = False, pattern: str = "", only_removed: bool = False) -> str:
+        visible = sum(self.is_visible(result, show_all, pattern, only_removed) for result in self.results)
         marked = len(marked_paths(self.results))
-        problems = sum(
-            bool(result.problems and (result.marked or show_all or has_suspected_save_file(result)))
-            for result in self.results
-        )
-        return tr(
-            "review.status", visible=visible, total=len(self.results), marked=marked,
-            problems=problems, moved=self.moved_count(),
-        )
+        return tr("review.status", visible=visible, total=len(self.results), marked=marked, moved=self.moved_count())
 
-    def confirm_message(self, only_problems: bool, show_all: bool = False, pattern: str = "",
-                        only_removed: bool = False) -> str:
+    def confirm_message(self, show_all: bool = False, pattern: str = "", only_removed: bool = False) -> str:
         """Before deleting, names everything the window may not be showing right now."""
         paths = marked_paths(self.results)
         renames, skipped = rename_plan(self.results)
@@ -1505,12 +1437,10 @@ class Review:
         if skipped:
             lines.append(tr("confirm.rename_skipped", count=len(skipped)))
         hidden = [result for result in self.results
-                  if not self.is_visible(result, only_problems, show_all, pattern, only_removed)]
+                  if not self.is_visible(result, show_all, pattern, only_removed)]
         hidden_count = len(marked_paths(hidden))
         if hidden_count:
-            plain = only_problems and not pattern.strip()  # only the problem view hides just unproblematic games
-            key = "confirm.hidden_unproblematic" if plain else "confirm.hidden_filtered"
-            lines.append(tr(key, count=hidden_count))
+            lines.append(tr("confirm.hidden_filtered", count=hidden_count))
         if self.moved_count():
             lines.append(tr("confirm.moved", count=self.moved_count()))
         suspected = len(self.save_file_keys())
@@ -1575,8 +1505,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="without window: write the gamelist.xml of every platform of the roms folder from its "
                            "database (each old file is kept as gamelist.xml.<date>.bak)")
     mode.add_argument(
-        "--review", choices=[REVIEW_ALL, REVIEW_PROBLEMS],
-        help="open the window with all marked or only the problematic games",
+        "--review", choices=[REVIEW_ALL],
+        help="open the window with all marked games, whatever view was chosen last",
     )
     parser.add_argument("--deep-scan", "--full", dest="full", action="store_true",
                         help="with --scan-all: read every file again (deep scan)")
