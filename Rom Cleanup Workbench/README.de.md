@@ -200,6 +200,7 @@ Meist liegen die Spiele nach Plattformen getrennt in einem gemeinsamen Ordner, e
 | `Tiefenscan` | `d` | Schalter (roter Punkt) für Scannen und Alle scannen: jede Datei neu lesen statt nur neue und geänderte |
 | | `F12` | alle gescannten Plattformen bereinigen, nach einer einzigen Frage (siehe unten) |
 | `Zusammenführen...` | `j` | die markierte Plattform in eine andere zusammenführen: `j` auf der Quelle, dann `j` auf dem Ziel; `Esc` bricht ab (siehe unten) |
+| `Ergänzen...` | `i` | Spielinformationen und Medien aus den `gamelist.xml` eines anderen `roms`-Ordners ergänzen (siehe unten) |
 | `Leere ausblenden` | `h` | Schalter (roter Punkt): Ordner ohne Spieldatei ausblenden, etwa `bios` oder einen Ordner nur mit `info.txt`; Beipack-Dateien zählen nicht als Spieldatei; die Wahl bleibt gespeichert |
 | `Ordner...` | `f` | einen anderen `roms`-Ordner wählen |
 | | `n` | den markierten Ordner als `keine Spiele` kennzeichnen oder das wieder aufheben (siehe unten) |
@@ -240,6 +241,18 @@ Die Tasten gelten im Fenster und in der Terminal-Version gleich. Die Zeile über
 - Danach sind Ordner und Plattform der Quelle weg. Lässt sich eine Datei nicht verschieben, bleibt sie mit ihren Einträgen in der Quelle, und die Meldung nennt sie.
 
 In ES-DE und RetroPie sind `nes` und `famicom` eigene Systeme: Nach dem Zusammenführen erscheinen dort alle Spiele unter dem Ziel.
+
+**Aus einer anderen Sammlung ergänzen.** `i` (oder `Ergänzen...`) in der Übersicht liest die `gamelist.xml` eines anderen `roms`-Ordners, etwa einer zweiten Sammlung oder eines alten gescrapten Bestands, und füllt damit, was hier fehlt. Den anderen Ordner wählst du mit der gewohnten Ordnerwahl; er wird nur gelesen, nie verändert.
+
+- **Plattformen** gehören zusammen, wenn ihre Ordner gleich heißen (Groß- und Kleinschreibung zählen nicht) oder gängige andere Namen desselben Systems tragen, etwa `genesis` und `megadrive`, `a2600` und `atari2600`, `tg16` und `pcengine`. Ordner ohne Partner nennt die Frage.
+- **Spiele** gehören zusammen, in dieser Reihenfolge: 1. gleicher Inhalt (Prüfsumme; gelesen werden im anderen Ordner nur Dateien mit passender Größe), 2. gleicher Dateiname, 3. dasselbe Spiel in derselben Region, nach demselben Namensvergleich wie die Regeln (`Pac-Man (USA)` = `PacMan (USA) (Namco)`), aber nur, wenn genau ein Eintrag passt. Eine andere Region (`Contra (Japan)` zu `Contra (USA)`) gilt nicht. Ein Eintrag ohne ROM im anderen Ordner kann über den Namen (Schritte 2 und 3) trotzdem passen.
+- **Gefüllt** werden nur leere Felder: Name, Sortiername, Beschreibung, Bewertung, Datum, Entwickler, Herausgeber, Genre, Genre-Nummer, Spieler, Region, Sprachen, Für Kinder. Felder, die du von Hand geändert hast (`✎`), bleiben. Favorit, Ausgeblendet, Spielzeit, Spielzähler und Zuletzt gespielt werden nie übernommen: Sie beschreiben, wie anderswo gespielt wurde.
+- **Medien** (Bilder, Videos, Handbücher) werden kopiert, wenn das ROM hier noch keines dieser Kategorie hat: in den Medienordner, den die Plattform für die Kategorie schon nutzt (sonst `images`, `videos` ...), benannt nach unserem ROM, etwa `images/Contra (USA)-image.png`. Eine vorhandene Datei wird nie überschrieben.
+- Vorher zeigt eine **Frage das Ergebnis des Probelaufs**: je Plattform die Treffer nach Schritt, die Einträge ohne Treffer und alle Spiele, die nur über den Namen (Schritt 3) zugeordnet wurden, zum Prüfen. Erst nach `Ja` wird etwas geschrieben.
+- In der **Spielansicht** tragen übernommene Felder ein `⇐`, und eine Zeile nennt, woher sie kommen. Ein neuer Import der eigenen `gamelist.xml` lässt sie stehen, solange diese für das Feld keinen Wert hat; hat sie einen, gilt der.
+- Danach bietet eine Frage an, die `gamelist.xml` der ergänzten Plattformen aus der Datenbank neu zu schreiben, mit Sicherungskopie.
+
+Für die Herkunft der Felder bekommt die Datenbank eine neue Spalte (Version 6); ältere Programmversionen öffnen sie danach nicht mehr.
 
 **Ordner ohne Spiele.** Ein Ordner wie `bios` oder `saves` enthält keine Spiele. `n` kennzeichnet den markierten Ordner als `keine Spiele`: Er wird weder gescannt (auch nicht von `Alle scannen` und `--scan-all`) noch geöffnet, zählt nicht in der Summe, und `Leere ausblenden` blendet ihn aus. Was die Datenbank über ihn wusste, wird gelöscht. Ein zweites `n` hebt das wieder auf; der Ordner ist dann `nicht gescannt`. Einen Knopf dafür gibt es bewusst nicht.
 

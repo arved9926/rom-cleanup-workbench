@@ -236,8 +236,12 @@ def _value(tag: str, text: str):
     return text
 
 
-def read_gamelist(path: Path, directory: Path, rom_names) -> Gamelist:
-    """Reads and checks a gamelist.xml. rom_names: the ROM files of the platform folder (its list)."""
+def read_gamelist(path: Path, directory: Path, rom_names, any_rom: bool = False) -> Gamelist:
+    """Reads and checks a gamelist.xml. rom_names: the ROM files of the platform folder (its list).
+
+    any_rom: also a game whose ROM is missing or not in the list (another collection, read to enrich
+    this one by name); its rom is then the path as written, without "./".
+    """
     directory = Path(directory)
     rom_names = set(rom_names)
     result = Gamelist()
@@ -259,7 +263,7 @@ def read_gamelist(path: Path, directory: Path, rom_names) -> Gamelist:
             continue
         if element.tag not in ("game", "folder"):
             continue
-        entry = _read_entry(element, directory, rom_names, resolver, result)
+        entry = _read_entry(element, directory, rom_names, resolver, result, any_rom)
         if entry is None:
             continue
         if entry.rom in entries:
@@ -270,27 +274,32 @@ def read_gamelist(path: Path, directory: Path, rom_names) -> Gamelist:
     return result
 
 
-def _read_entry(element, directory: Path, rom_names: set, resolver: Resolver, result: Gamelist) -> Entry | None:
+def _read_entry(element, directory: Path, rom_names: set, resolver: Resolver, result: Gamelist,
+                any_rom: bool = False) -> Entry | None:
     path_text = element.findtext("path")
     if not path_text or not path_text.strip():
         result.problems.append(Report(NO_PATH, element.findtext("name") or ""))
         return None
     found, status = resolver.resolve(path_text)
     shown = path_text.strip()
-    if found is None:
+    kind = element.tag
+    as_written = None  # any_rom: a game whose ROM is not in the list keeps its path as written
+    if any_rom and kind == "game" and (found is None or found.parent != directory or not resolver.is_file(found)
+                                       or found.name not in rom_names):
+        as_written = shown.replace("\\", "/").removeprefix("./")
+    elif found is None:
         result.problems.append(Report(ROM_MISSING, shown))
         return None
-    kind = element.tag
-    if kind == "game":
+    elif kind == "game":
         if found.parent != directory or not resolver.is_file(found) or found.name not in rom_names:
             result.problems.append(Report(ROM_NOT_IN_LIST, shown))
             return None
     elif not resolver.is_dir(found) or status == OUTSIDE:
         result.problems.append(Report(ROM_NOT_IN_LIST, shown))
         return None
-    if status != "ok":
+    if status != "ok" and as_written is None:
         result.notes.append(Report(status, shown))
-    entry = Entry(resolver.relative(found), kind)
+    entry = Entry(as_written or resolver.relative(found), kind)
     for name, value in element.attrib.items():
         if name == "id":
             entry.xml_id = value

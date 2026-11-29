@@ -1,0 +1,367 @@
+# Rom Cleanup Workbench
+# Copyright (C) 2026 M. Kärcher
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+# even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this program.
+# If not, see <https://www.gnu.org/licenses/>.
+
+"""Enriching the collection from the gamelist.xml files of another roms folder (the donor).
+
+The donor is only read. In the collection only empty fields are filled, and only media of a
+category the ROM has none of are copied; nothing is overwritten. Favorite, play time and the like
+describe how someone played elsewhere and are not taken.
+
+A donor game belongs to one of ours (most certain first): same content (checksum), same file name,
+or the same game in the same region, if exactly one donor game fits.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from translations import tr
+
+# How someone played elsewhere: never taken.
+PERSONAL = frozenset({"favorite", "hidden", "playcount", "playtime", "last_played"})
+
+# Folder names that stand for the same system; a donor folder is paired by name, else by one of these.
+ALIASES = [
+    {"atari2600", "a2600", "2600"}, {"atari5200", "a5200", "5200"}, {"atari7800", "a7800", "7800"},
+    {"megadrive", "genesis", "md"}, {"mastersystem", "sms"}, {"gamegear", "gg"},
+    {"pcengine", "tg16", "turbografx16", "turbografx", "pce"}, {"snes", "sfc", "superfamicom", "supernintendo"},
+    {"n64", "nintendo64"}, {"gb", "gameboy"}, {"gbc", "gameboycolor"}, {"gba", "gameboyadvance"},
+    {"psx", "ps1", "playstation"}, {"segacd", "megacd"}, {"sega32x", "32x"}, {"neogeo", "neo-geo"},
+    {"colecovision", "coleco"}, {"intellivision", "intv"}, {"c64", "commodore64"},
+]
+
+STEPS = (1, 2, 3)  # 1 same content, 2 same file name, 3 same game and region
+
+
+def _same_system(first: str, second: str) -> bool:
+    first, second = first.casefold(), second.casefold()
+    return first == second or any(first in group and second in group for group in ALIASES)
+
+
+def pair_platforms(root: Path, donor: Path) -> tuple[list[tuple[Path, Path]], list[str]]:
+    """(our platform folder, donor folder) for every donor folder with a gamelist.xml; and the donor
+    folders without a partner."""
+    from workbench_db import Collection
+    from workbench_gamelist import GAMELIST_NAME
+
+    with Collection(root) as collection:
+        ours = [directory for directory in collection.platform_folders() if not collection.is_no_games(directory.name)]
+    try:
+        donors = sorted((folder for folder in Path(donor).iterdir()
+                         if folder.is_dir() and (folder / GAMELIST_NAME).is_file()), key=lambda folder: folder.name.casefold())
+    except OSError:
+        donors = []
+    pairs, unpaired = [], []
+    for folder in donors:
+        exact = [directory for directory in ours if directory.name.casefold() == folder.name.casefold()]
+        partner = exact or [directory for directory in ours if _same_system(directory.name, folder.name)]
+        if partner:
+            pairs.append((partner[0], folder))
+        else:
+            unpaired.append(folder.name)
+    return pairs, unpaired
+
+
+def _sha256(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _game_and_regions(name: str, config) -> tuple[str, frozenset]:
+    from rom_cleanup_workbench import game_key, parse_filename
+
+    game, tags = parse_filename(Path(name).name)
+    regions = frozenset(config.canonical(tag) for tag in tags if config.is_region(config.canonical(tag)))
+    return game_key(game), regions
+
+
+def _media_folder(category: str, info: dict | None, donor_path: str) -> str:
+    """Where a copied medium goes: the folder our platform already uses for the category, else the
+    donor's own folder if it is a media folder, else the category's plural (images, videos ...)."""
+    from workbench_gamelist import category_of
+
+    for paths in ((info or {}).get("media") or {}).values():
+        for path in paths:
+            parent = PurePosixPath(path).parent
+            if not Path(path).is_absolute() and str(parent) != "." and category_of(parent.name) == category:
+                return str(parent)
+    parent = PurePosixPath(donor_path).parent
+    if not Path(donor_path).is_absolute() and str(parent) != "." and category_of(parent.name) == category:
+        return str(parent)
+    return category if category.endswith("s") else category + "s"
+
+
+@dataclass
+class Match:
+    rom: str  # ours
+    donor_rom: str
+    step: int
+    values: dict = field(default_factory=dict)  # column -> value to fill
+    genreid: str | None = None
+    media: list = field(default_factory=list)  # (category, source file, path in our platform folder)
+
+    def gives(self) -> bool:
+        return bool(self.values or self.genreid is not None or self.media)
+
+
+@dataclass
+class PlatformPlan:
+    directory: Path
+    donor: Path
+    matches: list = field(default_factory=list)  # only those that give something
+    entries: int = 0  # donor entries read
+    unmatched: int = 0  # donor entries no ROM of ours matched
+    problem: str | None = None
+
+    def steps(self) -> dict[int, int]:
+        return {step: sum(1 for match in self.matches if match.step == step) for step in STEPS}
+
+
+@dataclass
+class EnrichPlan:
+    root: Path
+    donor: Path
+    platforms: list = field(default_factory=list)
+    unpaired: list = field(default_factory=list)
+
+    def fields(self) -> int:
+        return sum(len(match.values) + (match.genreid is not None)
+                   for platform in self.platforms for match in platform.matches)
+
+    def media(self) -> int:
+        return sum(len(match.media) for platform in self.platforms for match in platform.matches)
+
+    def games(self) -> int:
+        return sum(len(platform.matches) for platform in self.platforms)
+
+    def message(self) -> str:
+        """The dry run: per platform what would be filled, the matches by name to look at, what is left out."""
+        lines = [tr("enrich.question", donor=self.donor, games=self.games(), fields=self.fields(), media=self.media())]
+        for platform in self.platforms:
+            if platform.problem:
+                lines.append(tr("enrich.platform_skipped", platform=platform.directory.name, reason=platform.problem))
+                continue
+            steps = platform.steps()
+            lines.append(tr("enrich.platform", platform=platform.directory.name, donor=platform.donor.name,
+                            games=len(platform.matches), content=steps[1], file_name=steps[2], name=steps[3],
+                            unmatched=platform.unmatched))
+        by_name = [(platform.directory.name, match) for platform in self.platforms for match in platform.matches
+                   if match.step == 3]
+        if by_name:
+            shown = [f"{platform}: {match.rom} ← {match.donor_rom}" for platform, match in by_name[:40]]
+            if len(by_name) > 40:
+                shown.append(tr("enrich.more", count=len(by_name) - 40))
+            lines.append(tr("enrich.by_name") + "\n" + "\n".join(shown))
+        if self.unpaired:
+            lines.append(tr("enrich.unpaired", names=", ".join(self.unpaired)))
+        return "\n\n".join(lines)
+
+
+def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None) -> PlatformPlan:
+    from rom_cleanup_workbench import save_file_stem
+    from workbench_db import Collection
+    from workbench_gamelist import COLUMNS, GAMELIST_NAME, read_gamelist
+
+    plan = PlatformPlan(directory, donor)
+    with Collection(root) as collection:
+        facts = collection.load_facts(directory.name)
+        info = collection.game_info(directory.name)
+    if facts is None:
+        plan.problem = tr("enrich.not_scanned")
+        return plan
+    try:
+        donor_roms = {path.name: path for path in donor.iterdir() if path.is_file()}
+    except OSError as error:
+        plan.problem = str(error)
+        return plan
+    gamelist = read_gamelist(donor / GAMELIST_NAME, donor, donor_roms, any_rom=True)
+    if gamelist.unreadable:
+        plan.problem = tr("enrich.unreadable")
+        return plan
+    entries = [entry for entry in gamelist.entries if entry.kind == "game"]
+    plan.entries = len(entries)
+
+    ours = [item for item in facts if save_file_stem(Path(item.name)) is None
+            and (info.get(item.name) or {}).get("kind") != "no_game"]
+    sizes = {item.size for item in ours if not item.is_zip and item.size is not None}
+    sizes |= {member.size for item in ours if item.members for member in item.members}
+
+    # Step 1: the donor's ROM contents, read only where a size matches one of ours.
+    by_content: dict[str, object] = {}
+    content_sizes: set[int] = set()  # sizes of the donor contents read: only ours of these sizes are hashed
+    for number, entry in enumerate(entries, 1):
+        if report:
+            report(directory.name, number, len(entries))
+        path = donor / entry.rom
+        if "/" in entry.rom or entry.rom not in donor_roms:
+            continue
+        try:
+            if path.suffix.casefold() == ".zip":
+                with zipfile.ZipFile(path) as archive:
+                    if not any(info_.file_size in sizes for info_ in archive.infolist()):
+                        continue
+                    for member in archive.infolist():
+                        if member.file_size in sizes and not member.is_dir():
+                            digest = hashlib.sha256(archive.read(member)).hexdigest()
+                            by_content.setdefault(digest, entry)
+                            content_sizes.add(member.file_size)
+            elif path.stat().st_size in sizes:
+                digest = _sha256(path)
+                if digest:
+                    by_content.setdefault(digest, entry)
+                    content_sizes.add(path.stat().st_size)
+        except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
+            continue
+    by_name = {}
+    by_game: dict[tuple, list] = {}
+    for entry in entries:
+        by_name.setdefault(PurePosixPath(entry.rom).name.casefold(), entry)
+        by_game.setdefault(_game_and_regions(entry.rom, config), []).append(entry)
+
+    used = set()
+    for item in ours:
+        match, step = None, None
+        contents = [member.sha256 for member in item.members or [] if member.size in content_sizes]
+        if not item.is_zip and item.size in content_sizes:
+            contents.append(item.sha256 or _sha256(directory / item.name))
+        match = next((by_content[digest] for digest in contents if digest and digest in by_content), None)
+        step = 1 if match is not None else None
+        if match is None:
+            match = by_name.get(item.name.casefold())
+            step = 2 if match is not None else None
+        if match is None:
+            candidates = by_game.get(_game_and_regions(item.name, config), [])
+            if len(candidates) == 1:
+                match, step = candidates[0], 3
+        if match is None:
+            continue
+        used.add(id(match))
+        found = _fill(item.name, match, step, info.get(item.name), donor, directory, COLUMNS)
+        if found.gives():
+            plan.matches.append(found)
+    plan.unmatched = sum(1 for entry in entries if id(entry) not in used)
+    return plan
+
+
+def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory: Path, columns) -> Match:
+    """What the donor entry gives our ROM: empty fields, a genre number, media of a missing category."""
+    match = Match(rom, entry.rom, step)
+    ours = ours or {}
+    edited = ours.get("edited") or set()
+    for column in columns:
+        if column in PERSONAL or column in edited:
+            continue
+        value = entry.values.get(column)
+        mine = ours.get(column)
+        if column == "name" and ours.get("created"):
+            mine = None  # an empty entry's name is only the file name
+        if value not in (None, "") and mine in (None, ""):
+            match.values[column] = value
+    has_genreid = any(item[0] == "genreid" for item in ours.get("extra") or [])
+    donor_genreid = next((item[1] for item in entry.extra if item[0] == "genreid" and item[1]), None)
+    if donor_genreid and not has_genreid and "genreid" not in edited:
+        match.genreid = donor_genreid
+    have = set((ours.get("media") or {}).keys())
+    stem = Path(rom).stem
+    for category, path in entry.media:
+        if category in have:
+            continue
+        source = Path(path) if Path(path).is_absolute() else donor / path
+        if not source.is_file():
+            continue
+        target = f"{_media_folder(category, ours, path)}/{stem}-{category}{source.suffix.casefold()}"
+        if (directory / target).exists():
+            continue
+        have.add(category)
+        match.media.append((category, source, target))
+    return match
+
+
+def enrich_plan(root: Path, donor: Path, config, progress=None) -> EnrichPlan:
+    """The dry run: reads the donor and decides what would be filled; changes nothing.
+
+    progress(platform, done, total) reports the donor entries of each platform.
+    """
+    root, donor = Path(root), Path(donor)
+    pairs, unpaired = pair_platforms(root, donor)
+    plan = EnrichPlan(root, donor, unpaired=unpaired)
+    for directory, folder in pairs:
+        plan.platforms.append(_plan_platform(root, directory, folder, config, progress))
+    return plan
+
+
+@dataclass
+class EnrichOutcome:
+    games: int = 0
+    fields: int = 0
+    media: int = 0
+    errors: list = field(default_factory=list)
+    changed: list = field(default_factory=list)  # platform folders whose information changed
+
+    def message(self) -> str:
+        text = tr("enrich.done", games=self.games, fields=self.fields, media=self.media)
+        if self.errors:
+            text += "\n\n" + tr("enrich.errors", errors="\n".join(self.errors[:20]))
+        return text
+
+
+def apply_enrich(plan: EnrichPlan, progress=None) -> EnrichOutcome:
+    """Carries out the dry run: copies the media (never over a file), then fills the database.
+
+    progress(done, total) counts the games.
+    """
+    from workbench_db import Collection
+
+    outcome = EnrichOutcome()
+    total = plan.games()
+    done = 0
+    with Collection(plan.root) as collection:
+        for platform in plan.platforms:
+            if platform.problem or not platform.matches:
+                continue
+            source = f"{plan.donor.name}/{platform.donor.name}"
+            for match in platform.matches:
+                copied = []
+                for category, file, target in match.media:
+                    destination = platform.directory / target
+                    try:
+                        if destination.exists():
+                            continue
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(file, destination)
+                        copied.append((category, target))
+                    except OSError as error:
+                        outcome.errors.append(f"{platform.directory.name}/{target}: {error}")
+                if match.values or match.genreid is not None or copied:
+                    collection.enrich(platform.directory.name, match.rom, match.values, match.genreid, copied,
+                                      f"{source}/{match.donor_rom}")
+                    outcome.games += 1
+                    outcome.fields += len(match.values) + (match.genreid is not None)
+                    outcome.media += len(copied)
+                done += 1
+                if progress:
+                    progress(done, total)
+            if platform.directory not in outcome.changed:
+                outcome.changed.append(platform.directory)
+    return outcome

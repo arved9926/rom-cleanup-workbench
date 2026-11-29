@@ -1291,7 +1291,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         if os.name == "nt":
             self.assertTrue(folder.stat().st_file_attributes & 0x2)
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 5)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 6)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -1841,7 +1841,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 5)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 6)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -2144,6 +2144,32 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
 
 
 class OverviewTerminalTests(OverviewTerminalBase):
+
+    async def test_i_enriches_from_another_roms_folder(self):
+        import workbench_db
+
+        donor = self.roms.parent / "donor"
+        (donor / "nes").mkdir(parents=True)
+        (donor / "nes" / "Title (USA).nes").write_bytes(b"u")
+        (donor / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (USA).nes</path><name>Title</name><desc>From the donor</desc></game>"
+            "</gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("i")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.FolderScreen)
+            app.screen.dismiss(donor)
+            await self.settle(app, pilot)
+            self.assertTrue(app.question_open())
+            self.assertIn("1 game(s) get information: 2 field(s) filled", self.text_of(app.screen, "#question-text"))
+            await pilot.press("left", "enter")  # Yes
+            await self.settle(app, pilot)
+            self.assertIn("1 game(s) enriched", self.text_of(app.screen, "#question-text"))
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertEqual(info["Title (USA).nes"]["description"], "From the donor")
 
     async def test_j_merges_one_platform_into_another(self):
         import workbench_db
@@ -8305,6 +8331,149 @@ class MergePlatformsTests(OverviewWindowBase):
         self.assertNotIn("famicom", window.overview_panel.rows)
 
 
+class EnrichTests(OverviewWindowBase):
+    """i in the overview: filling empty information from the gamelist.xml files of another roms folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("nes", "Contra (USA).nes", b"contra")
+        self.write("nes", "Mario (World).nes", b"mario-1")
+        self.write("nes", "Pac-Man (USA).nes", b"pacman-1")
+        self.write("nes", "Zelda (Europe).nes", b"zelda-e")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (USA).nes</path><name>Contra</name><developer>Konami</developer>"
+            "</game></gameList>", encoding="utf-8")
+        self.donor = self.roms.parent / "donor"
+        nes = self.donor / "nes"
+        (nes / "images").mkdir(parents=True)
+        (nes / "Contra (U) [!].nes").write_bytes(b"contra")  # step 1: same content
+        (nes / "Mario (World).nes").write_bytes(b"mario-2")  # step 2: same file name
+        (nes / "PacMan (USA) (Namco).nes").write_bytes(b"pacman-2")  # step 3: same game and region
+        (nes / "Zelda (USA).nes").write_bytes(b"zelda-u")  # another region: no match
+        (nes / "images" / "Contra (U) [!]-image.png").write_bytes(b"png")
+        (nes / "gamelist.xml").write_text(
+            "<gameList>"
+            "<game><path>./Contra (U) [!].nes</path><name>Contra U</name><desc>Run and gun</desc>"
+            "<developer>Other</developer><favorite>true</favorite><playtime>900</playtime>"
+            "<image>./images/Contra (U) [!]-image.png</image></game>"
+            "<game><path>./Mario (World).nes</path><name>Mario</name><genre>Platform</genre>"
+            "<genreid>257</genreid></game>"
+            "<game><path>./PacMan (USA) (Namco).nes</path><name>Pac-Man</name><players>2</players></game>"
+            "<game><path>./Zelda (USA).nes</path><name>Zelda</name><desc>Hyrule</desc></game>"
+            "<game><path>./Gone (USA).nes</path><name>Gone</name><desc>no ROM here</desc></game>"
+            "</gameList>", encoding="utf-8")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+
+    def plan(self):
+        import workbench_enrich
+
+        return workbench_enrich.enrich_plan(self.roms, self.donor, self.config)
+
+    def test_the_dry_run_matches_in_three_steps_and_changes_nothing(self):
+        plan = self.plan()
+        [platform] = plan.platforms
+        matches = {match.rom: match for match in platform.matches}
+        self.assertEqual({rom: match.step for rom, match in matches.items()},
+                         {"Contra (USA).nes": 1, "Mario (World).nes": 2, "Pac-Man (USA).nes": 3})
+        self.assertEqual(matches["Contra (USA).nes"].values, {"description": "Run and gun"})  # name and developer stay
+        self.assertEqual(matches["Mario (World).nes"].genreid, "257")
+        self.assertEqual(platform.unmatched, 2)  # Zelda of another region, Gone without a ROM of ours
+        message = plan.message()
+        self.assertIn("nes \u2190 nes: 3 game(s) (same content 1, same file name 1, same name 1)", message)
+        self.assertIn("nes: Pac-Man (USA).nes \u2190 PacMan (USA) (Namco).nes", message)
+        self.assertFalse((self.roms / "nes" / "images").exists())
+
+    def test_only_empty_fields_are_filled_and_media_copied(self):
+        import workbench_db
+        import workbench_enrich
+
+        outcome = workbench_enrich.apply_enrich(self.plan())
+        self.assertEqual((outcome.games, outcome.media, outcome.errors), (3, 1, []))
+        info = workbench_db.load_game_info(self.roms / "nes")
+        contra = info["Contra (USA).nes"]
+        self.assertEqual((contra["name"], contra["developer"], contra["description"]), ("Contra", "Konami", "Run and gun"))
+        self.assertFalse(contra["favorite"])  # personal fields are never taken
+        self.assertIsNone(contra["playtime"])
+        self.assertEqual(contra["donor"], {"description": "donor/nes/Contra (U) [!].nes"})
+        self.assertEqual(contra["media"]["image"], ["images/Contra (USA)-image.png"])
+        self.assertEqual((self.roms / "nes" / "images" / "Contra (USA)-image.png").read_bytes(), b"png")
+        self.assertEqual(info["Mario (World).nes"]["genre"], "Platform")
+        self.assertIn(["genreid", "257", {}], info["Mario (World).nes"]["extra"])
+        self.assertEqual(info["Pac-Man (USA).nes"]["players"], "2")
+        self.assertIsNone(info["Zelda (Europe).nes"].get("description"))
+        self.assertEqual(self.plan().games(), 0)  # a second run has nothing left to give
+        self.assertEqual(outcome.changed, [self.roms / "nes"])
+
+    def test_a_new_import_of_the_own_gamelist_keeps_the_donor_values(self):
+        import workbench_db
+        import workbench_enrich
+        from rom_cleanup_workbench import rom_files
+
+        workbench_enrich.apply_enrich(self.plan())
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (USA).nes</path><name>Contra</name><developer>Konami</developer>"
+            "<publisher>Konami</publisher></game>"
+            "<game><path>./Pac-Man (USA).nes</path><name>Pac-Man</name><players>1-2</players></game></gameList>",
+            encoding="utf-8")
+        with workbench_db.Collection(self.roms) as collection:
+            workbench_db.import_gamelist(collection, self.roms / "nes",
+                                         [path.name for path in rom_files(self.roms / "nes")], force=True)
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertEqual(info["Contra (USA).nes"]["description"], "Run and gun")  # the gamelist has none
+        self.assertEqual(info["Contra (USA).nes"]["publisher"], "Konami")
+        self.assertEqual(info["Pac-Man (USA).nes"]["players"], "1-2")  # the own gamelist wins where it has a value
+        self.assertEqual(info["Pac-Man (USA).nes"]["donor"], {})
+
+    def test_the_game_view_names_the_donor(self):
+        import workbench_db
+        import workbench_enrich
+        import workbench_view
+
+        workbench_enrich.apply_enrich(self.plan())
+        results = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
+        result = next(result for result in results if result.title == "Contra")
+        info = workbench_db.load_game_info(self.roms / "nes")
+        text = str(workbench_view.game_blocks(result, result.keep[0], info, lambda entry: ""))
+        self.assertIn("Run and gun  \u21d0", text)
+        self.assertIn("taken from another collection: donor/nes/Contra (U) [!].nes", text)
+
+    def test_platforms_pair_by_name_or_alias(self):
+        import workbench_enrich
+
+        (self.roms / "megadrive").mkdir()
+        for name in ("genesis", "unknown"):
+            (self.donor / name).mkdir()
+            (self.donor / name / "gamelist.xml").write_text("<gameList/>", encoding="utf-8")
+        pairs, unpaired = workbench_enrich.pair_platforms(self.roms, self.donor)
+        self.assertEqual([(ours.name, donor.name) for ours, donor in pairs], [("megadrive", "genesis"), ("nes", "nes")])
+        self.assertEqual(unpaired, ["unknown"])
+
+    def test_i_in_the_window_chooses_the_donor_and_asks(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._enrich_key()
+        self.assertIsNotNone(window.folder_panel)
+        self.assertTrue(window._choosing_donor)
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", side_effect=[True, False]) as ask, \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window.folder_chosen(self.donor)
+        self.assertIn("Enrich from", ask.call_args_list[0].args[1])
+        self.assertIn("gamelist.xml", ask.call_args_list[1].args[1])  # then: write the gamelist.xml anew?
+        self.assertIn("3 game(s) enriched", info.call_args.args[1])
+        self.assertIsNotNone(window.overview_panel)
+        self.assertFalse(window._choosing_donor)
+
+    def test_the_collection_itself_is_no_donor(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._enrich_key()
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window.folder_chosen(self.roms)
+        self.assertEqual(info.call_args.args[1], "Choose another roms folder than this collection.")
+
+
 class PlayedSettingTests(OverviewWindowBase):
     """Stage 4: favorites and played games, only noted or kept (a setting, also per platform)."""
 
@@ -8801,7 +8970,26 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 5)
+        self.assertEqual(version, 6)
+
+    def test_an_older_database_gets_the_donor_column(self):
+        import sqlite3
+
+        import workbench_db
+
+        folder = self.roms / ".rom_cleanup_workbench"
+        folder.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(folder / "rom_cleanup_workbench.sqlite")
+        db.executescript(workbench_db._SCHEMA.replace(
+            "\n    donor_json TEXT,  -- column -> where it was taken from when enriching from another collection", ""))
+        db.execute("INSERT INTO schema_info (version) VALUES (5)")
+        db.commit()
+        db.close()
+        with workbench_db.Collection(self.roms) as collection:
+            columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
+            version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
+        self.assertIn("donor_json", columns)
+        self.assertEqual(version, 6)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3

@@ -642,6 +642,7 @@ class OverviewScreen(Screen):
         Binding("enter", "open", show=False, priority=True),
         Binding("r,R,f5", "scan", show=False),
         Binding("j,J", "merge", show=False),
+        Binding("i,I", "enrich", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
         Binding("d,D", "toggle_full", show=False),
@@ -674,6 +675,7 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.scan"), id="overview-scan", compact=True)
             yield Button(tr("overview.scan_all"), id="overview-scan-all", compact=True)
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
+            yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
                            DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
                                      id="overview-hide", compact=True)):
@@ -804,7 +806,7 @@ class OverviewScreen(Screen):
         event.stop()
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
-                   "overview-merge": self.action_merge}
+                   "overview-merge": self.action_merge, "overview-enrich": self.action_enrich}
         actions[event.button.id]()
 
     def _full(self) -> bool:
@@ -869,6 +871,11 @@ class OverviewScreen(Screen):
             return
         await self.run_action("app.quit")
 
+    def action_enrich(self) -> None:
+        """i or Enrich...: choose the other roms folder; the dry run asks afterwards."""
+        if not self.scanning:
+            self.dismiss("enrich")
+
     def action_merge(self) -> None:
         """j or Merge...: first on the platform to merge, then on the target."""
         platform = self.selected()
@@ -892,7 +899,8 @@ class OverviewScreen(Screen):
 
     def set_scanning(self, scanning: bool) -> None:
         self.scanning = scanning
-        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-full"):
+        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge",
+                          "#overview-enrich", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         self.query_one("#overview-cancel", Button).display = scanning
 
@@ -2293,6 +2301,8 @@ class WorkbenchApp(App):
     def _overview_closed(self, choice) -> None:
         if choice == "folder":
             self._open_folder_choice()
+        elif choice == "enrich":
+            self.push_screen(FolderScreen(self.collection_root.parent), self._donor_chosen)
         elif choice:
             platform, rescan, full = choice
             self.directory = self.collection_root / platform
@@ -2380,6 +2390,111 @@ class WorkbenchApp(App):
             self.run_worker(work, thread=True, group="cleanup-all", exit_on_error=False)
 
         self.ask("warning", title, plan.message(), then=answered)
+
+    def _donor_chosen(self, folder: Path | None) -> None:
+        self.action_overview()
+        if folder is not None:
+            self.call_after_refresh(self.enrich_from, Path(folder))
+
+    def enrich_from(self, donor: Path) -> None:
+        """The dry run in the background, one question with its result, then the enrichment."""
+        from workbench_enrich import enrich_plan
+
+        screen = self.screen
+        root = self.collection_root
+        if not isinstance(screen, OverviewScreen) or root is None or self.deleting:
+            return
+        title = tr("enrich.title")
+        if donor.resolve() == root.resolve():
+            self.show_message("info", title, tr("enrich.same_folder"))
+            return
+        try:
+            config = self.config_loader()
+        except (OSError, ValueError) as error:
+            self.show_message("error", title, str(error))
+            return
+        self.deleting = True
+        screen.set_scanning(True)
+        screen.query_one("#overview-cancel", Button).display = False
+
+        def report(platform, done, total) -> None:
+            self.call_from_thread(screen.show_status, tr("enrich.reading", platform=platform, done=done, total=total))
+
+        def work() -> None:
+            try:
+                plan, error = enrich_plan(root, donor, config, report), None
+            except Exception as problem:  # the overview must not stay locked, whatever happens
+                plan, error = None, str(problem) or type(problem).__name__
+            self.call_from_thread(self._enrich_planned, screen, plan, error)
+
+        self.run_worker(work, thread=True, group="enrich", exit_on_error=False)
+
+    def _enrich_planned(self, screen: OverviewScreen, plan, error: str | None) -> None:
+        self.deleting = False
+        screen.set_scanning(False)
+        screen.show_status("")
+        title = tr("enrich.title")
+        if error is not None:
+            self.show_message("error", title, error)
+            return
+        if not plan.games():
+            self.show_message("info", title, tr("enrich.nothing") + "\n\n" + plan.message().split("\n\n", 1)[-1])
+            return
+
+        def answered(yes) -> None:
+            if not yes or self.deleting:
+                return
+            from workbench_enrich import apply_enrich
+
+            self.deleting = True
+            screen.set_scanning(True)
+            screen.query_one("#overview-cancel", Button).display = False
+
+            def report(done, total) -> None:
+                self.call_from_thread(screen.show_status, tr("enrich.progress", done=done, total=total))
+
+            def work() -> None:
+                try:
+                    outcome = apply_enrich(plan, report)
+                except Exception as problem:  # the overview must not stay locked, whatever happens
+                    from workbench_enrich import EnrichOutcome
+
+                    outcome = EnrichOutcome(errors=[str(problem) or type(problem).__name__])
+                self.call_from_thread(self._enrich_finished, screen, outcome)
+
+            self.run_worker(work, thread=True, group="enrich", exit_on_error=False)
+
+        self.ask("question", title, plan.message(), then=answered)
+
+    def _enrich_finished(self, screen: OverviewScreen, outcome) -> None:
+        from workbench_db import writable_entries, write_gamelist
+
+        self.deleting = False
+        if self.screen is screen:
+            self.pop_screen()
+        message = outcome.message()
+        self._show_overview(message.split("\n")[0])
+        folders = [folder for folder in outcome.changed if writable_entries(folder)]
+        if folders:  # below the message, so that it comes after it
+            def write(yes) -> None:
+                if not yes:
+                    return
+                errors = []
+                for folder in folders:
+                    try:
+                        write_gamelist(folder)
+                    except (OSError, ValueError) as error:
+                        errors.append(f"{folder.name}: {error}")
+                if errors:
+                    self.show_message("error", tr("gamelist.write_title"),
+                                      tr("gamelist.write_failed", error="\n".join(errors)))
+
+            self.ask("question", tr("gamelist.write_title"),
+                     tr("enrich.gamelists", count=len(folders), names=", ".join(folder.name for folder in folders)),
+                     then=write)
+        if outcome.errors:
+            self.had_errors = True
+        self.show_message("warning" if outcome.errors else "info", tr("enrich.title"), message)
 
     def merge_platforms(self, screen: OverviewScreen, source: str, target: str) -> None:
         """Asks with everything the merge does, then moves the files and the database entries in the background."""

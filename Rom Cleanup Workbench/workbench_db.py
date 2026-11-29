@@ -41,8 +41,8 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 5  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
-# 5: platforms.removed
+SCHEMA_VERSION = 6  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+# 5: platforms.removed; 6: game_info.donor_json
 _HIDDEN_ATTRIBUTE = 0x2  # FILE_ATTRIBUTE_HIDDEN
 
 _SCHEMA = """
@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS game_info (
     extra_json TEXT,
     edited_json TEXT,
     created INTEGER NOT NULL DEFAULT 0,
+    donor_json TEXT,  -- column -> where it was taken from when enriching from another collection
     UNIQUE (platform_id, rom)
 );
 -- 1:n: the media of a ROM, one row per category (one file may serve several categories).
@@ -207,6 +208,12 @@ class Collection:
                     self._db.execute("ALTER TABLE platforms ADD COLUMN removed INTEGER")
                 self._db.execute("UPDATE platforms SET summary_key = NULL")
                 self._db.execute("UPDATE schema_info SET version = 5")
+        if version < 6:  # fields taken from another collection; a table created above has it already
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(game_info)")}
+            with self._db:
+                if "donor_json" not in columns:
+                    self._db.execute("ALTER TABLE game_info ADD COLUMN donor_json TEXT")
+                self._db.execute("UPDATE schema_info SET version = 6")
 
     def close(self) -> None:
         self._db.close()
@@ -435,16 +442,26 @@ class Collection:
         moment = (when or datetime.now()).isoformat(timespec="seconds")
         with self._db:
             if not gamelist.unreadable:
-                edited, old_extra = {}, {}
-                for rom, value, extra_json in self._db.execute(
-                        "SELECT rom, edited_json, extra_json FROM game_info WHERE platform_id = ?", (platform_id,)):
+                edited, old_extra, donors = {}, {}, {}
+                for rom, value, extra_json, donor_json in self._db.execute(
+                        "SELECT rom, edited_json, extra_json, donor_json FROM game_info WHERE platform_id = ?",
+                        (platform_id,)):
                     edited[rom] = set(json.loads(value or "[]"))
                     old_extra[rom] = json.loads(extra_json or "[]")
+                    donors[rom] = json.loads(donor_json or "{}")
                 for entry in gamelist.entries:
-                    keep = edited.get(entry.rom, set())
+                    keep = set(edited.get(entry.rom, set()))
+                    donor = dict(donors.get(entry.rom, {}))
+                    has_genreid = any(item[0] == "genreid" for item in entry.extra)
+                    for column in list(donor):  # taken from another collection: stays unless the gamelist has it
+                        if entry.values.get(column) not in (None, "") or (column == "genreid" and has_genreid):
+                            del donor[column]
+                        else:
+                            keep.add(column)
                     values = {column: entry.values.get(column) for column in COLUMNS if column not in keep}
+                    values["donor_json"] = json.dumps(donor, ensure_ascii=False) if donor else None
                     extra = list(entry.extra)
-                    if "genreid" in keep:  # a genre number set by hand stays
+                    if "genreid" in keep:  # a genre number set by hand (or taken from another collection) stays
                         extra = [item for item in extra if item[0] != "genreid"]
                         extra += [item for item in old_extra.get(entry.rom, []) if item[0] == "genreid"]
                     values.update(xml_id=entry.xml_id, created=0,
@@ -722,10 +739,11 @@ class Collection:
             return {}
         info = {}
         for row in self._db.execute(f"SELECT rom, kind, {', '.join(COLUMNS)}, xml_id, extra_json, created, "
-                                    "edited_json FROM game_info WHERE platform_id = ?", (platform_id,)):
+                                    "edited_json, donor_json FROM game_info WHERE platform_id = ?", (platform_id,)):
             values = dict(zip(COLUMNS, row[2:2 + len(COLUMNS)]))
-            values.update(rom=row[0], kind=row[1], xml_id=row[-4], extra=json.loads(row[-3] or "[]"),
-                          created=bool(row[-2]), edited=set(json.loads(row[-1] or "[]")) - {"kind"}, media={})
+            values.update(rom=row[0], kind=row[1], xml_id=row[-5], extra=json.loads(row[-4] or "[]"),
+                          created=bool(row[-3]), edited=set(json.loads(row[-2] or "[]")) - {"kind"}, media={},
+                          donor=json.loads(row[-1] or "{}"))
             info[row[0]] = values
         for rom, category, path in self._db.execute("SELECT rom, category, path FROM media WHERE platform_id = ? "
                                                     "ORDER BY category, path", (platform_id,)):
@@ -741,6 +759,41 @@ class Collection:
         with self._db:
             self._db.execute("UPDATE platforms SET games = ?, marked = ?, removed = ?, "
                              "summary_key = ? WHERE id = ?", (games, marked, removed, key, platform_id))
+
+    # Enriching from another collection -----------------------------------------------------------
+
+    def enrich(self, folder: str, rom: str, values: dict, genreid: str | None, media: list, source: str) -> None:
+        """Fills empty fields of a ROM's entry (creating it if needed) and records where they came from.
+
+        values: column -> value; genreid: the genre number for the extra tags; media: [(category, path)]
+        of copied files, relative to the platform folder.
+        """
+        platform_id = self._platform_id(folder)
+        with self._db:
+            row = self._db.execute("SELECT extra_json, donor_json FROM game_info WHERE platform_id = ? AND rom = ?",
+                                   (platform_id, rom)).fetchone()
+            if row is None:
+                from workbench_gamelist import title_of
+
+                self._db.execute("INSERT INTO game_info (platform_id, rom, kind, name, created) VALUES (?, ?, 'game', ?, 1)",
+                                 (platform_id, rom, title_of(rom)))
+                row = (None, None)
+            extra = json.loads(row[0] or "[]")
+            donor = json.loads(row[1] or "{}")
+            donor.update({column: source for column in values})
+            if genreid is not None:
+                extra.append(["genreid", genreid, {}])
+                donor["genreid"] = source
+            assignments = "".join(f"{column} = ?, " for column in values)
+            self._db.execute(f"UPDATE game_info SET {assignments}extra_json = ?, donor_json = ?, "
+                             f"created = CASE WHEN ? THEN 0 ELSE created END WHERE platform_id = ? AND rom = ?",
+                             (*values.values(), json.dumps(extra, ensure_ascii=False) if extra else None,
+                              json.dumps(donor, ensure_ascii=False) if donor else None,
+                              bool(values or genreid is not None), platform_id, rom))
+            for category, path in media:
+                self._db.execute("INSERT OR IGNORE INTO media (platform_id, rom, category, path, origin) "
+                                 "VALUES (?, ?, ?, ?, 'found')", (platform_id, rom, category, path))
+            self._db.execute("UPDATE platforms SET summary_key = NULL WHERE id = ?", (platform_id,))
 
     # Merging two platforms -----------------------------------------------------------------------
 
@@ -780,7 +833,7 @@ class Collection:
             for name in dropped:  # the target's own entry of the same file stays
                 if "/" not in name:
                     db.execute("DELETE FROM files WHERE platform_id = ? AND name = ?", (source_id, name))
-            columns = ("kind", *COLUMNS, "xml_id", "extra_json", "edited_json", "created")
+            columns = ("kind", *COLUMNS, "xml_id", "extra_json", "edited_json", "created", "donor_json")
             rows = db.execute(f"SELECT rom, {', '.join(columns)} FROM game_info WHERE platform_id = ?",
                               (source_id,)).fetchall()
             for rom, *values in rows:
@@ -804,6 +857,8 @@ class Collection:
                 edited = set(json.loads(ours["edited_json"] or "[]")) | set(json.loads(theirs["edited_json"] or "[]"))
                 ours["edited_json"] = json.dumps(sorted(edited)) if edited else None
                 ours["created"] = int(bool(ours["created"]) and bool(theirs["created"]))
+                donor = {**json.loads(theirs["donor_json"] or "{}"), **json.loads(ours["donor_json"] or "{}")}
+                ours["donor_json"] = json.dumps(donor, ensure_ascii=False) if donor else None
                 db.execute(f"UPDATE game_info SET {', '.join(f'{column} = ?' for column in columns)} "
                            f"WHERE platform_id = ? AND rom = ?", (*ours.values(), target_id, new_rom))
                 db.execute("DELETE FROM game_info WHERE platform_id = ? AND rom = ?", (source_id, rom))
