@@ -972,6 +972,33 @@ def analyze_group(entries: list[Entry], config: Config) -> GroupResult:
         elif any(sorted(other.tags) == sorted(entry.tags) for other in others):
             entry.notes.append(Note("differs"))
 
+    # Several plain files of the same version with the same content: one of them is enough. It is the
+    # one with a save file, else the one without double spaces in its name, else the first by the rules.
+    # (In a collection a copy with game information or play time is preferred afterwards.)
+    def has_save(entry: Entry) -> bool:
+        return any(save_file_stem(save.path).casefold() == entry.path.stem.casefold() for save in saves)
+
+    # Only files of the same kind and the same tags are copies: never Disc 1 and Disc 2, or .cue and .bin.
+    by_size: dict[tuple, list[Entry]] = {}
+    for entry in keep:
+        size = None if entry.is_zip else entry.size()
+        if size is not None:
+            key = (size, entry.path.suffix.casefold(), tuple(sorted(tag.casefold() for tag in entry.tags)))
+            by_size.setdefault(key, []).append(entry)
+    for same_size in (group for group in by_size.values() if len(group) > 1):
+        by_digest: dict[str, list[Entry]] = {}
+        for entry in same_size:
+            digest = entry.sha256()
+            if digest:
+                by_digest.setdefault(digest, []).append(entry)
+        for twins in (group for group in by_digest.values() if len(group) > 1):
+            keeper = min(twins, key=lambda entry: (not has_save(entry), "  " in entry.path.name, sort_key(entry)))
+            for entry in twins:
+                if entry is not keeper:
+                    entry.notes.append(Note("identical", names=keeper.path.name, twin=True))
+                    keep.remove(entry)
+                    marked.append(entry)
+
     for entry in marked:
         if not entry.is_zip or entry.zip_error or not entry.members:
             continue
@@ -1002,7 +1029,7 @@ def analyze_group(entries: list[Entry], config: Config) -> GroupResult:
     # Every other marked plain file: is its content kept? Information only, no problem:
     # a regional version usually differs. Files marked by a delete keyword go as requested.
     for entry in marked:
-        if entry.is_zip or entry in replaced_plain or _has_note(entry.notes, "extra_info"):
+        if entry.is_zip or entry in replaced_plain or _has_note(entry.notes, "extra_info", "identical"):
             continue
         covering = _plain_covered_by(entry, keep)
         if covering:

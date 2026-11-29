@@ -788,7 +788,8 @@ def collection_root(directory: Path) -> Path | None:
 # 3: a delete keyword leaves "(Japan, USA)" alone when USA is in the priority list (2026-11-24).
 # 4: {} counts as a bracket like () and [] (2026-11-24).
 # 5: only what may get lost unintentionally is a problem (2026-11-25).
-RULES_VERSION = 5
+# 6: plain files of the same version with the same content: one stays (2026-11-29).
+RULES_VERSION = 6
 
 
 def config_key(config: Config) -> str:
@@ -979,7 +980,9 @@ def open_platform(root: Path, directory: Path, config: Config, progress=None,
             scan_platform(collection, directory, progress, full=full)
             facts = collection.load_facts(name)
         results = decide(directory, facts, config)
-        apply_played(results, collection.game_info(name), config.prefer_played)
+        info = collection.game_info(name)
+        prefer_known_twin(results, info)
+        apply_played(results, info, config.prefer_played)
         collection.update_checksums(name, known_checksums(results))
         collection.save_summary(name, *summary_of(results), key=config_key(config))
         _apply_moves(collection, name, facts, results, config)
@@ -1153,6 +1156,49 @@ def is_played(info: dict | None) -> bool:
         info.get("favorite") or (info.get("playtime") or 0) > 0 or (info.get("playcount") or 0) > 0)
 
 
+def _known_weight(info: dict | None) -> tuple:
+    """How much is known about a ROM: favorite, play time, play count, then any game information."""
+    if not info or info.get("kind") != "game":
+        return (False, 0, 0, False)
+    return (bool(info.get("favorite")), info.get("playtime") or 0, info.get("playcount") or 0,
+            not info.get("created"))
+
+
+def prefer_known_twin(results: list[GroupResult], info: dict[str, dict]) -> None:
+    """Of two plain files with the same content, the one with game information or play time stays.
+
+    The rules chose by save file and name; a copy the gamelist knows more about takes the place of a
+    kept copy without a save file.
+    """
+    from rom_cleanup_workbench import Note, find_problems, save_file_stem
+
+    for result in results:
+        saves = {save_file_stem(entry.path).casefold() for entry in result.keep
+                 if save_file_stem(entry.path) is not None}
+        changed = False
+        for twin in list(result.marked):
+            note = next((note for note in twin.notes if getattr(note, "kind", None) == "identical"
+                         and note.values.get("twin")), None)
+            keeper = None if note is None else next(
+                (entry for entry in result.keep if entry.path.name == note.values.get("names")), None)
+            if keeper is None or keeper.path.stem.casefold() in saves:
+                continue
+            if _known_weight(info.get(twin.path.name)) <= _known_weight(info.get(keeper.path.name)):
+                continue
+            result.keep[result.keep.index(keeper)] = twin
+            result.marked[result.marked.index(twin)] = keeper
+            twin.notes.remove(note)
+            keeper.notes.append(Note("identical", names=twin.path.name, twin=True))
+            for other in result.marked:  # further copies now point to the one that stays
+                for index, other_note in enumerate(other.notes):
+                    if (other is not keeper and getattr(other_note, "kind", None) == "identical"
+                            and other_note.values.get("twin") and other_note.values.get("names") == keeper.path.name):
+                        other.notes[index] = Note("identical", names=twin.path.name, twin=True)
+            changed = True
+        if changed:
+            result.problems = find_problems(result.keep, result.marked)
+
+
 def apply_played(results: list[GroupResult], info: dict[str, dict], prefer: bool) -> None:
     """The setting "favorites and played games" after the rules have decided.
 
@@ -1257,7 +1303,9 @@ def _overview_row(collection: "Collection", directory: Path, config: Config) -> 
     key = config_key(effective)
     if state != NOT_SCANNED and row.summary_key != key:
         results = decide(directory, collection.load_facts(name), effective)
-        apply_played(results, collection.game_info(name), effective.prefer_played)
+        info = collection.game_info(name)
+        prefer_known_twin(results, info)
+        apply_played(results, info, effective.prefer_played)
         collection.update_checksums(name, known_checksums(results))
         collection.save_summary(name, *summary_of(results), key=key)
         row = collection.platform(name)
