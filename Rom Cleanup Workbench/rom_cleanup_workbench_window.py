@@ -1477,6 +1477,7 @@ class ReviewWindow:
         self.tree.tag_configure("moved", background=_MOVED)
         self.tree.tag_configure("striped", background=_DARK_GRAY)
         self.tree.tag_configure("game", font=self.bold_font)
+        self.tree.tag_configure("problem", font=self.bold_font)
         self.tree.tag_configure("keep", font=self.bold_font, foreground=_KEEP_TEXT)
         self.tree.tag_configure("marked", foreground=_MARKED_TEXT)
         self.tree.tag_configure("separator", foreground=_LINE_COLOR)
@@ -1946,7 +1947,7 @@ class ReviewWindow:
             self.tree.insert(
                 "", "end", group_id, text=self._heading(result), open=not compact,
                 values=(self._heading_note(result), "", self._genre_label(result)),
-                tags=self._tags(group_id, "game"),
+                tags=self._tags(group_id, "problem" if result.problems else "game"),
             )
             self._fill_group(result)
         self._restore_selection(selection)
