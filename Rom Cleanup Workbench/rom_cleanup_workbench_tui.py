@@ -392,6 +392,12 @@ class FilterInput(Input):
         await super()._on_key(event)
 
 
+class _QuestionScroll(VerticalScroll):
+    """The text of a long question: scrolls with the mouse wheel, but Tab only moves between the buttons."""
+
+    can_focus = False
+
+
 class QuestionScreen(ModalScreen):
     """A question or message over the list, with buttons in the program's language.
 
@@ -424,7 +430,8 @@ class QuestionScreen(ModalScreen):
             with Horizontal(id="question-head"):
                 yield Static(ASCII_DOT if getattr(self.app, "ascii", False) else "●", id="question-dot")
                 yield Static(self.title_text, id="question-title", markup=False)
-            yield Static(self.message, id="question-text", markup=False)
+            with _QuestionScroll(id="question-scroll"):  # a long text scrolls; the buttons stay visible
+                yield Static(self.message, id="question-text", markup=False)
             with Horizontal(id="question-buttons"):
                 for index, label in enumerate(self.labels):
                     yield Button(label, id=f"answer-{index}", compact=True)
@@ -1456,6 +1463,7 @@ class WorkbenchApp(App):
     #question-dot { width: 2; color: #1a7f37; }
     QuestionScreen.kind-warning #question-dot, QuestionScreen.kind-error #question-dot { color: #e5383b; }
     #question-title { width: 1fr; text-style: bold; }
+    #question-scroll { height: auto; max-height: 70vh; }
     #question-text { margin: 1 0 1 2; }
     #question-buttons { height: 1; margin-left: 2; }
     #question-buttons > Button { margin-right: 2; min-width: 8; background: #222222; color: #ffffff; }

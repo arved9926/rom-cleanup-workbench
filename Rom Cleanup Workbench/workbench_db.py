@@ -766,34 +766,34 @@ class Collection:
         """Fills empty fields of a ROM's entry (creating it if needed) and records where they came from.
 
         values: column -> value; genreid: the genre number for the extra tags; media: [(category, path)]
-        of copied files, relative to the platform folder.
+        of copied files, relative to the platform folder. The caller commits (one transaction per
+        platform: on a network drive every commit costs time).
         """
         platform_id = self._platform_id(folder)
-        with self._db:
-            row = self._db.execute("SELECT extra_json, donor_json FROM game_info WHERE platform_id = ? AND rom = ?",
-                                   (platform_id, rom)).fetchone()
-            if row is None:
-                from workbench_gamelist import title_of
+        row = self._db.execute("SELECT extra_json, donor_json FROM game_info WHERE platform_id = ? AND rom = ?",
+                               (platform_id, rom)).fetchone()
+        if row is None:
+            from workbench_gamelist import title_of
 
-                self._db.execute("INSERT INTO game_info (platform_id, rom, kind, name, created) VALUES (?, ?, 'game', ?, 1)",
-                                 (platform_id, rom, title_of(rom)))
-                row = (None, None)
-            extra = json.loads(row[0] or "[]")
-            donor = json.loads(row[1] or "{}")
-            donor.update({column: source for column in values})
-            if genreid is not None:
-                extra.append(["genreid", genreid, {}])
-                donor["genreid"] = source
-            assignments = "".join(f"{column} = ?, " for column in values)
-            self._db.execute(f"UPDATE game_info SET {assignments}extra_json = ?, donor_json = ?, "
-                             f"created = CASE WHEN ? THEN 0 ELSE created END WHERE platform_id = ? AND rom = ?",
-                             (*values.values(), json.dumps(extra, ensure_ascii=False) if extra else None,
-                              json.dumps(donor, ensure_ascii=False) if donor else None,
-                              bool(values or genreid is not None), platform_id, rom))
-            for category, path in media:
-                self._db.execute("INSERT OR IGNORE INTO media (platform_id, rom, category, path, origin) "
-                                 "VALUES (?, ?, ?, ?, 'found')", (platform_id, rom, category, path))
-            self._db.execute("UPDATE platforms SET summary_key = NULL WHERE id = ?", (platform_id,))
+            self._db.execute("INSERT INTO game_info (platform_id, rom, kind, name, created) VALUES (?, ?, 'game', ?, 1)",
+                             (platform_id, rom, title_of(rom)))
+            row = (None, None)
+        extra = json.loads(row[0] or "[]")
+        donor = json.loads(row[1] or "{}")
+        donor.update({column: source for column in values})
+        if genreid is not None:
+            extra.append(["genreid", genreid, {}])
+            donor["genreid"] = source
+        assignments = "".join(f"{column} = ?, " for column in values)
+        self._db.execute(f"UPDATE game_info SET {assignments}extra_json = ?, donor_json = ?, "
+                         f"created = CASE WHEN ? THEN 0 ELSE created END WHERE platform_id = ? AND rom = ?",
+                         (*values.values(), json.dumps(extra, ensure_ascii=False) if extra else None,
+                          json.dumps(donor, ensure_ascii=False) if donor else None,
+                          bool(values or genreid is not None), platform_id, rom))
+        for category, path in media:
+            self._db.execute("INSERT OR IGNORE INTO media (platform_id, rom, category, path, origin) "
+                             "VALUES (?, ?, ?, ?, 'found')", (platform_id, rom, category, path))
+        self._db.execute("UPDATE platforms SET summary_key = NULL WHERE id = ?", (platform_id,))
 
     # Merging two platforms -----------------------------------------------------------------------
 

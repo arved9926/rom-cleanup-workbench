@@ -2186,6 +2186,18 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertFalse(bar.display)
             self.assertFalse(app.deleting)
 
+    async def test_a_long_question_scrolls_and_keeps_its_buttons_visible(self):
+        app = self.app(self.roms)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.settle(app, pilot)
+            app.ask("question", "Enrich", "\n".join(f"platform {number}" for number in range(200)))
+            await pilot.pause()
+            buttons = list(app.screen.query("#question-buttons Button"))
+            self.assertEqual(len(buttons), 2)
+            self.assertTrue(all(button.region.bottom <= 30 and button.region.height for button in buttons))
+            await pilot.press("tab")
+            self.assertIn(app.focused, buttons)  # Tab stays on the buttons
+
     async def test_i_enriches_from_another_roms_folder(self):
         import workbench_db
 
@@ -8257,6 +8269,37 @@ class CleanupAllTests(OverviewWindowBase):
         self.assertEqual(window.bottom_progress.winfo_manager(), "")
         self.assertTrue(window._overview_keys_work())
 
+    def test_a_long_question_scrolls_and_keeps_its_buttons_visible(self):
+        import tkinter
+
+        window = self.make_window(self.roms)
+        window.root.deiconify()
+        window.root.geometry("900x500")
+        window.open_folder(self.roms)
+        message = "\n".join(f"platform {number}: 12 game(s)" for number in range(200))
+        seen = {}
+
+        def look():
+            frame = window._questions[-1][0]
+            widgets = [frame]
+            while widgets:
+                widget = widgets.pop()
+                widgets.extend(widget.winfo_children())
+                if isinstance(widget, tkinter.Text):
+                    seen["text"] = widget.get("1.0", "end-1c")
+                if widget.winfo_class() == "TButton":
+                    seen.setdefault("buttons", []).append(widget.winfo_ismapped()
+                                                          and widget.winfo_rooty() + widget.winfo_height()
+                                                          <= window.root.winfo_rooty() + window.root.winfo_height())
+            window._answer(1)
+
+        window.root.after(300, look)
+        answer = window.ask("question", "Enrich", message, [("dialog.yes", True), ("dialog.no", False)], False)
+        window.root.withdraw()
+        self.assertFalse(answer)
+        self.assertEqual(seen["text"], message)
+        self.assertEqual(seen["buttons"], [True, True])  # both inside the window, not pushed off by the text
+
     def test_f12_with_nothing_to_do_says_so(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)  # nothing scanned yet
@@ -8515,6 +8558,19 @@ class EnrichTests(OverviewWindowBase):
         text = str(workbench_view.game_blocks(result, result.keep[0], info, lambda entry: ""))
         self.assertIn("Run and gun  \u21d0", text)
         self.assertIn("taken from another collection: donor/nes/Contra (U) [!].nes", text)
+
+    def test_platforms_without_a_match_share_one_line(self):
+        (self.roms / "gb").mkdir()
+        self.write("gb", "Other (USA).gb", b"other")
+        (self.donor / "gb").mkdir()
+        (self.donor / "gb" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Nope (USA).gb</path><name>Nope</name></game></gameList>", encoding="utf-8")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        message = self.plan().message()
+        self.assertIn("Nothing to take for: gb", message)
+        self.assertNotIn("gb \u2190 gb", message)
 
     def test_platforms_pair_by_name_or_alias(self):
         import workbench_enrich
