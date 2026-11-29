@@ -638,9 +638,10 @@ class OverviewScreen(Screen):
     """
 
     BINDINGS = [
-        Binding("escape,q", "app.quit", show=False),
+        Binding("escape,q", "escape", show=False),
         Binding("enter", "open", show=False, priority=True),
         Binding("r,R,f5", "scan", show=False),
+        Binding("j,J", "merge", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
         Binding("d,D", "toggle_full", show=False),
@@ -659,6 +660,7 @@ class OverviewScreen(Screen):
         self.root_folder = root
         self.rows = {row.folder: row for row in rows}
         self.scanning = False
+        self.merge_source = None  # j: the platform to merge, until j on the target
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="overview-head"):
@@ -671,6 +673,7 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.open"), id="overview-open", compact=True)
             yield Button(tr("overview.scan"), id="overview-scan", compact=True)
             yield Button(tr("overview.scan_all"), id="overview-scan-all", compact=True)
+            yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
                            DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
                                      id="overview-hide", compact=True)):
@@ -800,7 +803,8 @@ class OverviewScreen(Screen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
-                   "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all}
+                   "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
+                   "overview-merge": self.action_merge}
         actions[event.button.id]()
 
     def _full(self) -> bool:
@@ -857,6 +861,26 @@ class OverviewScreen(Screen):
         if not self.scanning:
             self.app.scan_all(self, self._full())
 
+    async def action_escape(self) -> None:
+        """Esc and q: a merge being chosen is cancelled first; otherwise the program ends."""
+        if self.merge_source is not None:
+            self.merge_source = None
+            self.show_status(tr("merge.cancelled"))
+            return
+        await self.run_action("app.quit")
+
+    def action_merge(self) -> None:
+        """j or Merge...: first on the platform to merge, then on the target."""
+        platform = self.selected()
+        if platform is None or self.scanning:
+            return
+        if self.merge_source is None:
+            self.merge_source = platform
+            self.show_status(tr("merge.choose_target", source=platform))
+            return
+        source, self.merge_source = self.merge_source, None
+        self.app.merge_platforms(self, source, platform)
+
     def action_cleanup_all(self) -> None:
         """F12: the cleanup of every scanned platform, after one question."""
         if not self.scanning:
@@ -868,7 +892,7 @@ class OverviewScreen(Screen):
 
     def set_scanning(self, scanning: bool) -> None:
         self.scanning = scanning
-        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-full"):
+        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         self.query_one("#overview-cancel", Button).display = scanning
 
@@ -2356,6 +2380,64 @@ class WorkbenchApp(App):
             self.run_worker(work, thread=True, group="cleanup-all", exit_on_error=False)
 
         self.ask("warning", title, plan.message(), then=answered)
+
+    def merge_platforms(self, screen: OverviewScreen, source: str, target: str) -> None:
+        """Asks with everything the merge does, then moves the files and the database entries in the background."""
+        from workbench_db import merge_plan, run_merge
+
+        root = self.collection_root
+        title = tr("merge.title")
+        try:
+            plan = merge_plan(root, root / source, root / target)
+        except OSError as error:
+            self.show_message("error", title, str(error))
+            return
+        if plan.problem:
+            self.show_message("info", title, plan.problem)
+            return
+
+        def answered(yes) -> None:
+            if not yes or self.deleting:
+                screen.show_status(tr("merge.cancelled"))
+                return
+            self.deleting = True
+            screen.set_scanning(True)
+            screen.query_one("#overview-cancel", Button).display = False  # a merge is not cancelled halfway
+            last_redraw = 0.0
+
+            def report(done, total) -> None:
+                nonlocal last_redraw
+                now = time.monotonic()
+                if done not in (0, total) and now - last_redraw < DELETE_REDRAW:
+                    return
+                last_redraw = now
+                self.call_from_thread(screen.show_status, tr("merge.progress", done=done, total=total))
+
+            def work() -> None:
+                try:
+                    outcome = run_merge(plan, report)
+                except Exception as error:  # the overview must not stay locked, whatever happens
+                    from workbench_db import MergeOutcome
+
+                    outcome = MergeOutcome(errors=[str(error) or type(error).__name__])
+                self.call_from_thread(self._merge_finished, screen, plan, outcome)
+
+            self.run_worker(work, thread=True, group="merge", exit_on_error=False)
+
+        self.ask("warning", title, plan.message(), then=answered)
+
+    def _merge_finished(self, screen: OverviewScreen, plan, outcome) -> None:
+        self.deleting = False
+        source, target = plan.source.name, plan.target.name
+        message = outcome.message(source, target)
+        if self.screen is screen:
+            self.pop_screen()
+        self._show_overview(message.split("\n")[0])
+        if plan.kept_gamelists:  # below the message, so that it comes after it
+            self.write_gamelist(plan.target)
+        if outcome.errors:
+            self.had_errors = True
+        self.show_message("warning" if outcome.errors else "info", tr("merge.title"), message)
 
     def _cleanup_all_finished(self, screen: OverviewScreen, outcome) -> None:
         self.deleting = False

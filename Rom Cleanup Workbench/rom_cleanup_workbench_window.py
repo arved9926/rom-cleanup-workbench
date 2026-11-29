@@ -660,7 +660,7 @@ class OverviewPanel:
         self.buttons = []
         for key, command in (("overview.scan_all", window.scan_all),
                              ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
-                             ("overview.open", self.open)):
+                             ("overview.open", self.open), ("overview.merge", window._merge_key)):
             button = ttk.Button(heading, text=tr(key), command=command)
             button.pack(side="right", padx=(8, 0))
             self.buttons.append(button)
@@ -861,6 +861,7 @@ class ReviewWindow:
         self.list_sort = load_list_sort(settings_path)  # "name" or "genre" (a click on the heading)
         self.overview_panel = None
         self._batch = None  # the running scan of all platforms: (queue, cancel flag)
+        self._merge_source = None  # j in the overview: the platform to merge, until j on the target
         # The roms folder of the collection; None while a folder is open on its own.
         self.collection_root = None
         self.config_loader = config_loader
@@ -1091,6 +1092,7 @@ class ReviewWindow:
         if self.review is not None and not self._may_discard_changes(tr("window.discard_folder")):
             return
         self._analysis = None  # a running analysis no longer counts
+        self._merge_source = None
         self.progress_bar.place_forget()
         self._clear()
         self.directory = self.collection_root
@@ -1492,6 +1494,7 @@ class ReviewWindow:
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
             "n": self._no_games_key, "g": self.toggle_report, "w": self._write_key,
             "e": self._edit_key, "m": self._unused_media_key, "z": self.toggle_compact,
+            "j": self._merge_key,
         }
         for key, action in keys.items():
             for variant in (key, key.upper()):
@@ -2341,6 +2344,73 @@ class ReviewWindow:
                                  parent=self.root)
         self.status.set(tr("cleanup_all.gamelists_written", count=written))
 
+    def _merge_key(self) -> None:
+        """j or Merge... in the overview: first on the platform to merge, then on the target."""
+        if not self._overview_keys_work() or self._batch is not None:
+            return
+        folder = self.overview_panel.selected()
+        if folder is None:
+            return
+        if self._merge_source is None:
+            self._merge_source = folder
+            self.status.set(tr("merge.choose_target", source=folder))
+            return
+        source, self._merge_source = self._merge_source, None
+        self.merge_platforms(source, folder)
+
+    def merge_platforms(self, source: str, target: str) -> None:
+        """Asks with everything the merge does, then moves the files and the database entries."""
+        from workbench_db import merge_plan, run_merge
+
+        root = self.collection_root
+        try:
+            plan = merge_plan(root, root / source, root / target)
+        except OSError as error:
+            messagebox.showerror(tr("merge.title"), str(error), parent=self.root)
+            return
+        if plan.problem:
+            messagebox.showinfo(tr("merge.title"), plan.problem, parent=self.root)
+            return
+        if not messagebox.askyesno(tr("merge.title"), plan.message(), icon="warning", default="no",
+                                   parent=self.root):
+            self.status.set(tr("merge.cancelled"))
+            return
+        panel = self.overview_panel
+        last_redraw = 0.0
+
+        def report(done, total) -> None:
+            nonlocal last_redraw
+            now = time.monotonic()
+            if done not in (0, total) and now - last_redraw < _DELETE_REDRAW_S:
+                return
+            last_redraw = now
+            self.status.set(tr("merge.progress", done=done, total=total))
+            self.progress_bar.configure(value=done, maximum=max(total, 1))
+            self.root.update_idletasks()
+
+        # In the main thread, as deleting: nothing can start a scan or close the window meanwhile.
+        for widget in panel.buttons + [panel.full_box]:
+            widget.state(["disabled"])
+        self.progress_bar.configure(value=0, maximum=1)
+        self.progress_bar.place(in_=panel.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
+        self.progress_bar.lift()
+        try:
+            outcome = run_merge(plan, report)
+        finally:
+            self.progress_bar.place_forget()
+            for widget in panel.buttons + [panel.full_box]:
+                widget.state(["!disabled"])
+        message = outcome.message(source, target)
+        if outcome.errors:
+            self.had_errors = True
+            messagebox.showwarning(tr("merge.title"), message, parent=self.root)
+        else:
+            messagebox.showinfo(tr("merge.title"), message, parent=self.root)
+        self.show_overview()
+        self.status.set(message.split("\n")[0])
+        if plan.kept_gamelists:  # the information of both is in the database: one gamelist.xml for the target
+            self.write_gamelist(root / target)
+
     def _offer_gamelist(self) -> None:
         """After a cleanup: a gamelist.xml that names deleted files may be written anew."""
         from workbench_db import collection_root
@@ -2526,6 +2596,9 @@ class ReviewWindow:
     def _on_escape(self) -> None:
         if self._questions:
             self._answer(self._questions[-1][3])
+        elif self._merge_source is not None and self._overview_keys_work():
+            self._merge_source = None
+            self.status.set(tr("merge.cancelled"))
         elif self.keys_panel is not None:
             self.close_keys()
         elif self.edit_panel is not None:

@@ -742,6 +742,88 @@ class Collection:
             self._db.execute("UPDATE platforms SET games = ?, marked = ?, removed = ?, "
                              "summary_key = ? WHERE id = ?", (games, marked, removed, key, platform_id))
 
+    # Merging two platforms -----------------------------------------------------------------------
+
+    def merge_platform(self, source: str, target: str, moved: dict[str, str], dropped: set[str],
+                       remove_source: bool) -> None:
+        """Hands the source's entries to the target, in one transaction.
+
+        moved: path in the source -> path in the target (relative, with "/"); dropped: paths whose file
+        the target holds with the same content. Information about a dropped ROM fills what the target's
+        entry lacks; favorite, play time and play count take the larger value.
+        """
+        from workbench_gamelist import COLUMNS
+
+        source_id = self._platform_id(source, create=False)
+        target_id = self._platform_id(target, create=False)
+        if source_id is None or target_id is None:
+            return
+
+        def where_to(path: str | None) -> str | None:
+            if path is None:
+                return None
+            key = path[2:] if path.startswith("./") else path
+            return moved.get(key, key if key in dropped else None)
+
+        with self._db:
+            db = self._db
+            for old, new in moved.items():
+                if "/" not in old:
+                    db.execute("UPDATE files SET platform_id = ?, name = ? WHERE platform_id = ? AND name = ?",
+                               (target_id, new, source_id, old))
+            for table in ("confirmed_saves", "manual_moves"):
+                for old, new in [*moved.items(), *((name, name) for name in dropped)]:
+                    if "/" not in old:
+                        db.execute(f"UPDATE OR IGNORE {table} SET platform_id = ?, name = ? "
+                                   f"WHERE platform_id = ? AND name = ?", (target_id, new, source_id, old))
+                        db.execute(f"DELETE FROM {table} WHERE platform_id = ? AND name = ?", (source_id, old))
+            for name in dropped:  # the target's own entry of the same file stays
+                if "/" not in name:
+                    db.execute("DELETE FROM files WHERE platform_id = ? AND name = ?", (source_id, name))
+            columns = ("kind", *COLUMNS, "xml_id", "extra_json", "edited_json", "created")
+            rows = db.execute(f"SELECT rom, {', '.join(columns)} FROM game_info WHERE platform_id = ?",
+                              (source_id,)).fetchall()
+            for rom, *values in rows:
+                new_rom = where_to(rom)
+                if new_rom is None:
+                    continue  # not moved: it stays with the source
+                theirs = dict(zip(columns, values))
+                found = db.execute(f"SELECT {', '.join(columns)} FROM game_info WHERE platform_id = ? AND rom = ?",
+                                   (target_id, new_rom)).fetchone()
+                if found is None:
+                    db.execute("UPDATE game_info SET platform_id = ?, rom = ? WHERE platform_id = ? AND rom = ?",
+                               (target_id, new_rom, source_id, rom))
+                    continue
+                ours = dict(zip(columns, found))
+                for column in COLUMNS:
+                    if column in ("favorite", "playcount", "playtime", "last_played"):
+                        candidates = [value for value in (ours[column], theirs[column]) if value is not None]
+                        ours[column] = max(candidates) if candidates else None
+                    elif ours[column] in (None, "") and theirs[column] not in (None, ""):
+                        ours[column] = theirs[column]
+                edited = set(json.loads(ours["edited_json"] or "[]")) | set(json.loads(theirs["edited_json"] or "[]"))
+                ours["edited_json"] = json.dumps(sorted(edited)) if edited else None
+                ours["created"] = int(bool(ours["created"]) and bool(theirs["created"]))
+                db.execute(f"UPDATE game_info SET {', '.join(f'{column} = ?' for column in columns)} "
+                           f"WHERE platform_id = ? AND rom = ?", (*ours.values(), target_id, new_rom))
+                db.execute("DELETE FROM game_info WHERE platform_id = ? AND rom = ?", (source_id, rom))
+            rows = db.execute("SELECT rowid, rom, path FROM media WHERE platform_id = ?", (source_id,)).fetchall()
+            for rowid, rom, path in rows:
+                new_rom = where_to(rom) if rom is not None else None
+                if rom is not None and new_rom is None:
+                    continue
+                new_path = where_to(path) or path  # a medium outside the folder keeps its path
+                db.execute("UPDATE OR IGNORE media SET platform_id = ?, rom = ?, path = ? WHERE rowid = ?",
+                           (target_id, new_rom, new_path, rowid))
+                db.execute("DELETE FROM media WHERE rowid = ? AND platform_id = ?", (rowid, source_id))
+            if remove_source:
+                db.execute("DELETE FROM platforms WHERE id = ?", (source_id,))
+            else:
+                db.execute("UPDATE platforms SET files = (SELECT COUNT(*) FROM files WHERE platform_id = ?), "
+                           "summary_key = NULL WHERE id = ?", (source_id, source_id))
+            db.execute("UPDATE platforms SET files = (SELECT COUNT(*) FROM files WHERE platform_id = ?), "
+                       "summary_key = NULL WHERE id = ?", (target_id, target_id))
+
     # A platform's own configuration -----------------------------------------------------------
 
     def own_config(self, folder: str) -> dict | None:
@@ -1473,6 +1555,185 @@ def run_cleanup(plan: CleanupPlan, progress=None) -> CleanupOutcome:
         outcome.errors.extend(f"{directory.name}: {error}" for error in errors)
         if deleted and find_gamelist(directory) is not None and writable_entries(directory):
             outcome.gamelists.append(directory)
+    return outcome
+
+
+# j in the overview: merging two platforms ------------------------------------------------------
+
+def _same_content(first: Path, second: Path) -> bool:
+    try:
+        if not first.is_file() or not second.is_file() or first.stat().st_size != second.stat().st_size:
+            return False
+        digests = []
+        for path in (first, second):
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            digests.append(digest.hexdigest())
+        return digests[0] == digests[1]
+    except OSError:
+        return False
+
+
+def _with_suffix_tag(relative: str, tag: str, taken) -> str:
+    """"Contra (Japan).nes" -> "Contra (Japan) [famicom].nes", or [famicom 2] and so on if that is taken too."""
+    path = PurePosixPath(relative)
+    number = 1
+    while True:
+        label = tag if number == 1 else f"{tag} {number}"
+        candidate = str(path.with_name(f"{path.stem} [{label}]{path.suffix}"))
+        if not taken(candidate):
+            return candidate
+        number += 1
+
+
+@dataclass
+class MergePlan:
+    """What merging source into target does; problem is set when it cannot be done now."""
+
+    root: Path
+    source: Path
+    target: Path
+    moves: list  # [(path in source, path in target)], relative with "/"
+    duplicates: list  # paths in source whose file the target holds with the same content: deleted
+    renamed: list  # the moves whose name gets "[source]": same name, other content
+    kept_gamelists: list  # the moves of the source's gamelist files, kept as .bak in the target
+    has_own_settings: bool = False
+    problem: str | None = None
+
+    def message(self) -> str:
+        from translations import tr
+
+        source, target = self.source.name, self.target.name
+        lines = [tr("merge.question", source=source, target=target, count=len(self.moves))]
+        if self.duplicates:
+            lines.append(tr("merge.duplicates", count=len(self.duplicates), target=target, source=source))
+        if self.renamed:
+            example = f"{PurePosixPath(self.renamed[0][0]).name} \u2192 {PurePosixPath(self.renamed[0][1]).name}"
+            lines.append(tr("merge.renamed", count=len(self.renamed), source=source, example=example))
+        for _old, new in self.kept_gamelists:
+            lines.append(tr("merge.gamelist", source=source, name=new))
+        if self.has_own_settings:
+            lines.append(tr("merge.own_settings", source=source, target=target))
+        lines.append(tr("merge.no_undo"))
+        return "\n\n".join(lines)
+
+
+def merge_plan(root: Path, source: Path, target: Path) -> MergePlan:
+    """Plans merging the platform folder source into target; reads, but changes nothing.
+
+    Both must be scanned and current. A file of the same name and content in the target makes the
+    source's copy superfluous; with other content the source's file gets "[source]" in its name. The
+    source's gamelist files are kept as .bak; their information is in the database already.
+    """
+    from translations import tr
+
+    root, source, target = Path(root), Path(source), Path(target)
+    plan = MergePlan(root, source, target, [], [], [], [])
+    if source == target:
+        plan.problem = tr("merge.same", source=source.name)
+        return plan
+    with Collection(root) as collection:
+        for directory in (source, target):
+            state = collection.state(directory, _stamps(directory))
+            if state != CURRENT:
+                plan.problem = tr("merge.not_current", platform=directory.name,
+                                  state=tr(f"overview.state.{state}"))
+                return plan
+        plan.has_own_settings = collection.own_config(source.name) is not None
+    planned: set[str] = set()
+
+    def taken(relative: str) -> bool:
+        return relative.casefold() in planned or (target / relative).exists()
+
+    for folder, _dirs, names in os.walk(source):
+        for name in sorted(names):
+            relative = (Path(folder) / name).relative_to(source).as_posix()
+            destination = relative
+            if "/" not in relative and name.casefold().startswith("gamelist"):
+                destination = f"{name}.{source.name}.bak"
+                number = 2
+                while taken(destination):
+                    destination = f"{name}.{source.name}.{number}.bak"
+                    number += 1
+                plan.kept_gamelists.append((relative, destination))
+            elif taken(relative):
+                if name.startswith(".") or _same_content(source / relative, target / relative):
+                    plan.duplicates.append(relative)  # hidden files such as .DS_Store are system clutter
+                    continue
+                destination = _with_suffix_tag(relative, source.name, taken)
+                plan.renamed.append((relative, destination))
+            planned.add(destination.casefold())
+            plan.moves.append((relative, destination))
+    return plan
+
+
+@dataclass
+class MergeOutcome:
+    moved: int = 0
+    deleted: int = 0
+    renamed: int = 0
+    errors: list | None = None
+    source_removed: bool = False
+
+    def message(self, source: str, target: str) -> str:
+        from translations import tr
+
+        text = tr("merge.done", source=source, target=target, moved=self.moved, deleted=self.deleted,
+                  renamed=self.renamed)
+        if self.errors:
+            text += "\n\n" + tr("merge.left", source=source, errors="\n".join(self.errors[:20]))
+        return text
+
+
+def run_merge(plan: MergePlan, progress=None) -> MergeOutcome:
+    """Moves the files, deletes the superfluous copies, then moves the database entries in one transaction.
+
+    A file that cannot be moved stays in the source with its entries, and so does the source folder;
+    the others are merged. progress(done, total) reports the files.
+    """
+    import shutil
+
+    source, target = plan.source, plan.target
+    outcome = MergeOutcome(errors=[])
+    moved: dict[str, str] = {}
+    dropped: set[str] = set()
+    total = len(plan.moves) + len(plan.duplicates)
+    renamed = {old for old, _new in plan.renamed}
+    for done, (old, new) in enumerate(plan.moves, 1):
+        try:
+            (target / new).parent.mkdir(parents=True, exist_ok=True)
+            if (target / new).exists():
+                raise FileExistsError(new)
+            shutil.move(str(source / old), str(target / new))
+            moved[old] = new
+            outcome.moved += 1
+            outcome.renamed += old in renamed
+        except OSError as error:
+            outcome.errors.append(f"{old}: {error}")
+        if progress:
+            progress(done, total)
+    for done, old in enumerate(plan.duplicates, len(plan.moves) + 1):
+        try:
+            (source / old).unlink()
+            dropped.add(old)
+            outcome.deleted += 1
+        except OSError as error:
+            outcome.errors.append(f"{old}: {error}")
+        if progress:
+            progress(done, total)
+    for folder, _dirs, _names in sorted(os.walk(source), key=lambda item: -len(item[0])):
+        try:
+            Path(folder).rmdir()  # only empty folders go
+        except OSError:
+            pass
+    outcome.source_removed = not source.exists()
+    gamelists = {old for old, _new in plan.kept_gamelists}
+    with Collection(plan.root) as collection:
+        collection.merge_platform(source.name, target.name,
+                                  {old: new for old, new in moved.items() if old not in gamelists},
+                                  dropped, remove_source=outcome.source_removed)
     return outcome
 
 
