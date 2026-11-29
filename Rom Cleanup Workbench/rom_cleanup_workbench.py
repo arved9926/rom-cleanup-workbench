@@ -1292,6 +1292,11 @@ class Review:
         """Deletes the marked files, then removes the number in front of the kept names (rename_plan)."""
         renames, _skipped = rename_plan(self.results)
         to_delete = marked_paths(self.results)
+        heirs = None
+        if self.collection_root is not None:
+            from workbench_db import media_heirs  # who may take over the media, before anything changes
+
+            heirs = media_heirs(self.results, [path.name for path in to_delete])
         deleted, errors = delete_files(to_delete, progress)
         # Decided before the renames: a kept file may take over the name of a deleted one.
         gone = [path.name for path in to_delete if not path.exists()]
@@ -1319,7 +1324,7 @@ class Review:
 
             # The media of deleted ROMs go with them; media named like a renamed ROM are renamed too.
             self.media_deleted, self.media_renamed, media_errors = record_changes(
-                self.collection_root, self.directory, gone, done_renames, self.results, self.config)
+                self.collection_root, self.directory, gone, done_renames, self.results, self.config, heirs)
             errors.extend(media_errors)
         return deleted, errors
 
@@ -1493,7 +1498,8 @@ class Review:
             if self.collection_root is not None and self.directory is not None:
                 from workbench_db import media_to_delete  # only for a collection
 
-                media = media_to_delete(self.collection_root, self.directory, [path.name for path in paths])
+                media = media_to_delete(self.collection_root, self.directory, [path.name for path in paths],
+                                        self.results)
                 if media:
                     lines.append(tr("confirm.media", count=len(media)))
         else:

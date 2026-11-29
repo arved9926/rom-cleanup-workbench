@@ -8111,17 +8111,20 @@ class MediaFollowTests(OverviewWindowBase):
         self.assertEqual([entry.path.name for result in review.results for entry in result.marked],
                          ["Game (Europe).nes"])
         message = review.confirm_message(True)
-        self.assertIn("2 media file(s)", message)
+        self.assertIn("1 media file(s)", message)  # the image; the video passes to Game (USA), which has none
         deleted, errors = review.delete()
-        self.assertEqual((deleted, errors, review.media_deleted), (1, [], 2))
+        self.assertEqual((deleted, errors, review.media_deleted), (1, [], 1))
         images = sorted(path.name for path in (self.roms / "nes" / "images").iterdir())
-        self.assertEqual(images, ["Game (USA)-image.png", "shared.png"])
-        self.assertIn("2 media file(s) deleted", review.done_message(deleted))
+        self.assertEqual(images, ["Game (Europe)-video.mp4", "Game (USA)-image.png", "shared.png"])
+        self.assertIn("1 media file(s) deleted", review.done_message(deleted))
         import workbench_db
 
         info = workbench_db.load_game_info(self.roms / "nes")
         self.assertNotIn("Game (Europe).nes", info)
         self.assertEqual(info["Game (USA).nes"]["media"]["box"], ["images/shared.png"])
+        self.assertEqual(info["Game (USA).nes"]["media"]["video"], ["images/Game (Europe)-video.mp4"])
+        self.assertEqual(workbench_db.gamelist_report(self.roms / "nes")["equivalent"],
+                         [("Game (USA).nes", "images/Game (Europe)-video.mp4")])
 
     def test_media_named_after_a_renamed_rom_are_renamed(self):
         nes = self.roms / "nes"
@@ -8635,6 +8638,91 @@ class EnrichTests(OverviewWindowBase):
         with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.folder_chosen(self.roms)
         self.assertEqual(info.call_args.args[1], "Choose another roms folder than this collection.")
+
+
+class EquivalentMediaTests(OverviewWindowBase):
+    """Media a file name does not fit exactly, assigned by the rules' name comparison."""
+
+    def setUp(self):
+        super().setUp()
+        nes = self.roms / "nes"
+        (nes / "images").mkdir()
+        for name in ("Bard's Tale  The (USA).nes", "Pac-Man (USA).nes", "Contra (USA).nes", "Contra (Japan).nes"):
+            self.write("nes", name, name.encode())
+        for name in ("Bard's Tale, The (USA)-image.png", "PacMan (USA) (Namco)-image.png", "Contra (U) [!]-image.png",
+                     "Unknown (USA)-image.png"):
+            self.write("nes", "images/" + name, b"m")
+
+    def found(self, strict=False):
+        import workbench_gamelist
+
+        roms = [path.name for path in (self.roms / "nes").iterdir() if path.is_file()]
+        found = workbench_gamelist.find_media(self.roms / "nes", roms, strict=strict)
+        return sorted((rom, path) for rom, _category, path, _stamp in found.equivalent), found
+
+    def test_the_same_game_by_name_comparison(self):
+        equivalent, found = self.found()
+        self.assertEqual(equivalent, [
+            ("Bard's Tale  The (USA).nes", "images/Bard's Tale, The (USA)-image.png"),  # same brackets
+            ("Contra (Japan).nes", "images/Contra (U) [!]-image.png"),  # no file with the same brackets:
+            ("Contra (USA).nes", "images/Contra (U) [!]-image.png"),  # the medium belongs to the game
+            ("Pac-Man (USA).nes", "images/PacMan (USA) (Namco)-image.png"),
+        ])
+        self.assertEqual([path for _category, path, _stamp in found.unassigned], ["images/Unknown (USA)-image.png"])
+
+    def test_strictly_only_one_file_with_the_same_brackets(self):
+        equivalent, _found = self.found(strict=True)
+        self.assertEqual(equivalent, [("Bard's Tale  The (USA).nes", "images/Bard's Tale, The (USA)-image.png")])
+
+    def test_scanned_they_count_as_media_of_the_rom_and_in_the_report(self):
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertEqual(info["Pac-Man (USA).nes"]["media"]["image"], ["images/PacMan (USA) (Namco)-image.png"])
+        report = workbench_db.gamelist_report(self.roms / "nes")
+        self.assertIn(("Pac-Man (USA).nes", "images/PacMan (USA) (Namco)-image.png"), report["equivalent"])
+        self.assertEqual(report["unassigned"], [("image", "images/Unknown (USA)-image.png")])
+        self.assertEqual(workbench_db.unused_media(self.roms / "nes"), [("images/Unknown (USA)-image.png", 1)])
+
+    def test_the_identical_copy_hands_its_image_to_the_one_that_stays(self):
+        import workbench_db
+
+        nes = self.roms / "nes"
+        self.write("nes", "Bard's Tale, The (USA).nes", "Bard's Tale  The (USA).nes".encode())  # same content
+        (nes / "images" / "Bard's Tale, The (USA)-image.png").rename(nes / "images" / "Bard's Tale  The (USA)-image.png")
+        workbench_db.scan_all(self.roms)
+        review = self.analyze(nes)
+        result = next(result for result in review.results if result.title.startswith("Bard"))
+        self.assertEqual([entry.path.name for entry in result.marked], ["Bard's Tale  The (USA).nes"])
+        self.assertNotIn("media file(s)", review.confirm_message(True))
+        review.delete()
+        self.assertTrue((nes / "images" / "Bard's Tale  The (USA)-image.png").exists())
+        info = workbench_db.load_game_info(nes)
+        self.assertEqual(info["Bard's Tale, The (USA).nes"]["media"]["image"], ["images/Bard's Tale  The (USA)-image.png"])
+
+    def test_enrich_counts_and_skips_by_the_name_comparison(self):
+        import workbench_db
+        import workbench_enrich
+
+        donor = self.roms.parent / "donor" / "nes"
+        (donor / "images").mkdir(parents=True)
+        for name in ("Pac-Man (USA).nes", "Contra (USA).nes"):
+            (donor / name).write_bytes(b"other")
+        (donor / "images" / "Pac-Man (USA)-image.png").write_bytes(b"png")  # we have one by the name comparison
+        (donor / "images" / "Contra (USA) (Rev 1)-marquee.png").write_bytes(b"png")  # other brackets: strict, no
+        (donor / "images" / "Contra, The (USA)-video.mp4").write_bytes(b"mp4")  # found by the name comparison
+        (donor / "gamelist.xml").write_text(
+            "<gameList><game><path>./Pac-Man (USA).nes</path><name>Pac</name>"
+            "<image>./images/Pac-Man (USA)-image.png</image></game>"
+            "<game><path>./Contra (USA).nes</path><name>Contra</name></game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        plan = workbench_enrich.enrich_plan(self.roms, donor.parent, self.config)
+        media = {match.rom: [(category, target, by_name) for category, _file, target, by_name in match.media]
+                 for match in plan.platforms[0].matches}
+        self.assertNotIn("image", [category for category, _target, _by in media.get("Pac-Man (USA).nes", [])])
+        self.assertEqual(media["Contra (USA).nes"], [("video", "videos/Contra (USA)-video.mp4", True)])
+        self.assertIn("1 of the media files were found by comparing names", plan.message())
 
 
 class PlayedSettingTests(OverviewWindowBase):
@@ -9427,10 +9515,13 @@ class UnusedMediaTests(OverviewWindowBase):
         with workbench_db.Collection(self.roms) as collection:
             self.assertEqual(collection.media_counts("nes")[1], 1)  # Game Folder/cover.jpg stays
 
-    def test_a_medium_of_a_deleted_rom_becomes_unused(self):
+    def test_a_medium_of_a_deleted_game_becomes_unused(self):
         import workbench_db
 
         (self.roms / "nes" / "Title (USA).nes").unlink()
+        # Title (Japan) is the same game: the image belongs to it by the name comparison and stays
+        self.assertNotIn(("images/Title (USA)-image.png", 1024), workbench_db.unused_media(self.roms / "nes"))
+        (self.roms / "nes" / "Title (Japan).nes").unlink()
         self.assertIn(("images/Title (USA)-image.png", 1024), workbench_db.unused_media(self.roms / "nes"))
 
     def test_nothing_outside_the_media_folders_is_ever_deleted(self):
