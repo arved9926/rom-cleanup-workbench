@@ -44,6 +44,7 @@ DATABASE_NAME = "rom_cleanup_workbench.sqlite"
 SCHEMA_VERSION = 6  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json
 _HIDDEN_ATTRIBUTE = 0x2  # FILE_ATTRIBUTE_HIDDEN
+_UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_info (version INTEGER NOT NULL);
@@ -323,7 +324,7 @@ class Collection:
         return {name: (size, mtime) for name, size, mtime in self._db.execute(
             "SELECT name, size, mtime_ns FROM files WHERE platform_id = ?", (platform_id,))}
 
-    def state(self, directory: Path, stamps: dict | None = None) -> str:
+    def state(self, directory: Path, stamps: dict | None = None, gamelist_stamp=_UNREAD) -> str:
         """no_games, not_scanned, current or changed: compares names, sizes and change times only (fast)."""
         directory = Path(directory)
         if self.is_no_games(directory.name):
@@ -334,7 +335,7 @@ class Collection:
             stamps = _stamps(directory)
         if stamps != self.file_stamps(directory.name):
             return CHANGED
-        return CHANGED if gamelist_changed(self, directory) else CURRENT
+        return CHANGED if gamelist_changed(self, directory, gamelist_stamp) else CURRENT
 
     def update_checksums(self, folder: str, checksums: dict[str, str]) -> None:
         """Keeps checksums of plain files that were computed while deciding."""
@@ -1032,9 +1033,13 @@ def _source_of(directory: Path, path: Path) -> str | None:
     return None if Path(path).parent == Path(directory) else str(path)
 
 
-def gamelist_changed(collection: "Collection", directory: Path) -> bool:
-    """A gamelist.xml that is new or changed since it was read; a deleted one changes nothing."""
-    stamp = _gamelist_stamp(directory)
+def gamelist_changed(collection: "Collection", directory: Path, stamp=_UNREAD) -> bool:
+    """A gamelist.xml that is new or changed since it was read; a deleted one changes nothing.
+
+    stamp: the gamelist's (size, change time) if already read, as the overview does for all platforms at once.
+    """
+    if stamp is _UNREAD:
+        stamp = _gamelist_stamp(directory)
     if stamp is None:
         return False
     record = collection.gamelist_record(Path(directory).name)
@@ -1419,18 +1424,27 @@ class OverviewRow:
 def overview(root: Path, config: Config) -> list[OverviewRow]:
     """The platforms of a collection; numbers computed with other settings are computed again (no scan).
     What the database knows about folders that are gone is dropped first."""
+    from concurrent.futures import ThreadPoolExecutor
+
     with Collection(root) as collection:
         collection.forget_missing()
-        return [_overview_row(collection, directory, config) for directory in collection.platform_folders()]
+        folders = collection.platform_folders()
+        # The folder listings wait on the disk or the network, not on Python: read them side by side.
+        # On a NAS with 170 platforms one after the other took over 5 s, and the window froze meanwhile.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            stamps = list(pool.map(lambda directory: (_stamps(directory), _gamelist_stamp(directory)), folders))
+        return [_overview_row(collection, directory, config, *stamp) for directory, stamp in zip(folders, stamps)]
 
 
-def _overview_row(collection: "Collection", directory: Path, config: Config) -> OverviewRow:
+def _overview_row(collection: "Collection", directory: Path, config: Config, stamps: dict | None = None,
+                  gamelist_stamp=_UNREAD) -> OverviewRow:
     """One platform's row; numbers computed with other settings are computed again (no scan)."""
     name = directory.name
     if collection.is_no_games(name):
         return OverviewRow(name, NO_GAMES, has_own_config=collection.own_config(name) is not None, has_games=False)
-    stamps = _stamps(directory)
-    state = collection.state(directory, stamps)
+    if stamps is None:
+        stamps = _stamps(directory)
+    state = collection.state(directory, stamps, gamelist_stamp)
     row = collection.platform(name)
     effective = with_own_settings(config, collection.own_config(name))
     key = config_key(effective)

@@ -8300,6 +8300,35 @@ class CleanupAllTests(OverviewWindowBase):
         self.assertEqual(seen["text"], message)
         self.assertEqual(seen["buttons"], [True, True])  # both inside the window, not pushed off by the text
 
+    def test_short_work_keeps_the_window_answering_but_takes_no_input(self):
+        import threading
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        release, seen = threading.Event(), {}
+
+        def look():
+            seen["waiting"] = window._waiting
+            seen["focus"] = window.root.focus_get()
+            with mock.patch.object(window.root, "destroy") as destroy:
+                window.close()
+            seen["closed"] = destroy.called
+            release.set()
+
+        def work():
+            release.wait(10)
+            return 42
+
+        window.root.after(100, look)
+        self.assertEqual(window._wait_for(work), 42)  # the window answered meanwhile: look() ran
+        self.assertTrue(seen["waiting"])
+        self.assertIn(seen["focus"], (window._shield, None))  # keys go to the shield, which has no bindings
+        self.assertEqual(window._shield.bindtags(), (str(window._shield),))
+        self.assertFalse(seen["closed"])
+        self.assertFalse(window._waiting)
+        with self.assertRaises(ValueError):
+            window._wait_for(lambda: (_ for _ in ()).throw(ValueError("broken")))
+
     def test_f12_with_nothing_to_do_says_so(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)  # nothing scanned yet

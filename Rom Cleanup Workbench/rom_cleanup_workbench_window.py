@@ -866,6 +866,7 @@ class ReviewWindow:
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
         self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
         self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
+        self._waiting = False  # _wait_for: a short job runs in a thread, the window only redraws meanwhile
         # The roms folder of the collection; None while a folder is open on its own.
         self.collection_root = None
         self.config_loader = config_loader
@@ -1106,7 +1107,9 @@ class ReviewWindow:
         self.directory = self.collection_root
         self._show_directory()
         try:
-            rows = overview(self.collection_root, self.config_loader())
+            config = self.config_loader()
+            root = self.collection_root
+            rows = self._wait_for(lambda: overview(root, config))
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
             return
@@ -1486,6 +1489,10 @@ class ReviewWindow:
         self.progress_bar = ttk.Progressbar(middle, orient="horizontal", mode="determinate")
         # Merge, enrich and F12 for all platforms: the progress at the bottom, in the green row.
         self.bottom_progress = ttk.Progressbar(self.root, orient="horizontal", mode="determinate")
+        # _wait_for: takes the keyboard and the mouse while a short job runs; it has no bindings at all.
+        self._shield = tk.Frame(self.root, width=1, height=1, background=_BLACK)
+        self._shield.bindtags((str(self._shield),))
+        self._shield.place(x=0, y=0, width=1, height=1)
         # Tags created earlier take precedence: A moved file stays brown even inside a stripe.
         self.tree.tag_configure("moved", background=_MOVED)
         self.tree.tag_configure("striped", background=_DARK_GRAY)
@@ -2284,6 +2291,50 @@ class ReviewWindow:
 
     # Long work in the background, with the progress at the bottom -------------------------------
 
+    def _wait_for(self, work):
+        """Runs work() in a thread and returns its result, as if called directly (errors are raised here).
+
+        Meanwhile the window keeps answering Windows, so that it never turns white ("not responding")
+        or into the small stand-in Windows shows for a frozen window, but it only redraws: a shield
+        takes the keyboard and the mouse, so that nothing can change behind the work.
+        """
+        outcome = {}
+
+        def run() -> None:
+            try:
+                outcome["value"] = work()
+            except BaseException as error:  # handed to the main thread below
+                outcome["error"] = error
+
+        shield = self._shield
+        focus = self.root.focus_get()
+        self._waiting = True
+        try:
+            shield.focus_set()
+            shield.grab_set()  # clicks go nowhere
+        except tk.TclError:
+            pass  # a hidden window (the tests) cannot hold a grab; it gets no clicks either
+        gc.disable()  # Tk objects must not be collected in the worker thread
+        worker = threading.Thread(target=run, daemon=True)
+        self._workers.append(worker)
+        worker.start()
+        try:
+            while worker.is_alive():
+                self.root.update()
+                worker.join(0.02)
+        finally:
+            self._waiting = False
+            try:
+                shield.grab_release()
+                if focus is not None and focus.winfo_exists():
+                    focus.focus_set()
+            except tk.TclError:
+                pass
+            self._enable_gc_when_idle()
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome.get("value")
+
     def _in_background(self, work, finished, writing: bool = False) -> None:
         """Runs work(report) in a thread, so that the window keeps answering and redrawing.
 
@@ -2667,6 +2718,8 @@ class ReviewWindow:
             return
         if self._busy == "writing":  # files are being moved or deleted: closing would leave half a job
             self.status.set(tr("window.busy_writing"))
+            return
+        if self._waiting:  # a few seconds of reading (the overview, say): closing would pull the window away
             return
         if self._may_discard_changes(tr("window.discard_close")):
             self.root.destroy()
