@@ -1442,6 +1442,20 @@ class PlatformFromDatabaseTests(PlatformFromDatabaseBase):
         self.assertEqual((row.files, row.games, row.marked), (1, 1, 0))
         self.assertEqual(workbench_db.collection_root(directory), self.roms)
 
+    def test_a_kept_file_may_take_over_the_name_of_a_deleted_one(self):
+        self.write("nes", "141 Title (USA).nes", b"usa")
+        self.write("nes", "Title (USA).nes", b"old")
+        directory = self.roms / "nes"
+        results = self.open_platform()
+        self.assertEqual([entry.path.name for entry in results[0].marked], ["Title (USA).nes"])
+        review = rf.Review(results, self.config, collection_root=self.roms, directory=directory)
+        self.assertEqual(review.delete(), (1, []))
+        self.assertEqual((directory / "Title (USA).nes").read_bytes(), b"usa")
+        facts = self.open().load_facts("nes")
+        self.assertEqual([item.name for item in facts], ["Title (USA).nes"])
+        self.assertEqual(facts[0].size, 3)
+        self.assertEqual(self.open().platform("nes").files, 1)
+
     def test_main_uses_the_database_of_a_collection(self):
         self.write("nes", "Title (USA).nes", b"usa")
         self.write("nes", "Title (Japan).nes", b"jap")
