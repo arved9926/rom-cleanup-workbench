@@ -739,6 +739,7 @@ class OverviewPanel:
 
         self._fit_columns(rows)
         self.tree.tag_configure("total", font=window.bold_font)
+        self.tree.tag_configure("maker", font=window.bold_font, foreground=_KEEP_TEXT)
         self.tree.tag_configure("separator", foreground=_LINE_COLOR)
         self.tree.tag_configure("changed", foreground=_CHANGED_TEXT)
         self._show_sort_arrow()
@@ -778,12 +779,23 @@ class OverviewPanel:
 
     def _fill(self) -> None:
         """Shows the visible rows and the total; the highlighted platform stays if it is still shown."""
+        from workbench_platforms import group_rows
+
         selected = self.selected()
         self.tree.delete(*self.tree.get_children())
         visible = self.visible()
-        for row in visible:
-            self.tree.insert("", "end", row.folder, text=row.folder + (" *" if row.has_own_config else ""),
-                             values=self._values(row), tags=self._tags(row))
+        self._group_of = {}
+        # By manufacturer: a heading row with the group's sums, its platforms below it (each group can close).
+        # Sorted by platform: within a manufacturer by the year the console came out, oldest first.
+        grouped = group_rows(visible, by_year=self.sort_column == "platform", descending=self.sort_descending)
+        for label, rows in grouped:
+            group = self._MAKER + label
+            self.tree.insert("", "end", group, text=label, values=self._sums(rows), tags=("maker",), open=True)
+            for row in rows:
+                self._group_of[row.folder] = group
+                self.tree.insert(group, "end", row.folder, text=row.folder + (" *" if row.has_own_config else ""),
+                                 values=self._values(row), tags=self._tags(row))
+        visible = [row for _label, rows in grouped for row in rows]  # in the order shown
         # A line above the total, as between the games of the list.
         self.tree.insert("", "end", self._LINE, text=_LINE_TEXT, values=(_LINE_TEXT,) * len(self._COLUMNS),
                          tags=("separator",))
@@ -794,6 +806,8 @@ class OverviewPanel:
             self.tree.selection_set(first)
             self.tree.focus(first)
             self.tree.see(first)
+            # Once the list has its size: the platform's manufacturer heading in view above it too.
+            self.tree.after_idle(self._show_with_heading, first)
         self.window.status.set(tr("overview.status", platforms=len(visible), files=_count(totals[0])))
 
     def _hide_empty_changed(self) -> None:
@@ -806,6 +820,13 @@ class OverviewPanel:
 
     _TOTAL = "*total*"  # no folder name: * is not allowed in Windows names
     _LINE = "*line*"
+    _MAKER = "*maker*"  # + the manufacturer's label: the heading row of a group
+
+    def _sums(self, rows) -> tuple:
+        from workbench_db import overview_totals
+
+        return (*(_number(name, value) for name, value in zip(self._NUMERIC, overview_totals(rows, self._NUMERIC))),
+                "", "")
 
     @staticmethod
     def _values(row) -> tuple:
@@ -827,13 +848,19 @@ class OverviewPanel:
         self.rows[row.folder] = row
         if self.tree.exists(row.folder):
             self.tree.item(row.folder, values=self._values(row), tags=self._tags(row))
+            group = self._group_of.get(row.folder)
+            if group is not None and self.tree.exists(group):
+                self.tree.item(group, values=self._sums([self.rows[folder] for folder in self.tree.get_children(group)]))
         self._update_total()
 
     def _fit_columns(self, rows) -> None:
         """Every column as wide as its heading and its longest value, in the window's font."""
         font = tkfont.nametofont("TkDefaultFont")
         texts = {column: [tr(f"overview.{column}")] for column in self._COLUMNS}
-        texts["#0"] = [tr("overview.platform"), tr("overview.total")] + [row.folder for row in rows]
+        from workbench_platforms import group_rows
+
+        texts["#0"] = [tr("overview.platform"), tr("overview.total")] + [label for label, _rows in group_rows(rows)]
+        indent = [" " * 6 + row.folder + " *" for row in rows]  # a platform sits one step in
         texts["files"].append(_count(999999))
         for column in ("games", "marked", "removed", "orphaned"):
             texts[column].append(_count(99999))
@@ -841,6 +868,7 @@ class OverviewPanel:
         texts["last_scan"].append("2026-11-24 13:15")
         texts["state"] += [tr(f"overview.state.{state}") for state in ("not_scanned", "current", "changed",
                                                                         "no_games")]
+        texts["#0"] += indent
         widths = {column: max(font.measure(text) for text in values) + 32 for column, values in texts.items()}
         heading = tkfont.nametofont("TkHeadingFont")
         for key, (first, second) in self._GROUPS:  # the shared heading fits above its two columns
@@ -873,6 +901,19 @@ class OverviewPanel:
             left, right = edges[columns[0]][0] + offset, edges[columns[-1]][1] + offset
             canvas.create_text((left + right) / 2, height / 2 - 1, text=tr(key), fill=_WHITE, font=font)
             canvas.create_line(left + 6, height - 2, right - 6, height - 2, fill=_LINE_COLOR)
+
+    def _show_with_heading(self, folder: str) -> None:
+        if not self.tree.winfo_exists() or not self.tree.exists(folder):
+            return
+        self.tree.see(folder)
+        group = self._group_of.get(folder)
+        if group and self.tree.exists(group):
+            self.tree.see(group)  # right above the platform: both in view
+
+    def shown(self) -> tuple:
+        """The platforms in the order shown (without the manufacturers' headings), then line and total."""
+        return tuple(item for top in self.tree.get_children()
+                     for item in (self.tree.get_children(top) if top.startswith(self._MAKER) else (top,)))
 
     def selected(self) -> str | None:
         selection = self.tree.selection() if self.tree.get_children() else ()
