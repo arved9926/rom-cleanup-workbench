@@ -283,7 +283,11 @@ Danach nennt eine Meldung, was umbenannt und zusammengeführt wurde. Rückgängi
 - Wählst du einen Ordner, der schon `roms`, `Roms` oder `ROMs` heißt, gehen die Plattformen direkt hinein; sonst in den Unterordner, den das Zielsystem erwartet.
 - Systeme, die das Ziel nicht kennt (etwa `ps2` bei Anbernic Linux), werden ausgelassen und im Probelauf genannt, ebenso Ordner ohne erkanntes System.
 - Legt das Ziel mehrere Systeme in einen Ordner (Anbernic Linux: `nes` und `famicom` in `FC`, `ngp` und `ngpc` in `NGP`), werden sie dort zusammengelegt. Dieselbe Datei kommt nur einmal hinein; gleicher Name mit anderem Inhalt bekommt den Namen des Quellordners angehängt, etwa `A (USA) [famicom].nes`. Der Ordner mit dem Standard-Namen hat Vorrang.
-- Kopiert werden in dieser Version nur die Spiele: die Dateien und Spielordner jeder Plattform (etwa `Game.pc` bei DOS), ohne `gamelist.xml`, Bilder und Videos.
+- Kopiert werden die Spiele, also die Dateien und Spielordner jeder Plattform (etwa `Game.pc` bei DOS), und ihre Spielinformationen und Medien aus der Datenbank, in der Form des Ziels:
+  - **Knulli / Batocera:** `gamelist.xml` und Medien im Plattform-Ordner, wie in der Sammlung. Medien, die außerhalb der Sammlung liegen (etwa bei ES-DE), kommen nach `images`, `videos` oder `manuals`.
+  - **Anbernic Linux:** keine `gamelist.xml`, dafür ein Bild je Spiel als `Imgs/<ROM-Name>.png`, so wie es die Stock-Firmware und ihr Tiny Scraper ablegen. Genommen wird das erste vorhandene von Boxart, Cover, 3D-Box, Bild, Screenshot, Thumbnail, Mix, Titelbild, Marquee und Logo. Die Firmware zeigt nur PNG; ein JPG wird umgewandelt, wenn Pillow installiert ist (`pip install pillow`), sonst ausgelassen und im Probelauf gezählt. Videos zeigt die Stock-Firmware nicht.
+  - **Anbernic Android:** `ES-DE/gamelists/<System>/gamelist.xml` und die Medien in `ES-DE/downloaded_media/<System>/covers`, `screenshots`, `titlescreens`, `marquees`, `videos`, `manuals` und so weiter, jeweils mit dem Namen der ROM, wie ES-DE sie sucht.
+- Eine `gamelist.xml` im Ziel wird ersetzt, wenn sich etwas geändert hat.
 - Liegt das Ziel auf demselben Laufwerk wie die Sammlung, werden die Dateien zu Hardlinks und brauchen keinen weiteren Platz.
 - Ein weiterer Export in denselben Ordner kopiert nur, was neu ist oder sich geändert hat (Größe oder Zeit). Dateien im Ziel, die der Export nicht nennt, bleiben liegen.
 - Das Ziel darf nicht in der Sammlung liegen und die Sammlung nicht im Ziel.

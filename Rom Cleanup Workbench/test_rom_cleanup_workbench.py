@@ -10452,6 +10452,76 @@ class ExportTests(OverviewWindowBase):
         self.assertIn("Roms/SFC/C (USA).sfc", self.exported())
 
 
+class ExportInformationTests(OverviewWindowBase):
+    """Stage 4 of the backends: game information and media go along in the form of the target."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("snes", "C (USA).sfc", b"c")
+        self.write("snes", "D (USA).sfc", b"d")
+        for path, data in (("images/C (USA)-image.png", b"png"), ("images/C (USA)-boxart.jpg", b"jpg"),
+                           ("videos/C (USA).mp4", b"mp4")):
+            (self.roms / "snes" / path).parent.mkdir(parents=True, exist_ok=True)
+            self.write("snes", path, data)
+        (self.roms / "snes" / "gamelist.xml").write_text(
+            '<?xml version="1.0"?><gameList><game><path>./C (USA).sfc</path><name>Cee</name><desc>Text</desc>'
+            "<image>./images/C (USA)-image.png</image><thumbnail>./images/C (USA)-boxart.jpg</thumbnail>"
+            "<video>./videos/C (USA).mp4</video></game></gameList>", encoding="utf-8")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        self.target = self.roms.parent / "card"
+        self.target.mkdir()
+
+    def export(self, backend):
+        import workbench_export
+
+        plan = workbench_export.export_plan(self.roms, backend, self.target, self.config)
+        outcome = workbench_export.run_export(plan)
+        self.assertEqual(outcome.errors, [])
+        again = workbench_export.export_plan(self.roms, backend, self.target, self.config)
+        self.assertEqual(again.files, 0)  # everything is there: a second export writes nothing
+        return plan
+
+    def exported(self):
+        return sorted(path.relative_to(self.target).as_posix() for path in self.target.rglob("*") if path.is_file())
+
+    def test_knulli_and_batocera_get_gamelist_and_media_in_the_platform_folder(self):
+        plan = self.export("batocera")
+        self.assertIn("3 medium/media to copy, 0 there already; 1 gamelist.xml file(s) to write.", plan.message())
+        self.assertEqual(self.exported(), ["roms/snes/C (USA).sfc", "roms/snes/D (USA).sfc", "roms/snes/gamelist.xml",
+                                           "roms/snes/images/C (USA)-boxart.jpg", "roms/snes/images/C (USA)-image.png",
+                                           "roms/snes/videos/C (USA).mp4"])
+        text = (self.target / "roms/snes/gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<image>./images/C (USA)-image.png</image>", text)
+        self.assertIn("<desc>Text</desc>", text)
+
+    def test_anbernic_linux_gets_one_png_per_game(self):
+        self.export("anbernic_linux")
+        self.assertEqual(self.exported(), ["Roms/SFC/C (USA).sfc",
+                                           "Roms/SFC/D (USA).sfc", "Roms/SFC/Imgs/C (USA).png"])
+        self.assertEqual((self.target / "Roms/SFC/Imgs/C (USA).png").read_bytes(), b"png")
+
+    def test_a_picture_that_is_no_png_is_counted(self):
+        import workbench_export
+
+        (self.roms / "snes" / "images" / "C (USA)-image.png").unlink()  # only the JPG is left
+        with mock.patch.object(workbench_export, "can_convert", return_value=False):
+            plan = workbench_export.export_plan(self.roms, "anbernic_linux", self.target, self.config)
+        self.assertIn("1 picture(s) are no PNG and are left out", plan.message())
+
+    def test_android_gets_the_media_of_es_de(self):
+        self.export("anbernic_android")
+        self.assertEqual(self.exported(), ["ES-DE/downloaded_media/snes/covers/C (USA).jpg",
+                                           "ES-DE/downloaded_media/snes/screenshots/C (USA).png",
+                                           "ES-DE/downloaded_media/snes/videos/C (USA).mp4",
+                                           "ES-DE/gamelists/snes/gamelist.xml", "ROMs/snes/C (USA).sfc",
+                                           "ROMs/snes/D (USA).sfc"])
+        text = (self.target / "ES-DE/gamelists/snes/gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<path>./C (USA).sfc</path>", text)
+        self.assertNotIn("<image>", text)  # ES-DE finds the media by the ROM's name
+
+
 class ExportTerminalTests(OverviewTerminalBase):
 
     async def test_b_in_the_terminal_chooses_system_and_folder_then_exports(self):
