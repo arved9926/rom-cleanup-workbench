@@ -14,6 +14,7 @@
 
 import contextlib
 import gc
+import hashlib
 import io
 import json
 import os
@@ -8522,6 +8523,26 @@ class EnrichTests(OverviewWindowBase):
         import workbench_enrich
 
         return workbench_enrich.enrich_plan(self.roms, self.donor, self.config)
+
+    def test_our_contents_compared_show_progress_and_are_kept_for_the_next_run(self):
+        import workbench_db
+        import workbench_enrich
+
+        reports = []
+        workbench_enrich.enrich_plan(self.roms, self.donor, self.config,
+                                     lambda platform, done, total, phase: reports.append((phase, platform, done, total)))
+        comparing = [report for report in reports if report[0] == "comparing"]
+        self.assertTrue(comparing)
+        self.assertEqual(comparing[-1][2], comparing[-1][3])
+        self.assertTrue(all(report[1] == "nes" for report in reports))
+        with workbench_db.Collection(self.roms) as collection:
+            kept = {item.name: item.sha256 for item in collection.load_facts("nes")}
+        self.assertEqual(kept["Contra (USA).nes"], hashlib.sha256(b"contra").hexdigest())
+        reports.clear()
+        plan = workbench_enrich.enrich_plan(self.roms, self.donor, self.config,
+                                            lambda platform, done, total, phase: reports.append(phase))
+        self.assertNotIn("comparing", reports)  # nothing of ours is read twice
+        self.assertEqual({match.rom: match.step for match in plan.platforms[0].matches}["Contra (USA).nes"], 1)
 
     def test_the_dry_run_matches_in_three_steps_and_changes_nothing(self):
         plan = self.plan()
