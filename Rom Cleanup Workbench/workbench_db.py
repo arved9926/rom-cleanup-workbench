@@ -1604,17 +1604,20 @@ def tidying_of(directory: Path, changes_roms: bool) -> Tidying:
     return tidying
 
 
-def tidy(directory: Path, gamelist: bool, media: bool) -> tuple[int, int, list[str]]:
+def tidy(directory: Path, gamelist: bool, media: bool, step=None) -> tuple[int, int, list[str]]:
     """After the ROMs: deletes duplicate media, writes the gamelist.xml anew, then deletes the media
     nothing uses. In this order: an old gamelist.xml still links the media of deleted games, so they
     would not count as unused, and it must not link the duplicates deleted (it is written anew for them
     even if not chosen). The media are looked for again, after the ROMs; those of deleted ROMs are gone
-    already. Returns (entries written, media deleted, errors)."""
+    already. step(stage) names each step as it begins ("duplicates", "gamelist", "media").
+    Returns (entries written, media deleted, errors)."""
     from workbench_gamelist import find_gamelist
 
     directory = Path(directory)
     written, deleted, errors = 0, 0, []
     if media:
+        if step:
+            step("duplicates")
         try:
             duplicates = duplicate_media(directory)
             deleted, problems = delete_duplicate_media(directory, duplicates)
@@ -1624,11 +1627,15 @@ def tidy(directory: Path, gamelist: bool, media: bool) -> tuple[int, int, list[s
         except (OSError, ValueError) as error:
             errors.append(f"{directory.name}: {error}")
     if gamelist:
+        if step:
+            step("gamelist")
         try:
             written, _backup = write_gamelist(directory)
         except (OSError, ValueError) as error:
             errors.append(f"{directory.name}: gamelist.xml: {error}")
     if media:
+        if step:
+            step("media")
         try:
             unused = unused_media(directory)
         except (OSError, ValueError) as error:
@@ -1652,6 +1659,29 @@ def media_lines(tidyings: list[Tidying]) -> list[str]:
         lines.append(tr("cleanup.duplicates_why", count=duplicates))
     lines.extend(tr("cleanup.media_not_counted", problem=tidying.problem) for tidying in tidyings if tidying.problem)
     return lines
+
+
+# Where the progress bar stands within one platform when a step begins: the ROMs fill the first 60 %.
+_STAGE_SHARE = {"roms": (0.0, 0.6), "duplicates": (0.6, 0.65), "gamelist": (0.65, 0.7), "media": (0.7, 1.0)}
+
+
+def cleanup_progress(platform: str, number: int, count: int, stage: str, done: int = 0,
+                     total: int = 0) -> tuple[str, int, int]:
+    """The line and the bar while cleaning up: (text, value, maximum). The bar runs over all platforms
+    once, not per platform, and moves on with every step, also where no ROM goes."""
+    from translations import tr
+
+    start, end = _STAGE_SHARE[stage]
+    stage = "media" if stage == "duplicates" else stage  # the same words: both look for media
+    share = start + (end - start) * (done / total if total else 0)
+    value = round(((number - 1) + share) * 100)
+    if stage == "roms":
+        text = tr("cleanup_all.progress", platform=platform, number=number, count=count, done=done, total=total)
+    else:
+        text = tr(f"cleanup_all.progress_{stage}", platform=platform, number=number, count=count)
+    if count == 1:  # one platform: no "1 of 1"
+        text = tr(f"cleanup.progress_{stage}", platform=platform, done=done, total=total)
+    return text, value, count * 100
 
 
 def tidying_lines(gamelists: int, media: int) -> list[str]:
@@ -2075,7 +2105,8 @@ def run_cleanup(plan: CleanupPlan, progress=None, roms: bool = True, gamelists: 
     """Carries out the chosen steps platform by platform, as F12 does in each; never stops at an error.
     In each platform: the ROMs, then the gamelist.xml, then the media nothing uses.
 
-    progress(platform, number, count, done, total) reports the state of the deletion.
+    progress(platform, number, count, stage, done, total) reports each step ("roms", "gamelist",
+    "media") and, while deleting, the files done; see cleanup_progress.
     """
     outcome = CleanupOutcome(errors=[])
     reviews = {directory: review for directory, review in plan.platforms} if roms else {}
@@ -2086,7 +2117,11 @@ def run_cleanup(plan: CleanupPlan, progress=None, roms: bool = True, gamelists: 
 
         def report(done, total, directory=directory, number=number):
             if progress:
-                progress(directory.name, number, len(steps), done, total)
+                progress(directory.name, number, len(steps), "roms", done, total)
+
+        def step(stage, directory=directory, number=number):
+            if progress:
+                progress(directory.name, number, len(steps), stage, 0, 0)
 
         review = reviews.get(directory)
         if review is not None:
@@ -2099,9 +2134,7 @@ def run_cleanup(plan: CleanupPlan, progress=None, roms: bool = True, gamelists: 
             outcome.media_deleted += getattr(review, "media_deleted", 0)
             outcome.media_renamed += getattr(review, "media_renamed", 0)
             outcome.errors.extend(f"{directory.name}: {error}" for error in errors)
-        else:
-            report(0, 0)
-        written, removed, errors = tidy(directory, gamelists and bool(tidying.gamelist), media)
+        written, removed, errors = tidy(directory, gamelists and bool(tidying.gamelist), media, step)
         outcome.gamelists += bool(written)
         outcome.unused_media += removed
         outcome.errors.extend(errors)

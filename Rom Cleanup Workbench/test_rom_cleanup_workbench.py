@@ -8380,6 +8380,24 @@ class CleanupAllTests(OverviewWindowBase):
         self.assertNotIn("Title (Japan)", (self.roms / "nes" / "gamelist.xml").read_text(encoding="utf-8"))
         self.assertIn("gamelist.xml written anew: 1.", outcome.message())
 
+    def test_the_progress_runs_once_over_all_platforms_and_names_each_step(self):
+        import workbench_db
+
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (Japan).nes</path><name>T</name></game></gameList>", encoding="utf-8")
+        self.scan()
+        seen = []
+        workbench_db.run_cleanup(workbench_db.cleanup_plan(self.roms, self.config),
+                                 lambda *state: seen.append(workbench_db.cleanup_progress(*state)))
+        values = [value for _text, value, _maximum in seen]
+        self.assertEqual(values, sorted(values))  # never back to the start with the next platform
+        self.assertEqual({maximum for _text, _value, maximum in seen}, {len(values) and seen[0][2]})
+        texts = [text for text, _value, _maximum in seen]
+        self.assertTrue(any("writing the gamelist.xml" in text for text in texts))
+        self.assertTrue(any("looking for unused and duplicate media" in text for text in texts))
+        self.assertEqual(workbench_db.cleanup_progress("psx", 1, 1, "media"),
+                         ("Cleaning up psx: looking for unused and duplicate media", 70, 100))
+
     def test_only_the_chosen_steps_run(self):
         import workbench_db
 
@@ -10106,10 +10124,12 @@ class UnusedMediaTerminalTests(OverviewTerminalBase):
                 if isinstance(app.screen, self.tui.ChoiceScreen):
                     break
             app.screen.dismiss((True, [False, False, True]))
-            for _ in range(50):
+            for _ in range(100):  # until the cleanup in the background is done, database closed
                 await pilot.pause(0.05)
-                if not (self.roms / "nes" / "images" / "Gone-image.png").exists():
+                if not app.deleting and not (self.roms / "nes" / "images" / "Gone-image.png").exists():
                     break
+            await pilot.pause(0.2)
+            self.assertFalse(app.deleting)
             self.assertFalse((self.roms / "nes" / "images" / "Gone-image.png").exists())
             self.assertTrue((self.roms / "nes" / "images" / "linked.png").exists())
 

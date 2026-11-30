@@ -2449,8 +2449,19 @@ class ReviewWindow:
         written = removed = 0
         if tidying is not None and (gamelist or media):
             directory = Path(self.directory)
+            stages = queue.Queue()  # the step running now, for the green line (Tk only in this thread)
+
+            def show_stage() -> None:
+                while not stages.empty():
+                    stage = stages.get_nowait()
+                    self.status.set(tr(f"cleanup.progress_{'media' if stage == 'duplicates' else stage}",
+                                       platform=directory.name, done=0, total=0))
+                if self._waiting:
+                    self.root.after(100, show_stage)
+
+            self.root.after(100, show_stage)
             written, removed, problems = self._wait_for(
-                lambda: tidy(directory, gamelist and bool(tidying.gamelist), media))
+                lambda: tidy(directory, gamelist and bool(tidying.gamelist), media, stages.put))
             errors = errors + problems
         lines = tidying_lines(1 if written else 0, removed)
         if errors:
@@ -2574,7 +2585,7 @@ class ReviewWindow:
 
     def cleanup_all(self) -> None:
         """F12 in the overview: the cleanup of every scanned platform, after one question."""
-        from workbench_db import cleanup_plan, run_cleanup
+        from workbench_db import cleanup_plan, cleanup_progress, run_cleanup
 
         root = self.collection_root
         try:
@@ -2597,9 +2608,9 @@ class ReviewWindow:
                                                                  parent=self.root)
             if not go or not (roms or gamelists or media):
                 return
-            self._in_background(lambda report: run_cleanup(plan, lambda platform, number, count, done, total: report(
-                tr("cleanup_all.progress", platform=platform, number=number, count=count, done=done, total=total),
-                done, total), roms=roms, gamelists=gamelists, media=media), cleaned, writing=True)
+            self._in_background(lambda report: run_cleanup(
+                plan, lambda *state: report(*cleanup_progress(*state)), roms=roms, gamelists=gamelists, media=media),
+                cleaned, writing=True)
 
         def cleaned(outcome, error) -> None:
             if error is not None:

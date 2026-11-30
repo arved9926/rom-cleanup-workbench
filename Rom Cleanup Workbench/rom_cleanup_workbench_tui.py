@@ -2638,7 +2638,7 @@ class WorkbenchApp(App):
 
     def cleanup_all(self, screen: OverviewScreen) -> None:
         """F12 in the overview: decides in the background, asks once, then cleans up every scanned platform."""
-        from workbench_db import CleanupOutcome, cleanup_plan, run_cleanup
+        from workbench_db import CleanupOutcome, cleanup_plan, cleanup_progress, run_cleanup
 
         title = tr("cleanup_all.title")
         try:
@@ -2660,9 +2660,8 @@ class WorkbenchApp(App):
                 if not go or not (roms or gamelists or media) or self.deleting:
                     return
                 self._in_background(screen, lambda report: run_cleanup(
-                    plan, lambda platform, number, count, done, total: report(
-                        tr("cleanup_all.progress", platform=platform, number=number, count=count, done=done,
-                           total=total), done, total), roms=roms, gamelists=gamelists, media=media),
+                    plan, lambda *state: report(*cleanup_progress(*state)), roms=roms, gamelists=gamelists,
+                    media=media),
                     lambda outcome, error: self._cleanup_all_finished(
                         screen, outcome if error is None else CleanupOutcome(errors=[error])))
 
