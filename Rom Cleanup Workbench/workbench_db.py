@@ -24,7 +24,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
@@ -1251,24 +1251,6 @@ def import_gamelist(collection: "Collection", directory: Path, rom_names, force:
     return read
 
 
-def no_unused_media_message(directory: Path) -> str:
-    """m found nothing to delete: says so, and points to w if the gamelist.xml names files that are not
-    there (orphaned entries are lines of the gamelist.xml, not media files that m could delete)."""
-    from translations import tr
-
-    directory = Path(directory)
-    message = tr("media.unused_none", platform=directory.name)
-    root = collection_root(directory)
-    if root is None:
-        return message
-    with Collection(root) as collection:
-        record = collection.gamelist_record(directory.name)
-    orphaned = [problem for problem in (record or {}).get("problems", []) if problem.get("kind") != "xml_error"]
-    if orphaned:
-        message += "\n\n" + tr("media.orphaned_hint", count=len(orphaned))
-    return message
-
-
 def gamelist_summary(directory: Path | None) -> str:
     """For the platform line: what the last gamelist.xml brought; empty without one."""
     from translations import tr
@@ -1464,22 +1446,6 @@ def unused_media(directory: Path) -> list[tuple[str, int | None]]:
     return sorted((path, stamp[0]) for _category, path, stamp in found.unassigned if _in_media_folder(path))
 
 
-def unused_media_question(platform: str, unused: list[tuple[str, int | None]]) -> str:
-    """The question before deleting unused media: how many, how large, why, and a few of them."""
-    from translations import tr
-
-    size = sum(size or 0 for _path, size in unused) / 1024 / 1024
-    names = ", ".join(path for path, _size in unused[:5])
-    if len(unused) > 5:
-        names = tr("confirm.emptied_more", games=names, count=len(unused) - 5)
-    return "\n\n".join([
-        tr("media.unused_question", platform=platform, count=len(unused), size=f"{size:.1f}"),
-        tr("media.unused_why"),
-        tr("confirm.no_recycle_bin" if os.name == "nt" else "confirm.no_trash"),
-        tr("media.unused_examples", names=names),
-    ])
-
-
 def delete_unused_media(directory: Path, paths: list[str]) -> tuple[int, list[str]]:
     """Deletes these unused media files (as unused_media named them) and forgets them in the database.
     Returns (deleted, errors)."""
@@ -1501,6 +1467,99 @@ def delete_unused_media(directory: Path, paths: list[str]) -> tuple[int, list[st
         with Collection(root) as collection:
             collection.forget_media(directory.name, gone)
     return deleted, errors
+
+
+# Clean up: besides the ROMs, the gamelist.xml written anew and the media nothing uses ------------
+
+@dataclass
+class Tidying:
+    """What the cleanup can do in one platform besides deleting ROMs, counted before it starts."""
+
+    directory: Path
+    gamelist: int = 0  # entries a gamelist.xml written anew holds; 0: nothing to write anew
+    media: list = field(default_factory=list)  # [(path, size)] of the media nothing uses now
+    problem: str | None = None  # why the media cannot be counted (an unreadable gamelist.xml, say)
+
+    def media_size(self) -> int:
+        return sum(size or 0 for _path, size in self.media)
+
+
+def tidying_of(directory: Path, changes_roms: bool) -> Tidying:
+    """Counts the two further steps of the cleanup. The gamelist.xml is written anew where it would name
+    files that are gone: ROMs the cleanup deletes or renames, or entries whose file is missing already
+    (Metadata: orphaned). Media: those no ROM is named like and no gamelist.xml links."""
+    from workbench_gamelist import find_gamelist, read_gamelist
+
+    directory = Path(directory)
+    tidying = Tidying(directory)
+    root = collection_root(directory)
+    if root is None:
+        return tidying
+    try:
+        tidying.media = unused_media(directory)  # reads a changed gamelist.xml first
+    except (OSError, ValueError) as error:
+        tidying.problem = str(error)
+    path = find_gamelist(directory)
+    if path is not None:
+        # Read now, not from the last import: a ROM deleted since then is not yet among its problems.
+        read = read_gamelist(path, directory, [rom.name for rom in rom_files(directory)])
+        orphaned = [problem for problem in read.problems if problem.kind != "xml_error"]
+        if not read.unreadable and (changes_roms or orphaned):
+            tidying.gamelist = writable_entries(directory)
+    return tidying
+
+
+def tidy(directory: Path, gamelist: bool, media: bool) -> tuple[int, int, list[str]]:
+    """After the ROMs: writes the gamelist.xml anew, then deletes the media nothing uses. In this order:
+    an old gamelist.xml still links the media of deleted games, so they would not count as unused.
+    The media are looked for again, after the ROMs; those of deleted ROMs are gone already.
+    Returns (entries written, media deleted, errors)."""
+    directory = Path(directory)
+    written, deleted, errors = 0, 0, []
+    if gamelist:
+        try:
+            written, _backup = write_gamelist(directory)
+        except (OSError, ValueError) as error:
+            errors.append(f"{directory.name}: gamelist.xml: {error}")
+    if media:
+        try:
+            unused = unused_media(directory)
+        except (OSError, ValueError) as error:
+            errors.append(f"{directory.name}: {error}")
+        else:
+            deleted, problems = delete_unused_media(directory, [path for path, _size in unused])
+            errors.extend(problems)
+    return written, deleted, errors
+
+
+def tidying_lines(gamelists: int, media: int) -> list[str]:
+    """For the message after the cleanup: what the two further steps did."""
+    from translations import tr
+
+    lines = []
+    if gamelists:
+        lines.append(tr("cleanup.gamelists_written", count=gamelists))
+    if media:
+        lines.append(tr("cleanup.media_deleted", count=media))
+    return lines
+
+
+def cleanup_choices(files: int, size: int, tidyings: list[Tidying], roms: bool | None = None) -> list[tuple[str, bool]]:
+    """The three steps of the cleanup with what each would do: (text, possible). A step without work
+    cannot be chosen. roms: whether there is ROM work (renames without deletions count too)."""
+    from translations import tr
+
+    platforms = [tidying for tidying in tidyings if tidying.gamelist]
+    entries = sum(tidying.gamelist for tidying in platforms)
+    media = sum(len(tidying.media) for tidying in tidyings)
+    media_size = sum(tidying.media_size() for tidying in tidyings)
+    many = len(tidyings) > 1
+    return [
+        (tr("cleanup.choice_roms", count=files, size=f"{size / 1024 / 1024:.1f}"), files > 0 if roms is None else roms),
+        (tr("cleanup.choice_gamelists" if many else "cleanup.choice_gamelist", count=len(platforms), entries=entries),
+         bool(platforms)),
+        (tr("cleanup.choice_media", count=media, size=f"{media_size / 1024 / 1024:.1f}"), media > 0),
+    ]
 
 
 def media_heirs(results, gone) -> dict[str, list[str]]:
@@ -1780,6 +1839,16 @@ class CleanupPlan:
     platforms: list  # [(platform folder, Review)], each with something to delete or rename
     changed: list[str]  # changed since the last scan: decided on old facts, so left alone
     not_scanned: list[str]
+    tidyings: list = field(default_factory=list)  # [Tidying] of every platform decided, with work or not
+
+    def has_work(self) -> bool:
+        return bool(self.platforms) or any(tidying.gamelist or tidying.media for tidying in self.tidyings)
+
+    def choices(self) -> list[tuple[str, bool]]:
+        from rom_cleanup_workbench import _total_size
+
+        files = self.files()
+        return cleanup_choices(len(files), _total_size(files), self.tidyings, roms=bool(self.platforms))
 
     def files(self) -> list[Path]:
         from rom_cleanup_workbench import marked_paths
@@ -1792,6 +1861,8 @@ class CleanupPlan:
         from translations import tr
 
         files = self.files()
+        if not self.platforms:
+            return "\n\n".join([tr("cleanup_all.no_roms")] + self.left_alone())
         renames = sum(len(rename_plan(review.results)[0]) for _directory, review in self.platforms)
         problems = sum(1 for _directory, review in self.platforms for result in review.results
                        if result.problems and result.marked)
@@ -1850,6 +1921,7 @@ def cleanup_plan(root: Path, config: Config, progress=None) -> CleanupPlan:
         results = open_platform(root, directory, effective)
         review = Review(results, effective, collection_root=root, directory=directory)
         review.confirm_save_files(confirmed_saves_of(root, directory, {}))
+        plan.tidyings.append(tidying_of(directory, review.has_work()))
         if review.has_work():
             plan.platforms.append((directory, review))
     return plan
@@ -1862,7 +1934,8 @@ class CleanupOutcome:
     media_deleted: int = 0
     media_renamed: int = 0
     errors: list | None = None
-    gamelists: list | None = None  # platform folders whose gamelist.xml names deleted files
+    gamelists: int = 0  # gamelist.xml files written anew
+    unused_media: int = 0  # media nothing used, deleted
 
     def message(self) -> str:
         from translations import tr
@@ -1872,33 +1945,44 @@ class CleanupOutcome:
                            ("terminal.media_renamed", self.media_renamed)):
             if count:
                 text += "\n" + tr(key, count=count)
-        return text
+        return "\n".join([text] + tidying_lines(self.gamelists, self.unused_media))
 
 
-def run_cleanup(plan: CleanupPlan, progress=None) -> CleanupOutcome:
-    """Carries out the plan platform by platform, as F12 does in each; never stops at an error.
+def run_cleanup(plan: CleanupPlan, progress=None, roms: bool = True, gamelists: bool = True,
+                media: bool = True) -> CleanupOutcome:
+    """Carries out the chosen steps platform by platform, as F12 does in each; never stops at an error.
+    In each platform: the ROMs, then the gamelist.xml, then the media nothing uses.
 
     progress(platform, number, count, done, total) reports the state of the deletion.
     """
-    from workbench_gamelist import find_gamelist
+    outcome = CleanupOutcome(errors=[])
+    reviews = {directory: review for directory, review in plan.platforms} if roms else {}
+    steps = [tidying for tidying in plan.tidyings
+             if tidying.directory in reviews or (gamelists and tidying.gamelist) or (media and tidying.media)]
+    for number, tidying in enumerate(steps, 1):
+        directory = tidying.directory
 
-    outcome = CleanupOutcome(errors=[], gamelists=[])
-    for number, (directory, review) in enumerate(plan.platforms, 1):
         def report(done, total, directory=directory, number=number):
             if progress:
-                progress(directory.name, number, len(plan.platforms), done, total)
+                progress(directory.name, number, len(steps), done, total)
 
-        try:
-            deleted, errors = review.delete(report)
-        except Exception as error:  # one platform must not stop the others
-            deleted, errors = 0, [str(error) or type(error).__name__]
-        outcome.deleted += deleted
-        outcome.renamed += getattr(review, "renamed", 0)
-        outcome.media_deleted += getattr(review, "media_deleted", 0)
-        outcome.media_renamed += getattr(review, "media_renamed", 0)
-        outcome.errors.extend(f"{directory.name}: {error}" for error in errors)
-        if deleted and find_gamelist(directory) is not None and writable_entries(directory):
-            outcome.gamelists.append(directory)
+        review = reviews.get(directory)
+        if review is not None:
+            try:
+                deleted, errors = review.delete(report)
+            except Exception as error:  # one platform must not stop the others
+                deleted, errors = 0, [str(error) or type(error).__name__]
+            outcome.deleted += deleted
+            outcome.renamed += getattr(review, "renamed", 0)
+            outcome.media_deleted += getattr(review, "media_deleted", 0)
+            outcome.media_renamed += getattr(review, "media_renamed", 0)
+            outcome.errors.extend(f"{directory.name}: {error}" for error in errors)
+        else:
+            report(0, 0)
+        written, removed, errors = tidy(directory, gamelists and bool(tidying.gamelist), media)
+        outcome.gamelists += bool(written)
+        outcome.unused_media += removed
+        outcome.errors.extend(errors)
     return outcome
 
 

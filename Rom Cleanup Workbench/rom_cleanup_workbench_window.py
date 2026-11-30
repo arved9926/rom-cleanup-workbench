@@ -273,6 +273,15 @@ class _InWindowMessages:
         return bool(self._ask("warning" if icon == "warning" else "question", title, message, buttons,
                               default == "yes", parent))
 
+    def askchoices(self, title, message, choices, *, parent=None, **_options) -> tuple[bool, list[bool]]:
+        """The cleanup's question: check boxes [(text, possible)] below the text, then Clean up or Cancel.
+        Returns (clean up, [ticked])."""
+        window = _WINDOWS.get(str(parent))
+        if window is None:
+            return False, [False] * len(choices)
+        return window.ask("warning", title, message, (("cleanup.button", True), ("settings.cancel", False)), False,
+                          choices=choices)
+
     def showinfo(self, title, message, *, parent=None, **_options) -> None:
         self._ask("info", title, message, (("dialog.ok", None),), None, parent)
 
@@ -1624,7 +1633,7 @@ class ReviewWindow:
             "f": self.choose_directory, "r": self.reanalyze, "c": self.show_credits, "q": self._quit_key,
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
             "n": self._no_games_key, "g": self.toggle_report, "w": self._write_key,
-            "e": self._edit_key, "m": self._unused_media_key, "z": self.toggle_compact,
+            "e": self._edit_key, "z": self.toggle_compact,
             "j": self._merge_key, "i": self._enrich_key,
         }
         for key, action in keys.items():
@@ -1831,45 +1840,7 @@ class ReviewWindow:
         elif self.review is not None and not self._list_locked():
             self.write_gamelist(self.directory)
 
-    def _unused_media_key(self) -> None:
-        """m: the unused media files of the highlighted platform (overview) or of the open one (list)."""
-        if self._overview_keys_work():
-            folder = self.overview_panel.selected()
-            if folder is not None and self._batch is None:
-                self.delete_unused_media(self.collection_root / folder)
-        elif self.review is not None and not self._list_locked():
-            self.delete_unused_media(self.directory)
-
-    def delete_unused_media(self, directory) -> bool:
-        """Finds the media files nothing uses, asks, then deletes them. Returns whether any were deleted."""
-        from workbench_db import (delete_unused_media, no_unused_media_message, unused_media,
-                                  unused_media_question)
-
-        directory = Path(directory)
-        title = tr("media.unused_title")
-        try:
-            unused = unused_media(directory)
-        except (OSError, ValueError) as error:
-            messagebox.showerror(title, str(error), parent=self.root)
-            return False
-        if not unused:
-            messagebox.showinfo(title, no_unused_media_message(directory), parent=self.root)
-            return False
-        if not messagebox.askyesno(title, unused_media_question(directory.name, unused), icon="warning",
-                                   default="no", parent=self.root):
-            return False
-        deleted, errors = delete_unused_media(directory, [path for path, _size in unused])
-        text = tr("media.unused_deleted", platform=directory.name, count=deleted)
-        if errors:
-            messagebox.showerror(title, text + "\n\n" + "\n".join(errors[:10]), parent=self.root)
-        self.status.set(text)
-        if self.review is not None and self.directory is not None and Path(self.directory) == directory:
-            from workbench_db import platform_label
-
-            self._show_directory(platform_label(self.directory) or None)  # the gray line counts the media
-        return bool(deleted)
-
-    def write_gamelist(self, directory, after_cleanup: bool = False) -> bool:
+    def write_gamelist(self, directory) -> bool:
         """Asks, then writes the platform's gamelist.xml from the database. Returns whether it was written."""
         from workbench_db import collection_root, platform_row, writable_entries, write_gamelist
         from workbench_gamelist import GAMELIST_NAME
@@ -1880,12 +1851,10 @@ class ReviewWindow:
             return False
         count = writable_entries(directory)
         if not count:
-            if not after_cleanup:
-                messagebox.showinfo(tr("gamelist.write_title"), tr("gamelist.nothing_to_write",
-                                                                   platform=directory.name), parent=self.root)
+            messagebox.showinfo(tr("gamelist.write_title"), tr("gamelist.nothing_to_write",
+                                                               platform=directory.name), parent=self.root)
             return False
-        question = tr("gamelist.offer_after_cleanup" if after_cleanup else "gamelist.write_question",
-                      platform=directory.name, count=count)
+        question = tr("gamelist.write_question", platform=directory.name, count=count)
         from workbench_db import gamelist_path
 
         target = gamelist_path(directory)
@@ -2424,30 +2393,85 @@ class ReviewWindow:
             return
         if self.review is None or self._list_locked():
             return
-        if not self.review.has_work():
-            self._confirm_save_files_only()
+        tidying = self._tidying()
+        if tidying is None:  # a folder on its own: only the ROMs
+            if not self.review.has_work():
+                self._confirm_save_files_only()
+                return
+            if not messagebox.askyesno(tr("window.delete_title"), self.review.confirm_message(*self._scope_flags()),
+                                       icon="warning", default="no", parent=self.root):
+                return
+            self._clean_up(True, False, False, tidying)
             return
-        message = self.review.confirm_message(*self._scope_flags())
-        if not messagebox.askyesno(
-            tr("window.delete_title"), message, icon="warning", default="no", parent=self.root,
-        ):
+        if not self.review.has_work() and not tidying.gamelist and not tidying.media:
+            if self.review.save_file_keys():
+                self._confirm_save_files_only()
+            else:
+                messagebox.showinfo(tr("window.nothing_to_delete_title"), tr("cleanup.nothing"), parent=self.root)
             return
-        # Taken before deleting: Afterwards they are remembered as legitimate.
-        save_files = self.review.save_file_keys()
-        deleted, errors = self._delete_with_progress()
-        self._remember_save_files(save_files)
+        from rom_cleanup_workbench import _total_size, marked_paths
+        from workbench_db import cleanup_choices
+
+        files = marked_paths(self.review.results)
+        lines = [self.review.confirm_message(*self._scope_flags()) if self.review.has_work() else tr("cleanup.no_roms")]
+        if tidying.media:
+            lines.append(tr("media.unused_why"))
+        if tidying.problem:
+            lines.append(tr("cleanup.media_not_counted", problem=tidying.problem))
+        lines.append(tr("cleanup.choose"))
+        choices = cleanup_choices(len(files), _total_size(files), [tidying], roms=self.review.has_work())
+        go, (roms, gamelist, media) = messagebox.askchoices(
+            tr("cleanup.title", platform=Path(self.directory).name), "\n\n".join(lines), choices, parent=self.root)
+        if go and (roms or gamelist or media):
+            self._clean_up(roms, gamelist, media, tidying)
+
+    def _tidying(self):
+        """In a platform of a collection: what the cleanup can do besides the ROMs; None elsewhere."""
+        from workbench_db import collection_root, tidying_of
+
+        directory = self.directory
+        if directory is None or collection_root(Path(directory)) is None:
+            return None
+        review = self.review
+        try:
+            return self._wait_for(lambda: tidying_of(Path(directory), review.has_work()))
+        except (OSError, ValueError):
+            return None
+
+    def _clean_up(self, roms: bool, gamelist: bool, media: bool, tidying) -> None:
+        """The chosen steps: the ROMs, then the gamelist.xml, then the media nothing uses."""
+        from workbench_db import tidy, tidying_lines
+
+        deleted, errors = 0, []
+        did_roms = roms and self.review.has_work()
+        if did_roms:
+            # Taken before deleting: Afterwards they are remembered as legitimate.
+            save_files = self.review.save_file_keys()
+            deleted, errors = self._delete_with_progress()
+            self._remember_save_files(save_files)
+        written = removed = 0
+        if tidying is not None and (gamelist or media):
+            directory = Path(self.directory)
+            written, removed, problems = self._wait_for(
+                lambda: tidy(directory, gamelist and bool(tidying.gamelist), media))
+            errors = errors + problems
+        lines = tidying_lines(1 if written else 0, removed)
         if errors:
             self.had_errors = True
             messagebox.showwarning(
                 tr("window.partly_deleted_title"),
-                tr("window.partly_deleted", count=deleted, errors="\n".join(errors)),
+                "\n\n".join([tr("window.partly_deleted", count=deleted, errors="\n".join(errors))] + lines),
                 parent=self.root,
             )
         else:
-            messagebox.showinfo(tr("window.deleted_title"), self.review.done_message(deleted), parent=self.root)
+            done = [self.review.done_message(deleted)] if did_roms else []
+            messagebox.showinfo(tr("window.deleted_title"), "\n".join(done + lines), parent=self.root)
         # The Review object has dropped the deleted files; the folder is not analyzed again.
         self.show_review(self.review)
-        self._offer_gamelist()
+        if written or removed:
+            from workbench_db import platform_label
+
+            self._show_directory(platform_label(self.directory) or None)  # the gray lines count them
 
     # Long work in the background, with the progress at the bottom -------------------------------
 
@@ -2567,16 +2591,18 @@ class ReviewWindow:
                 messagebox.showerror(tr("window.analysis_failed_title"), error, parent=self.root)
                 return
             self.status.set("")
-            if not plan.platforms:
+            if not plan.has_work():
                 message = "\n\n".join([tr("cleanup_all.nothing"), *plan.left_alone()])
                 messagebox.showinfo(tr("cleanup_all.title"), message, parent=self.root)
                 return
-            if not messagebox.askyesno(tr("cleanup_all.title"), plan.message(), icon="warning", default="no",
-                                       parent=self.root):
+            message = "\n\n".join([plan.message(), tr("cleanup.choose")])
+            go, (roms, gamelists, media) = messagebox.askchoices(tr("cleanup_all.title"), message, plan.choices(),
+                                                                 parent=self.root)
+            if not go or not (roms or gamelists or media):
                 return
             self._in_background(lambda report: run_cleanup(plan, lambda platform, number, count, done, total: report(
                 tr("cleanup_all.progress", platform=platform, number=number, count=count, done=done, total=total),
-                done, total)), cleaned, writing=True)
+                done, total), roms=roms, gamelists=gamelists, media=media), cleaned, writing=True)
 
         def cleaned(outcome, error) -> None:
             if error is not None:
@@ -2591,32 +2617,10 @@ class ReviewWindow:
                                           errors="\n".join(outcome.errors)), parent=self.root)
             else:
                 messagebox.showinfo(tr("window.deleted_title"), outcome.message(), parent=self.root)
-            self._offer_gamelists(outcome.gamelists)
             self.show_overview()
 
         self._in_background(lambda report: cleanup_plan(root, config, lambda platform, number, count: report(
             tr("cleanup_all.planning", platform=platform, number=number, count=count), number, count)), planned)
-
-    def _offer_gamelists(self, folders) -> None:
-        """After cleaning up all platforms: one question for every gamelist.xml that names deleted files."""
-        from workbench_db import write_gamelist
-
-        if not folders:
-            return
-        question = tr("cleanup_all.gamelists", count=len(folders), names=", ".join(folder.name for folder in folders))
-        if not messagebox.askyesno(tr("gamelist.write_title"), question, parent=self.root):
-            return
-        written, errors = 0, []
-        for folder in folders:
-            try:
-                write_gamelist(folder)
-                written += 1
-            except (OSError, ValueError) as error:
-                errors.append(f"{folder.name}: {error}")
-        if errors:
-            messagebox.showerror(tr("gamelist.write_title"), tr("gamelist.write_failed", error="\n".join(errors)),
-                                 parent=self.root)
-        self.status.set(tr("cleanup_all.gamelists_written", count=written))
 
     def _enrich_key(self) -> None:
         """i or Enrich... in the overview: choose the other roms folder, then the dry run asks."""
@@ -2794,15 +2798,6 @@ class ReviewWindow:
         self._in_background(lambda report: merge_plan(root, root / source, root / target, lambda done, total: report(
             tr("merge.checking", done=done, total=total), done, total)), planned)
 
-    def _offer_gamelist(self) -> None:
-        """After a cleanup: a gamelist.xml that names deleted files may be written anew."""
-        from workbench_db import collection_root
-        from workbench_gamelist import find_gamelist
-
-        if (self.directory is not None and deleted_files(self.review)
-                and collection_root(self.directory) is not None and find_gamelist(self.directory) is not None):
-            self.write_gamelist(self.directory, after_cleanup=True)
-
     def toggle_settings(self) -> str:
         """Settings... and s open the settings in place of the list, and a second time close them."""
         if self._questions or self.folder_panel is not None:
@@ -2928,12 +2923,15 @@ class ReviewWindow:
                 remember_folder(self.settings_path, self.collection_root, self.directory)
             self.root.destroy()
 
-    def ask(self, kind: str, title: str, message: str, buttons, default, text: str | None = None) -> object:
+    def ask(self, kind: str, title: str, message: str, buttons, default, text: str | None = None,
+            choices=None) -> object:
         """Shows a question or message in place of the list and waits for the answer.
 
         buttons: (text key, value) pairs. Enter chooses default, Esc the last button. Meanwhile the list
         and its commands are locked, so that nothing changes behind the question.
         text: a field below the message with this text; the answer is then (value, the field's text).
+        choices: check boxes below the message, [(text, possible)], ticked where possible; the answer is
+        then (value, [ticked]).
         """
         colors = {"warning": _RED, "error": _RED, "question": _GREEN, "info": _GREEN}
         frame = ttk.Frame(self.middle, padding=32)
@@ -2974,6 +2972,18 @@ class ReviewWindow:
             field.bind("<KP_Enter>", lambda _event: answer.set(default_index) or "break")
             field.bind("<Escape>", lambda _event: answer.set(len(values) - 1) or "break")
             field.grid(row=2, column=1, sticky="w", pady=(0, 24))
+        ticks = []
+        if choices:
+            boxes = ttk.Frame(frame)
+            boxes.grid(row=2, column=1, sticky="w", pady=(0, 24))
+            for choice_text, possible in choices:
+                tick = tk.BooleanVar(frame, possible)
+                box = ttk.Checkbutton(boxes, text=choice_text, variable=tick)
+                if not possible:
+                    box.state(["disabled"])
+                box.pack(anchor="w", pady=2)
+                box.bind("<Return>", lambda _event: answer.set(default_index) or "break")
+                ticks.append(tick)
         row = ttk.Frame(frame)
         row.grid(row=3, column=1, sticky="w")
         widgets = []
@@ -2997,7 +3007,10 @@ class ReviewWindow:
             self.root.wait_variable(answer)
             chosen = answer.get()
             typed = field.get() if field is not None else None
+            ticked = [tick.get() for tick in ticks]
         except tk.TclError:  # The window was destroyed meanwhile.
+            if choices:
+                return values[-1], [False] * len(choices)
             return values[-1] if text is None else (values[-1], None)
         self._questions.pop()
         frame.destroy()
@@ -3005,6 +3018,8 @@ class ReviewWindow:
         if not self._questions:
             self._focus_after_question()
         value = values[chosen] if 0 <= chosen < len(values) else values[-1]
+        if choices:  # Cancel ticks nothing
+            return value, ticked if value else [False] * len(choices)
         return value if text is None else (value, typed)
 
     def _answer(self, index: int) -> None:

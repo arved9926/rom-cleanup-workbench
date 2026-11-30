@@ -63,7 +63,7 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
                                         ("F12", "keys.cleanup_all"), ("j", "keys.merge"),
                                         ("F2", "keys.rename")]),
             ("keys.section.switches", [("d", "keys.deep_scan"), ("h", "keys.hide_empty"), ("n", "keys.no_games")]),
-            ("keys.section.game", [("w", "keys.write_gamelist"), ("m", "keys.unused_media"),
+            ("keys.section.game", [("w", "keys.write_gamelist"),
                                    ("i", "keys.enrich")]),
             ("keys.section.program", [("f", "keys.other_roms_folder"), *zoom, ("c", "keys.credits"),
                                       (f"q  {esc}", "keys.close"), ("F1  ?", "keys.this_overview")]),
@@ -81,7 +81,7 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
                                    ("z", "keys.compact"), *zoom]),
             *([("keys.section.game", [("Enter", "keys.game_view_window" if window else "keys.game_view"),
                                       ("e", "keys.edit_game"), ("n", "keys.no_game"), ("g", "keys.report"),
-                                      ("w", "keys.write_gamelist"), ("m", "keys.unused_media")])]
+                                      ("w", "keys.write_gamelist")])]
               if collection else []),
             ("keys.section.program", [("r  F5", "keys.analyze_again"), ("f", "keys.folder"), ("s", "keys.settings"),
                                       *back, (f"q  {esc}", "keys.back_or_close" if collection else "keys.close"),
