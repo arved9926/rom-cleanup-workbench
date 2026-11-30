@@ -4,6 +4,8 @@
 
 **画面写真付きユーザーガイド:** [PDF](<docs/Rom Cleanup Workbench - ユーザーガイド.pdf>) · [Word](<docs/Rom Cleanup Workbench - ユーザーガイド.docx>)
 
+**入門チュートリアル**(`make_tutorial_collection.py` が作る練習用コレクションでの 11 のレッスン): [PDF](<docs/Rom Cleanup Workbench - チュートリアル.pdf>) · [Word](<docs/Rom Cleanup Workbench - チュートリアル.docx>)
+
 
 フォルダー内の重複した ROM ファイルをゲーム名で見つけ、指示に応じて削除します。
 Python 3.10 以降が必要です。ウィンドウに追加のパッケージは不要です。Linux 用のターミナル版には Textual が必要です ([ターミナル版 (Linux)](#ターミナル版-linux) を参照)。

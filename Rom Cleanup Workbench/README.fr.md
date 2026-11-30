@@ -4,6 +4,8 @@
 
 **Guide de l'utilisateur avec captures d'écran :** [PDF](<docs/Rom Cleanup Workbench - Guide utilisateur.pdf>) · [Word](<docs/Rom Cleanup Workbench - Guide utilisateur.docx>)
 
+**Tutoriel pour débuter** (onze leçons sur une collection d'exercice créée par `make_tutorial_collection.py`) : [PDF](<docs/Rom Cleanup Workbench - Tutoriel.pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutoriel.docx>)
+
 
 Trouve les fichiers ROM en double dans un dossier d'après le nom du jeu et les supprime sur demande.
 Nécessite Python 3.10 ou plus récent. La fenêtre n'a besoin d'aucun paquet supplémentaire ; la version terminal pour Linux nécessite Textual (voir [Version terminal (Linux)](#version-terminal-linux)).
