@@ -2503,6 +2503,182 @@ def run_rename(plan: RenamePlan) -> RenameOutcome:
     return outcome
 
 
+# Normalizing: the platform folders onto the standard names ------------------------------------------
+
+
+@dataclass
+class NormalizeStep:
+    """One folder to bring onto its system's standard name: renamed, or merged into the folder that has
+    the name already (merge: a folder of that name exists, or another step of the plan creates it)."""
+
+    folder: str
+    system: str
+    merge: bool
+    target: str  # the folder that receives it: the standard name or the existing folder of that name
+
+
+@dataclass
+class NormalizePlan:
+    """What Normalize... would do: steps in the order shown; skipped: (folder, reason) left as they are."""
+
+    root: Path
+    steps: list
+    skipped: list
+
+    def choices(self) -> list[tuple[str, bool]]:
+        """The check boxes of the question: one per step, all possible."""
+        from translations import tr
+
+        return [(tr("normalize.merge_step" if step.merge else "normalize.rename_step", folder=step.folder,
+                    target=step.target), True) for step in self.steps]
+
+    def message(self) -> str:
+        from translations import tr
+
+        lines = [tr("normalize.question", count=len(self.steps))]
+        if self.skipped:
+            lines.append(tr("normalize.skipped", folders="\n".join(f"{folder}: {reason}"
+                                                                   for folder, reason in self.skipped)))
+        lines.append(tr("normalize.rules"))
+        return "\n\n".join(lines)
+
+
+def normalize_plan(root: Path, config: Config) -> NormalizePlan:
+    """Plans bringing every platform folder onto the standard name of its system; reads, changes nothing.
+
+    A folder whose name differs from its system's standard name is renamed to it; if a folder of that name
+    exists already (also one only differing in case), or an earlier step renames one to it, it is merged
+    into that. Only scanned and current platforms take part, and the folder they go into must be current
+    too; the others are named as skipped. Variants (snesh) are systems of their own: they stay.
+    """
+    from translations import tr
+
+    root = Path(root)
+    rows = overview(root, config)
+    on_disk = {row.folder.casefold(): row for row in rows}
+    plan = NormalizePlan(root, [], [])
+    created: dict[str, str] = {}  # standard name (casefolded) -> the step's folder that renames to it
+    for row in sorted(rows, key=lambda row: row.folder.casefold()):
+        system = row.system
+        if not row.has_games or row.state == NO_GAMES or system is None or row.folder == system:
+            continue
+        if row.state != CURRENT:
+            plan.skipped.append((row.folder, tr("normalize.not_current", state=tr(f"overview.state.{row.state}"))))
+            continue
+        holder = on_disk.get(system.casefold())
+        if holder is not None and holder.folder != row.folder:
+            if holder.state != CURRENT:
+                plan.skipped.append((row.folder, tr("normalize.target_not_current", target=holder.folder,
+                                                    state=tr(f"overview.state.{holder.state}"))))
+                continue
+            plan.steps.append(NormalizeStep(row.folder, system, True, holder.folder))
+        elif system.casefold() in created:
+            plan.steps.append(NormalizeStep(row.folder, system, True, system))
+        else:
+            problem = rename_plan(root, row.folder, system).problem
+            if problem:
+                plan.skipped.append((row.folder, problem))
+                continue
+            created[system.casefold()] = row.folder
+            plan.steps.append(NormalizeStep(row.folder, system, False, system))
+    return plan
+
+
+@dataclass
+class NormalizeOutcome:
+    renamed: list  # [(old, new)]
+    merged: list  # [(source, target, MergeOutcome)]
+    gamelists: list  # the platforms whose gamelist.xml was written anew
+    errors: list  # texts
+
+    def message(self) -> str:
+        from translations import tr
+
+        lines = [tr("normalize.done", renamed=len(self.renamed), merged=len(self.merged))]
+        lines += [f"{old} \u2192 {new}" for old, new in self.renamed]
+        lines += [f"{source} \u2192 {target}: " + tr("normalize.merged", moved=merge.moved, deleted=merge.deleted,
+                                                       renamed=merge.renamed)
+                  for source, target, merge in self.merged]
+        if self.gamelists:
+            lines.append(tr("normalize.gamelists", platforms=", ".join(self.gamelists)))
+        if self.errors:
+            lines.append(tr("normalize.errors", errors="\n".join(self.errors[:20])))
+        return "\n".join(lines)
+
+
+def run_normalize(plan: NormalizePlan, chosen: list[bool] | None = None, progress=None) -> NormalizeOutcome:
+    """Carries out the chosen steps: first every rename, then every merge, each as F2 and j do it.
+
+    A rename whose target exists by now (because a step before it was left out or a folder appeared)
+    becomes a merge; a merge whose target does not exist (its rename was left out) becomes a rename.
+    A gamelist.xml that names the old folder, or the merged platform's, is written anew with a backup.
+    progress(text, done, total) reports the steps; a step that fails is named and the others go on.
+    """
+    from translations import tr
+
+    root = plan.root
+    steps = [step for step, take in zip(plan.steps, chosen or [True] * len(plan.steps)) if take]
+    outcome = NormalizeOutcome([], [], [], [])
+    total, done = len(steps), 0
+    merges = []
+
+    def holder_of(name: str, besides: str) -> str | None:
+        for directory in _platform_dirs(root):
+            if directory.name.casefold() == name.casefold() and directory.name != besides:
+                return directory.name
+        return None
+
+    def rewrite(folder: str) -> None:
+        try:
+            if writable_entries(root / folder):
+                write_gamelist(root / folder)
+                outcome.gamelists.append(folder)
+        except (OSError, ValueError) as error:
+            outcome.errors.append(f"{folder}: {error}")
+
+    for step in steps:
+        if holder_of(step.system, step.folder) is not None and not _same_folder(root / step.folder,
+                                                                                 root / step.system):
+            merges.append(step)
+            continue
+        done += 1
+        if progress:
+            progress(tr("normalize.renaming", folder=step.folder, target=step.system), done, total)
+        rename = rename_plan(root, step.folder, step.system)
+        if rename.problem:
+            outcome.errors.append(f"{step.folder}: {rename.problem}")
+            continue
+        try:
+            renamed = run_rename(rename)
+        except OSError as error:
+            outcome.errors.append(f"{step.folder}: {error}")
+            continue
+        outcome.renamed.append((step.folder, step.system))
+        outcome.errors += renamed.errors or []
+        if renamed.gamelist_names_old:
+            rewrite(step.system)
+    for step in merges:
+        done += 1
+        target = holder_of(step.system, step.folder)
+        if progress:
+            progress(tr("normalize.merging", folder=step.folder, target=target), done, total)
+        merge = merge_plan(root, root / step.folder, root / target)
+        if merge.problem:
+            outcome.errors.append(f"{step.folder}: {merge.problem}")
+            continue
+        merged = run_merge(merge)
+        outcome.merged.append((step.folder, target, merged))
+        outcome.errors += merged.errors or []
+        if merge.kept_gamelists:  # the information of both is in the database: one gamelist.xml for the target
+            rewrite(target)
+    return outcome
+
+
+def _platform_dirs(root: Path) -> list[Path]:
+    with Collection(root) as collection:
+        return collection.platform_folders()
+
+
 def confirmed_saves_of(root: Path, directory: Path, from_settings: dict[str, int]) -> dict[str, int]:
     """The confirmed files of a platform, keyed as save_file_key does.
 

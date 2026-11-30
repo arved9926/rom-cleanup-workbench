@@ -204,6 +204,7 @@ Meist liegen die Spiele nach Plattformen getrennt in einem gemeinsamen Ordner, e
 | `Zusammenführen...` | `j` | die markierte Plattform in eine andere zusammenführen: `j` auf der Quelle, dann `j` auf dem Ziel; `Esc` bricht ab (siehe unten) |
 | `Umbenennen...` | `F2` | die markierte Plattform samt Ordner umbenennen (siehe unten) |
 | | `t` | festlegen, welches System die markierte Plattform enthält (siehe unten) |
+| `Vereinheitlichen...` | `v` | alle Plattform-Ordner auf die Standard-Namen ihrer Systeme bringen, nach einem Probelauf (siehe unten) |
 | `Ergänzen...` | `i` | Spielinformationen und Medien aus den `gamelist.xml` eines anderen `roms`-Ordners ergänzen (siehe unten) |
 | `Leere ausblenden` | `h` | Schalter (roter Punkt): Ordner ohne Spieldatei ausblenden, etwa `bios` oder einen Ordner nur mit `info.txt`; Beipack-Dateien zählen nicht als Spieldatei; die Wahl bleibt gespeichert |
 | `Ordner...` | `f` | einen anderen `roms`-Ordner wählen |
@@ -257,7 +258,18 @@ ES-DE und RetroPie erkennen ein System am Ordnernamen: `snes` ist für sie das S
 - `PICO` bedeutet bei Anbernic und Miyoo PICO-8, bei EmulationStation Segas Pico. Den Ausschlag gibt die Mehrheit der übrigen Ordner: Heißen sie überwiegend wie bei der Stock-Firmware (`FC`, `SFC`, `MD` …), gilt PICO-8.
 - `amiga` gilt als `amiga500`, `msx` als `msx1`.
 - `t` fragt, welches System die markierte Plattform enthält, etwa für einen Ordner wie `Meine Spiele`. Es gilt jeder bekannte Name, `SFC` ebenso wie `snes`; ein leeres Feld lässt das System wieder am Ordnernamen erkennen. Die Zuordnung bleibt in der Datenbank gespeichert, auch wenn du den Ordner mit `F2` umbenennst.
-- Ordner werden dabei weder umbenannt noch verschoben.
+- Ordner werden dabei weder umbenannt noch verschoben; das tut erst `Vereinheitlichen...`.
+
+**Vereinheitlichen.** `v` (oder `Vereinheitlichen...`) bringt die Plattform-Ordner auf die Standard-Namen ihrer Systeme. Zuerst prüft ein Probelauf alle Plattformen, ohne etwas zu ändern. Dann nennt eine einzige Frage jeden Ordner mit einem Häkchen, etwa `genesis → megadrive` oder `SFC → snes (zusammenführen)`; nimm das Häkchen weg, wo alles bleiben soll, wie es ist. Erst `Vereinheitlichen` ändert etwas:
+
+- Gibt es noch keinen Ordner mit dem Standard-Namen, wird der Ordner umbenannt wie mit `F2`: Er behält alles, was die Datenbank über ihn weiß, und Ordner bei ES-DE und RetroPie werden mitbenannt.
+- Gibt es ihn schon (auch in anderer Schreibweise), wird zusammengeführt wie mit `j`: Liegt dort dieselbe Datei, wird die Kopie gelöscht; gleicher Name mit anderem Inhalt bekommt den alten Ordnernamen angehängt, etwa `Sonic (USA) [md].gen`; nichts wird überschrieben, Spielinformationen ziehen mit.
+- Heißen mehrere Ordner nach demselben System (`genesis` und `md`), wird der erste umbenannt und die übrigen werden mit ihm zusammengeführt. Alle Umbenennungen laufen vor allen Zusammenführungen.
+- Nennt eine `gamelist.xml` danach den alten Ordner, oder wurde zusammengeführt, wird sie neu geschrieben, mit Sicherungskopie.
+- Nur gescannte, aktuelle Plattformen nehmen teil, und der Ordner, in den zusammengeführt wird, muss ebenfalls aktuell sein. Die anderen nennt die Frage unter *Bleiben, wie sie sind*, mit dem Grund. Varianten wie `snesh` bleiben ohnehin, und Ordner ohne erkanntes System auch.
+- Wo das erkannte System nicht stimmt (etwa `amiga`, das als `amiga500` gilt), ordne es vorher mit `t` zu.
+
+Danach nennt eine Meldung, was umbenannt und zusammengeführt wurde. Rückgängig machen lässt sich das nicht; probiere es am besten zuerst an einer Kopie.
 
 **Plattformen zusammenführen.** Liegt dieselbe Plattform in zwei Ordnern, etwa `A2600` und `atari2600` oder `famicom` und `nes`, führt `j` sie zusammen: `j` (oder `Zusammenführen...`) auf der Plattform, die aufgelöst wird, dann `j` auf dem Ziel; `Esc` bricht ab. Beide müssen gescannt sein und den Stand `aktuell` haben. Eine Frage nennt vorher alles, was geschieht; rückgängig machen lässt es sich nicht.
 
