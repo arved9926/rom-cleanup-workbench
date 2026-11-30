@@ -479,6 +479,40 @@ class QuestionScreen(ModalScreen):
             self.dismiss(value)
 
 
+class NameScreen(QuestionScreen):
+    """A question with a text field below it; dismiss() hands the text for OK, None for Cancel.
+
+    Enter in the field means OK, Esc means Cancel."""
+
+    def __init__(self, title: str, message: str, text: str):
+        super().__init__("question", title, message, (("dialog.ok", True), ("settings.cancel", False)), True)
+        self.text = text
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="question"):
+            with Horizontal(id="question-head"):
+                yield Static(ASCII_DOT if getattr(self.app, "ascii", False) else "●", id="question-dot")
+                yield Static(self.title_text, id="question-title", markup=False)
+            yield Static(self.message, id="question-text", markup=False)
+            yield Input(self.text, id="question-input")
+            with Horizontal(id="question-buttons"):
+                for index, label in enumerate(self.labels):
+                    yield Button(label, id=f"answer-{index}", compact=True)
+
+    def _focus_choice(self) -> None:
+        field = self.query("#question-input")
+        if field:
+            self.set_focus(field.first())
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self._answer(True)
+
+    def _answer(self, value) -> None:
+        if self.is_current:
+            self.dismiss(self.query_one("#question-input", Input).value if value else None)
+
+
 def _folder_key(path: Path) -> str:
     """Compares folders as the system does: without case on Windows."""
     return os.path.normcase(os.path.abspath(path))
@@ -649,6 +683,7 @@ class OverviewScreen(Screen):
         Binding("enter", "open", show=False, priority=True),
         Binding("r,R,f5", "scan", show=False),
         Binding("j,J", "merge", show=False),
+        Binding("f2", "rename", show=False),
         Binding("i,I", "enrich", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
@@ -669,6 +704,7 @@ class OverviewScreen(Screen):
         self.rows = {row.folder: row for row in rows}
         self.scanning = False
         self.merge_source = None  # j: the platform to merge, until j on the target
+        self.select_after = None  # the platform the cursor starts on (a renamed one, say)
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="overview-head"):
@@ -681,6 +717,7 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.open"), id="overview-open", compact=True)
             yield Button(tr("overview.scan"), id="overview-scan", compact=True)
             yield Button(tr("overview.scan_all"), id="overview-scan-all", compact=True)
+            yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
@@ -741,7 +778,7 @@ class OverviewScreen(Screen):
     def _fill(self, message: str | None = None) -> None:
         """Shows the visible rows and the total; the highlighted platform stays if it is still shown."""
         table = self.query_one("#overview-table", DataTable)
-        selected = self.selected()
+        selected, self.select_after = self.select_after or self.selected(), None
         table.clear()
         visible = self.visible()
         for row in visible:
@@ -815,7 +852,8 @@ class OverviewScreen(Screen):
         event.stop()
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
-                   "overview-merge": self.action_merge, "overview-enrich": self.action_enrich}
+                   "overview-merge": self.action_merge, "overview-enrich": self.action_enrich,
+                   "overview-rename": self.action_rename}
         actions[event.button.id]()
 
     def _full(self) -> bool:
@@ -897,6 +935,14 @@ class OverviewScreen(Screen):
         source, self.merge_source = self.merge_source, None
         self.app.merge_platforms(self, source, platform)
 
+    def action_rename(self) -> None:
+        """F2 or Rename...: asks for the new name, then for the go-ahead, and renames."""
+        platform = self.selected()
+        if platform is None or self.scanning:
+            return
+        self.merge_source = None
+        self.app.rename_platform(self, platform)
+
     def action_cleanup_all(self) -> None:
         """F12: the cleanup of every scanned platform, after one question."""
         if not self.scanning:
@@ -910,7 +956,7 @@ class OverviewScreen(Screen):
         self.scanning = scanning
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
-        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge",
+        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename",
                           "#overview-enrich", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         self.query_one("#overview-cancel", Button).display = scanning
@@ -1465,6 +1511,7 @@ class WorkbenchApp(App):
     #question-title { width: 1fr; text-style: bold; }
     #question-scroll { height: auto; max-height: 70vh; }
     #question-text { margin: 1 0 1 2; }
+    #question-input { margin: 0 0 1 2; }
     #question-buttons { height: 1; margin-left: 2; }
     #question-buttons > Button { margin-right: 2; min-width: 8; background: #222222; color: #ffffff; }
     #question-buttons > Button:focus { background: #0a4a8a; text-style: bold; }
@@ -2301,7 +2348,7 @@ class WorkbenchApp(App):
         else:
             self._show_overview()
 
-    def _show_overview(self, message: str | None = None) -> None:
+    def _show_overview(self, message: str | None = None, select: str | None = None) -> None:
         from workbench_db import overview
 
         self._analysis += 1  # a running analysis no longer counts
@@ -2315,7 +2362,9 @@ class WorkbenchApp(App):
         except (OSError, ValueError) as error:
             self.show_message("error", tr("window.analysis_failed_title"), str(error))
             return
-        self.push_screen(OverviewScreen(self.collection_root, rows, message), self._overview_closed)
+        screen = OverviewScreen(self.collection_root, rows, message)
+        screen.select_after = select
+        self.push_screen(screen, self._overview_closed)
 
     def _overview_closed(self, choice) -> None:
         if choice == "folder":
@@ -2535,6 +2584,46 @@ class WorkbenchApp(App):
 
         self._in_background(screen, lambda report: merge_plan(root, root / source, root / target, lambda done, total: report(
             tr("merge.checking", done=done, total=total), done, total)), planned)
+
+    def rename_platform(self, screen: OverviewScreen, old: str) -> None:
+        """Asks for the new name, then for the go-ahead; renames the folder and what belongs to it."""
+        from workbench_db import rename_plan, run_rename
+
+        root = self.collection_root
+        title = tr("rename.title")
+
+        def named(new) -> None:
+            if new is None or new.strip() == old:
+                screen.show_status(tr("rename.cancelled"))
+                return
+            plan = rename_plan(root, old, new)
+            if plan.problem:
+                self.show_message("info", title, plan.problem)
+                return
+
+            def answered(yes) -> None:
+                if not yes:
+                    screen.show_status(tr("rename.cancelled"))
+                    return
+                try:
+                    outcome = run_rename(plan)
+                except OSError as error:
+                    self.had_errors = True
+                    self.show_message("error", title, tr("rename.failed", old=old, error=error))
+                    return
+                message = outcome.message(old, plan.new)
+                if self.screen is screen:
+                    self.pop_screen()
+                self._show_overview(message.split("\n")[0], select=plan.new)
+                if outcome.gamelist_names_old:  # its paths name the old folder: written anew, they name the new one
+                    self.write_gamelist(root / plan.new)
+                if outcome.errors:
+                    self.had_errors = True
+                    self.show_message("warning", title, message)
+
+            self.ask("warning", title, plan.message(), then=answered)
+
+        self.push_screen(NameScreen(title, tr("rename.prompt", old=old), old), named)
 
     def _merge_finished(self, screen: OverviewScreen, plan, outcome) -> None:
         self.deleting = False

@@ -647,11 +647,9 @@ def find_gamelist(directory: Path) -> Path | None:
     return next((place for place in gamelist_places(directory) if place.is_file()), None)
 
 
-def media_places(directory: Path) -> list[Path]:
-    """Media folders of the frontends for this platform that exist: ES-DE's downloaded_media (or the
-    folder set as MediaDirectory in its es_settings.xml) and EmulationStation's downloaded_media and
-    downloaded_images below the home folder."""
-    name, home = Path(directory).name, frontend_home()
+def media_bases() -> list[Path]:
+    """The frontends' media folders that hold one folder per platform, whether they exist or not."""
+    home = frontend_home()
     bases = [home / "ES-DE" / "downloaded_media"]
     settings = home / "ES-DE" / "settings" / "es_settings.xml"
     try:
@@ -660,9 +658,27 @@ def media_places(directory: Path) -> list[Path]:
         match = None
     if match and "%" not in match.group(1):
         bases.insert(0, Path(os.path.expanduser(match.group(1))))
-    bases += [home / ".emulationstation" / "downloaded_media", home / ".emulationstation" / "downloaded_images"]
+    return bases + [home / ".emulationstation" / "downloaded_media", home / ".emulationstation" / "downloaded_images"]
+
+
+def frontend_bases() -> list[Path]:
+    """The frontends' folders outside the collection that hold one folder per platform: the gamelists
+    of ES-DE and EmulationStation, then their media. Renaming a platform renames its folder in each."""
+    home = frontend_home()
+    bases = [home / "ES-DE" / "gamelists", home / ".emulationstation" / "gamelists"]
+    for base in media_bases():
+        if base not in bases:
+            bases.append(base)
+    return bases
+
+
+def media_places(directory: Path) -> list[Path]:
+    """Media folders of the frontends for this platform that exist: ES-DE's downloaded_media (or the
+    folder set as MediaDirectory in its es_settings.xml) and EmulationStation's downloaded_media and
+    downloaded_images below the home folder."""
+    name = Path(directory).name
     places = []
-    for base in bases:
+    for base in media_bases():
         place = base / name
         if place.is_dir() and place not in places:
             places.append(place)

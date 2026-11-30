@@ -921,6 +921,47 @@ class Collection:
             db.execute("UPDATE platforms SET files = (SELECT COUNT(*) FROM files WHERE platform_id = ?), "
                        "summary_key = NULL WHERE id = ?", (target_id, target_id))
 
+    def rename_platform(self, old: str, new: str, prefixes: list[tuple[str, str]]) -> int:
+        """The platform keeps all it has under its new folder name, in one transaction.
+
+        prefixes: (old, new) beginnings of paths outside the folder that moved with it (a frontend's
+        gamelist and media folders), compared without case; the paths of media and of the gamelist.xml
+        that begin with one get the new beginning. Returns how many media paths changed.
+        """
+        platform_id = self._platform_id(old, create=False)
+        if platform_id is None:
+            return 0
+
+        def renamed(path: str | None) -> str | None:
+            if not path:
+                return None
+            text = path.replace("\\", "/")
+            for before, after in prefixes:
+                if text.casefold().startswith(before.casefold()) and (
+                        len(text) == len(before) or text[len(before)] == "/"):
+                    result = after + text[len(before):]
+                    return result.replace("/", "\\") if "\\" in path else result  # written as it was
+            return None
+
+        changed = 0
+        with self._db:
+            db = self._db
+            # An entry by the new name is of a folder deleted earlier: the folder is what counts.
+            db.execute("DELETE FROM platforms WHERE folder = ? AND id <> ?", (new, platform_id))
+            db.execute("UPDATE platforms SET folder = ? WHERE id = ?", (new, platform_id))
+            for rowid, path in db.execute("SELECT rowid, path FROM media WHERE platform_id = ?",
+                                          (platform_id,)).fetchall():
+                new_path = renamed(path)
+                if new_path is not None:
+                    db.execute("UPDATE OR IGNORE media SET path = ? WHERE rowid = ?", (new_path, rowid))
+                    db.execute("DELETE FROM media WHERE rowid = ? AND path = ?", (rowid, path))
+                    changed += 1
+            row = db.execute("SELECT source FROM gamelist_files WHERE platform_id = ?", (platform_id,)).fetchone()
+            if row and renamed(row[0]) is not None:
+                db.execute("UPDATE gamelist_files SET source = ? WHERE platform_id = ?",
+                           (str(Path(renamed(row[0]))), platform_id))
+        return changed
+
     # A platform's own configuration -----------------------------------------------------------
 
     def own_config(self, folder: str) -> dict | None:
@@ -1895,6 +1936,125 @@ def run_merge(plan: MergePlan, progress=None) -> MergeOutcome:
         collection.merge_platform(source.name, target.name,
                                   {old: new for old, new in moved.items() if old not in gamelists},
                                   dropped, remove_source=outcome.source_removed)
+    return outcome
+
+
+# Renaming a platform -----------------------------------------------------------------------------
+
+_NOT_IN_NAMES = set('<>:"/\\|?*')
+
+
+@dataclass
+class RenamePlan:
+    """What renaming a platform folder does; problem is set when it cannot be done."""
+
+    root: Path
+    old: str
+    new: str
+    frontend_moves: list  # [(folder, new folder)] of the frontends outside the collection
+    problem: str | None = None
+
+    def message(self) -> str:
+        from translations import tr
+
+        lines = [tr("rename.question", old=self.old, new=self.new)]
+        if self.frontend_moves:
+            lines.append(tr("rename.frontend", folders="\n".join(str(old) for old, _new in self.frontend_moves)))
+        lines.append(tr("rename.frontend_note"))
+        return "\n\n".join(lines)
+
+
+def _same_folder(first: Path, second: Path) -> bool:
+    """The same folder, also when only the case differs on a system that ignores case."""
+    try:
+        return first.exists() and second.exists() and os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
+def rename_plan(root: Path, old: str, new: str) -> RenamePlan:
+    """Plans renaming the platform folder old to new; reads, but changes nothing."""
+    from translations import tr
+    from workbench_gamelist import frontend_bases
+
+    root = Path(root)
+    new = (new or "").strip()
+    plan = RenamePlan(root, old, new, [])
+    source, target = root / old, root / new
+    if not new:
+        plan.problem = tr("rename.empty")
+    elif new == old:
+        plan.problem = tr("rename.same", old=old)
+    elif (any(char in _NOT_IN_NAMES or ord(char) < 32 for char in new) or new in (".", "..")
+          or new.endswith((".", " "))):
+        plan.problem = tr("rename.invalid", new=new)
+    elif new.startswith(".") or new.casefold().startswith("gamelist") or new == DATABASE_FOLDER:
+        plan.problem = tr("rename.reserved", new=new)
+    elif not source.is_dir():
+        plan.problem = tr("rename.missing", old=old)
+    elif target.exists() and not _same_folder(source, target):
+        plan.problem = tr("rename.exists", new=new, merge=tr("overview.merge"))
+    if plan.problem:
+        return plan
+    for base in frontend_bases():
+        before, after = base / old, base / new
+        if not before.is_dir():
+            continue
+        if after.exists() and not _same_folder(before, after):
+            plan.problem = tr("rename.frontend_exists", folder=str(after))
+            return plan
+        plan.frontend_moves.append((before, after))
+    return plan
+
+
+@dataclass
+class RenameOutcome:
+    errors: list | None = None
+    media_changed: int = 0
+    gamelist_names_old: bool = False  # the gamelist.xml still names the old folder: write it anew
+
+    def message(self, old: str, new: str) -> str:
+        from translations import tr
+
+        text = tr("rename.done", old=old, new=new)
+        if self.errors:
+            text += "\n\n" + tr("rename.left", errors="\n".join(self.errors))
+        return text
+
+
+def run_rename(plan: RenamePlan) -> RenameOutcome:
+    """Renames the folder, then the frontends' folders of the platform, then its database entries.
+
+    OSError if the platform folder itself cannot be renamed (a file of it is open, say); nothing has
+    changed then. A frontend folder that cannot be renamed is reported and keeps its name.
+    """
+    from workbench_gamelist import find_gamelist
+
+    root, old, new = plan.root, plan.old, plan.new
+    os.rename(root / old, root / new)
+    outcome = RenameOutcome(errors=[])
+    prefixes = [((root / old).as_posix(), (root / new).as_posix()), (f"%ROMPATH%/{old}", f"%ROMPATH%/{new}")]
+    home = Path.home()
+    for before, after in plan.frontend_moves:
+        try:
+            os.rename(before, after)
+        except OSError as error:
+            outcome.errors.append(f"{before}: {error}")
+            continue
+        prefixes.append((before.as_posix(), after.as_posix()))
+        try:
+            prefixes.append(("~/" + before.relative_to(home).as_posix(), "~/" + after.relative_to(home).as_posix()))
+        except ValueError:
+            pass  # not below the home folder: only the full path names it
+    with Collection(root) as collection:
+        outcome.media_changed = collection.rename_platform(old, new, prefixes)
+    gamelist = find_gamelist(root / new)
+    if gamelist is not None:
+        try:
+            text = gamelist.read_text(encoding="utf-8", errors="replace").replace("\\", "/").casefold()
+        except OSError:
+            text = ""
+        outcome.gamelist_names_old = any(before.casefold() + "/" in text for before, _after in prefixes)
     return outcome
 
 
