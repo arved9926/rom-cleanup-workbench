@@ -10236,6 +10236,122 @@ class SystemOfPlatformTerminalTests(OverviewTerminalBase):
                              "snes holds snes, assigned by hand.")
 
 
+class NormalizeTests(OverviewWindowBase):
+    """Stage 2 of the backends: v brings the platform folders onto the standard names of their systems."""
+
+    def setUp(self):
+        super().setUp()
+        for folder in ("SFC", "genesis", "md", "snesh", "gameboy"):
+            (self.roms / folder).mkdir()
+        self.write("snes", "Game (USA).sfc", b"g")
+        self.write("SFC", "Game (USA).sfc", b"g")  # the same file: the copy goes
+        self.write("SFC", "Other (USA).sfc", b"o")
+        self.write("genesis", "Sonic (USA).gen", b"s")
+        self.write("md", "Sonic (USA).gen", b"s2")  # same name, other content: gets [md]
+        self.write("snesh", "Hack (USA).sfc", b"h")
+        self.write("nes", "Title (USA).nes", b"u")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        self.write("gameboy", "New (USA).gb", b"n")  # changed since the scan: left as it is
+
+    def plan(self):
+        import workbench_db
+
+        return workbench_db.normalize_plan(self.roms, self.config)
+
+    def folders(self):
+        return sorted(path.name for path in self.roms.iterdir() if path.is_dir() and not path.name.startswith("."))
+
+    def test_the_dry_run_changes_nothing(self):
+        plan = self.plan()
+        self.assertEqual([(step.folder, step.merge, step.target) for step in plan.steps],
+                         [("genesis", False, "megadrive"), ("md", True, "megadrive"), ("SFC", True, "snes")])
+        self.assertEqual([folder for folder, _reason in plan.skipped], ["gameboy"])
+        self.assertEqual([text for text, _possible in plan.choices()],
+                         ["genesis \u2192 megadrive", "md \u2192 megadrive (merge)", "SFC \u2192 snes (merge)"])
+        self.assertIn("gameboy: changed, scan it first", plan.message())
+        self.assertEqual(self.folders(), ["SFC", "gameboy", "genesis", "md", "nes", "snes", "snesh"])
+
+    def test_renames_then_merges(self):
+        import workbench_db
+
+        outcome = workbench_db.run_normalize(self.plan())
+        self.assertEqual(outcome.errors, [])
+        self.assertEqual(outcome.renamed, [("genesis", "megadrive")])
+        self.assertEqual([(source, target) for source, target, _merge in outcome.merged],
+                         [("md", "megadrive"), ("SFC", "snes")])
+        self.assertEqual(self.folders(), ["gameboy", "megadrive", "nes", "snes", "snesh"])
+        self.assertEqual(sorted(path.name for path in (self.roms / "megadrive").iterdir()),
+                         ["Sonic (USA) [md].gen", "Sonic (USA).gen"])
+        self.assertEqual(sorted(path.name for path in (self.roms / "snes").iterdir()),
+                         ["Game (USA).sfc", "Other (USA).sfc"])
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual((rows["megadrive"].state, rows["megadrive"].files), ("current", 2))
+        self.assertEqual((rows["snes"].state, rows["snes"].files), ("current", 2))
+
+    def test_a_merge_whose_rename_was_left_out_renames(self):
+        import workbench_db
+
+        outcome = workbench_db.run_normalize(self.plan(), [False, True, False])  # only md
+        self.assertEqual(outcome.renamed, [("md", "megadrive")])
+        self.assertEqual(self.folders(), ["SFC", "gameboy", "genesis", "megadrive", "nes", "snes", "snesh"])
+
+    def test_nothing_to_do(self):
+        import workbench_db
+
+        workbench_db.run_normalize(self.plan())
+        plan = self.plan()
+        self.assertEqual(plan.steps, [])
+
+    def test_v_in_the_window_asks_and_normalizes(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        with mock.patch.object(window, "ask", return_value=(True, [True, True, False])) as ask, \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window._normalize_key()
+            self.finish(window)
+            self.finish(window)
+        self.assertEqual(ask.call_args.kwargs["choices"][2], ("SFC \u2192 snes (merge)", True))
+        self.assertTrue(info.call_args.args[1].startswith("1 folder(s) renamed, 1 merged."))
+        self.assertEqual(self.folders(), ["SFC", "gameboy", "megadrive", "nes", "snes", "snesh"])
+        self.assertIn("megadrive", window.overview_panel.rows)
+
+    def test_cancel_in_the_window_changes_nothing(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        with mock.patch.object(window, "ask", return_value=(False, [False, False, False])):
+            window._normalize_key()
+            self.finish(window)
+        self.assertEqual(window.status.get(), "Normalizing cancelled.")
+        self.assertEqual(self.folders(), ["SFC", "gameboy", "genesis", "md", "nes", "snes", "snesh"])
+
+
+class NormalizeTerminalTests(OverviewTerminalBase):
+
+    async def test_v_in_the_terminal_asks_and_normalizes(self):
+        import workbench_db
+
+        (self.roms / "SFC").mkdir()
+        (self.roms / "SFC" / "Other (USA).sfc").write_bytes(b"o")
+        (self.roms / "genesis").mkdir()
+        (self.roms / "genesis" / "Sonic (USA).gen").write_bytes(b"s")
+        workbench_db.scan_all(self.roms)
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("v")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.ChoiceScreen)
+            self.assertIn("2 folder(s) can get the standard name", str(app.screen.query_one("#question-text").render()))
+            app.screen.query_one("#answer-0").press()
+            await self.settle(app, pilot)
+            await self.settle(app, pilot)
+            self.assertIn("1 folder(s) renamed, 1 merged.", str(app.screen.query_one("#question-text").render()))
+        self.assertEqual(sorted(path.name for path in self.roms.iterdir() if not path.name.startswith(".")),
+                         ["megadrive", "nes", "snes"])
+
+
 class DuplicateMediaTests(OverviewWindowBase):
     """Clean up, third step: of several media of a game in one category, the one in downloaded_images stays."""
 

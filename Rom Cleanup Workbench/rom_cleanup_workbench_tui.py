@@ -529,12 +529,18 @@ class ChoiceScreen(QuestionScreen):
             with Horizontal(id="question-head"):
                 yield Static(ASCII_DOT if ascii_mode else "●", id="question-dot")
                 yield Static(self.title_text, id="question-title", markup=False)
-            with _QuestionScroll(id="question-scroll"):
+            many = len(self.choices) > 4
+            with _QuestionScroll(id="question-scroll", classes="with-many" if many else ""):
                 yield Static(self.message, id="question-text", markup=False)
+            boxes = []
             for index, (text, possible) in enumerate(self.choices):
                 box = DotSwitch(text, possible, id=f"choice-{index}", classes="question-choice", compact=True,
                                 disabled=not possible)
-                yield _plain_radio(box) if ascii_mode else box
+                boxes.append(_plain_radio(box) if ascii_mode else box)
+            if many:
+                yield VerticalScroll(*boxes, id="choice-scroll")
+            else:
+                yield from boxes
             with Horizontal(id="question-buttons", classes="after-choices"):
                 for index, label in enumerate(self.labels):
                     yield Button(label, id=f"answer-{index}", compact=True)
@@ -719,6 +725,7 @@ class OverviewScreen(Screen):
         Binding("j,J", "merge", show=False),
         Binding("f2", "rename", show=False),
         Binding("t,T", "system", show=False),
+        Binding("v,V", "normalize", show=False),
         Binding("i,I", "enrich", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
@@ -755,6 +762,7 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.scan_all"), id="overview-scan-all", compact=True)
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
+            yield Button(tr("normalize.button"), id="overview-normalize", compact=True)
             yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
                            DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
@@ -972,7 +980,7 @@ class OverviewScreen(Screen):
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
                    "overview-merge": self.action_merge, "overview-enrich": self.action_enrich,
-                   "overview-rename": self.action_rename}
+                   "overview-rename": self.action_rename, "overview-normalize": self.action_normalize}
         actions[event.button.id]()
 
     def _full(self) -> bool:
@@ -1055,6 +1063,12 @@ class OverviewScreen(Screen):
         self.merge_source = None
         self.app.rename_platform(self, platform)
 
+    def action_normalize(self) -> None:
+        """v or Normalize...: the platform folders onto the standard names of their systems."""
+        if not self.scanning:
+            self.merge_source = None
+            self.app.normalize(self)
+
     def action_system(self) -> None:
         """t: which system the highlighted platform holds, by hand."""
         platform = self.selected()
@@ -1076,7 +1090,7 @@ class OverviewScreen(Screen):
         self.scanning = scanning
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
-        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename",
+        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-normalize",
                           "#overview-enrich", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         self.query_one("#overview-cancel", Button).display = scanning
@@ -1670,6 +1684,8 @@ class WorkbenchApp(App):
     QuestionScreen.kind-warning #question-dot, QuestionScreen.kind-error #question-dot { color: #e5383b; }
     #question-title { width: 1fr; text-style: bold; }
     #question-scroll { height: auto; max-height: 70vh; }
+    #question-scroll.with-many { max-height: 35vh; }
+    #choice-scroll { height: auto; max-height: 35vh; }
     #question-text { margin: 1 0 1 2; }
     #question-input { margin: 0 0 1 2; }
     .question-choice { width: auto; height: 1; background: #111111; color: #ffffff; margin-left: 2; }
@@ -2840,6 +2856,58 @@ class WorkbenchApp(App):
 
         self._in_background(screen, lambda report: merge_plan(root, root / source, root / target, lambda done, total: report(
             tr("merge.checking", done=done, total=total), done, total)), planned)
+
+    def normalize(self, screen: OverviewScreen) -> None:
+        """A dry run in the background, one question with a check box per folder, then the renames and
+        merges in the background."""
+        from workbench_db import NormalizeOutcome, normalize_plan, run_normalize
+
+        title = tr("normalize.title")
+        root = self.collection_root
+        try:
+            config = self.config_loader()
+        except (OSError, ValueError) as error:
+            self.show_message("error", title, str(error))
+            return
+
+        def planned(plan, error) -> None:
+            if error is not None:
+                self.show_message("error", title, error)
+                return
+            if not plan.steps:
+                text = tr("normalize.nothing")
+                if plan.skipped:
+                    text += "\n\n" + tr("normalize.skipped", folders="\n".join(
+                        f"{folder}: {reason}" for folder, reason in plan.skipped))
+                self.show_message("info", title, text)
+                return
+
+            def answered(answer) -> None:
+                go, ticked = answer
+                if not go or not any(ticked) or self.deleting:
+                    screen.show_status(tr("normalize.cancelled"))
+                    return
+                self._in_background(screen, lambda report: run_normalize(plan, ticked, report),
+                                    lambda outcome, error: self._normalize_finished(
+                                        screen, outcome if error is None else NormalizeOutcome([], [], [], [error])))
+
+            self.push_screen(ChoiceScreen("warning", title, plan.message(),
+                                          (("normalize.go", True), ("settings.cancel", False)), False,
+                                          plan.choices()), answered)
+
+        screen.show_status(tr("normalize.checking"))
+        self._in_background(screen, lambda report: normalize_plan(root, config), planned)
+
+    def _normalize_finished(self, screen: OverviewScreen, outcome) -> None:
+        if self.screen is screen:
+            self.pop_screen()
+        message = outcome.message()
+        self._show_overview(message.split("\n")[0])
+        if outcome.errors:
+            self.had_errors = True
+            self.show_message("warning", tr("normalize.title"), message)
+        else:
+            self.show_message("info", tr("normalize.title"), message)
 
     def assign_system(self, screen: OverviewScreen, platform: str) -> None:
         """Asks which system the platform holds; empty: recognized by the folder's name again."""

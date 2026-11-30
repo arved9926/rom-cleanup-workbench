@@ -700,8 +700,9 @@ class OverviewPanel:
         heading.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.full = tk.BooleanVar(frame, False)
         self.buttons = []
-        # Packed from the right: on screen Open, Scan, Scan all, Merge, Rename, Enrich.
-        for key, command in (("overview.enrich", window._enrich_key), ("overview.rename", window._rename_key),
+        # Packed from the right: on screen Open, Scan, Scan all, Merge, Rename, Normalize, Enrich.
+        for key, command in (("overview.enrich", window._enrich_key), ("normalize.button", window._normalize_key),
+                             ("overview.rename", window._rename_key),
                              ("overview.merge", window._merge_key), ("overview.scan_all", window.scan_all),
                              ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
                              ("overview.open", self.open)):
@@ -1682,7 +1683,7 @@ class ReviewWindow:
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
             "n": self._no_games_key, "g": self.toggle_report, "w": self._write_key,
             "e": self._edit_key, "z": self.toggle_compact,
-            "j": self._merge_key, "i": self._enrich_key, "t": self._system_key,
+            "j": self._merge_key, "i": self._enrich_key, "t": self._system_key, "v": self._normalize_key,
         }
         for key, action in keys.items():
             for variant in (key, key.upper()):
@@ -2796,6 +2797,52 @@ class ReviewWindow:
         self.overview_panel.rows[folder] = new_row
         self.overview_panel._fill()
         self.status.set(message)
+
+    def _normalize_key(self) -> None:
+        """v or Normalize... in the overview: brings the platform folders onto the standard names of their
+        systems, after a dry run and one question with a check box per folder."""
+        from workbench_db import normalize_plan, run_normalize
+
+        if not self._overview_keys_work() or self._batch is not None or self._busy is not None:
+            return
+        self._merge_source = None
+        root, config, title = self.collection_root, self.config_loader(), tr("normalize.title")
+
+        def planned(plan, error) -> None:
+            self.status.set("")
+            if error is not None:
+                messagebox.showerror(title, error, parent=self.root)
+                return
+            if not plan.steps:
+                text = tr("normalize.nothing")
+                if plan.skipped:
+                    text += "\n\n" + tr("normalize.skipped", folders="\n".join(
+                        f"{folder}: {reason}" for folder, reason in plan.skipped))
+                messagebox.showinfo(title, text, parent=self.root)
+                return
+            go, ticked = self.ask("warning", title, plan.message(), (("normalize.go", True), ("settings.cancel", False)),
+                                  False, choices=plan.choices())
+            if not go or not any(ticked):
+                self.status.set(tr("normalize.cancelled"))
+                return
+            self._in_background(lambda report: run_normalize(plan, ticked, report), done, writing=True)
+
+        def done(outcome, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                messagebox.showerror(title, error, parent=self.root)
+            else:
+                message = outcome.message()
+                if outcome.errors:
+                    self.had_errors = True
+                    messagebox.showwarning(title, message, parent=self.root)
+                else:
+                    messagebox.showinfo(title, message, parent=self.root)
+                self.status.set(message.split("\n")[0])
+            self.show_overview()
+
+        self.status.set(tr("normalize.checking"))
+        self._in_background(lambda report: normalize_plan(root, config), planned)
 
     def _rename_key(self) -> None:
         """F2 or Rename... in the overview: asks for the new name, then for the go-ahead, and renames."""
