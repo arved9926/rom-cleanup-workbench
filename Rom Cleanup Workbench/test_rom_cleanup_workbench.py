@@ -4198,7 +4198,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Title (Japan).bin")
         window = self.open_window()
         texts = [widget.cget("text") for widget in window.bottom_row.pack_slaves()]
-        self.assertIn("Ausführen...", texts)
+        self.assertIn("Bereinigen...", texts)
         self.assertIn("Dateinamen filtern:", texts)
         self.assertEqual(window.tree.heading("hint", "text"), "Hinweis")
         self.assertIn("Zum Löschen: 1 Datei(en)", window.status.get())
@@ -4215,11 +4215,12 @@ class ReviewWindowTests(RedundanzTestCase):
                 self.assertEqual(window.tree.item("g0", "text"), "Title")
                 window.root.destroy()
 
-    def test_delete_button_is_called_proceed(self):
+    def test_delete_button_is_called_clean_up_and_there_is_no_close_button(self):
         window = self.open_window()
         texts = [widget.cget("text") for widget in window.bottom_row.pack_slaves() if widget.winfo_class() == "TButton"]
-        self.assertIn("Proceed...", texts)
+        self.assertIn("Clean up...", texts)
         self.assertNotIn("Delete...", texts)
+        self.assertNotIn("Close", texts)  # Esc or q close the window
 
     def test_chosen_view_shows_a_red_dot_in_a_visible_ring(self):
         window = self.open_window()
@@ -4446,7 +4447,7 @@ class ReviewWindowTests(RedundanzTestCase):
                       window.review.confirm_message(*window._scope_flags()))
         window._choose_scope(0)
         self.assertEqual(window.scope.get(), "marked")
-        self.assertEqual(titles_of(window), ["Clear", "Gone"])
+        self.assertEqual(titles_of(window), ["Clear"])  # Gone has a view of its own
 
     def test_first_start_shows_the_marked_games_with_their_problems(self):
         self.write("Clear (USA).bin")
@@ -4522,10 +4523,14 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Clear (USA).bin")
         self.write("Clear (Japan).bin")
         self.write("Problem (USA).zip", b"not a zip")
+        self.write("Other (USA).bin")
+        self.write("Other (Japan).bin")
         review = rf.Review(self.scan(), self.config)
         self.assertNotIn("Not shown", review.confirm_message())
         self.assertNotIn("Not shown", review.confirm_message(True))
-        self.assertIn("Not shown", review.confirm_message(False, "Clear"))
+        message = review.confirm_message(False, "Clear")
+        self.assertIn("Not shown: 1 file(s)", message)  # Other's; Problem is named as removed completely
+        self.assertIn("No file remains for 1 game(s): Problem", message)
 
     def write_three_games(self):
         for game in ("Alpha", "Beta", "Gamma"):
@@ -4563,7 +4568,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Clear (USA).bin")
         self.write("Problem A (USA).zip", b"not a zip")
         self.write("Problem B (USA).zip", b"not a zip")
-        window = self.open_window()
+        window = self.open_window(scope="removed")  # nothing of the problems remains
         self.assertEqual(window.tree.get_children(), ("g1", "g2s", "g2"))
         self.assertIn("striped", window.tree.item("g2", "tags"))
 
@@ -5674,6 +5679,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
     async def test_list_shows_games_sections_sizes_and_notes(self):
         app = self.app_for({
             "Title (USA).bin": b"x" * 3000, "Title (Japan).bin": b"x" * 3000, "Other (USA) (Hack).bin": b"x" * 10,
+            "Other (Europe).bin": b"y" * 10,  # something of Other remains: it stands in "To delete"
         })
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
@@ -5690,7 +5696,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(" ".join(proto[2].split()), "Deleted according to delete keyword (Hack) - as requested")
             self.assertIn("Showing: 2 of 2 games", self.text(app, "#status"))
             self.assertEqual(self.text(app, "#info"), f"Platform: {app.directory.name}")
-            self.assertEqual(len(app.files), 3)
+            self.assertEqual(len(app.files), 4)
 
     async def test_brackets_in_file_names_are_shown_literally(self):
         app = self.app_for({"Title [!] (USA).bin": b"a", "Title [b1] (Japan).bin": b"b"})
@@ -9898,7 +9904,7 @@ SUMMARY_GAMELIST = """<?xml version="1.0"?>
 
 
 class GameSummaryTests(unittest.TestCase):
-    """Rating, players and release year in the note of a game's heading row."""
+    """Rating (stars), players and release year: columns of their own in a game's heading row."""
 
     def test_summary_and_note(self):
         import workbench_view
@@ -9911,18 +9917,26 @@ class GameSummaryTests(unittest.TestCase):
         usa, japan = entry("A (USA).nes"), entry("A (Japan).nes")
         result = mock.Mock(keep=[usa], marked=[japan], title="A", problems=[])
         info = {"A (USA).nes": {"kind": "game", "rating": 0.9, "players": "1-2", "release_date": "1991-03-15"}}
-        self.assertEqual(workbench_view.game_summary(result, info), "★ 4.5 · 1-2 players · 1991")
-        self.assertEqual(workbench_view.game_summary(result, info, ascii=True), "* 4.5 - 1-2 players - 1991")
+        self.assertEqual(workbench_view.game_facts(result, info),
+                         {"rating": "★★★★½", "players": "1-2", "year": "1991"})
+        self.assertEqual(workbench_view.game_facts(result, info, ascii=True)["rating"], "****+")
+        self.assertEqual(workbench_view.fact_columns(info), ["rating", "players", "year"])
         info["A (USA).nes"].update(rating=0, players=None)  # 0 is no rating
-        self.assertEqual(workbench_view.game_summary(result, info), "1991")
+        self.assertEqual(workbench_view.game_facts(result, info), {"rating": "", "players": "", "year": "1991"})
+        self.assertEqual(workbench_view.fact_columns(info), ["year"])
         result.problems = ["Tie"]
-        self.assertEqual(workbench_view.heading_note(result, info), "Tie; 1991")
-        self.assertEqual(workbench_view.heading_note(result, {}), "Tie")
+        self.assertEqual(workbench_view.heading_note(result, info), "Tie")  # the facts have columns of their own
         # without information for the kept file: that of a marked one
-        self.assertEqual(workbench_view.game_summary(result, {"A (Japan).nes": {"kind": "game", "players": "2"}}),
-                         "2 players")
-        self.assertEqual(workbench_view.game_summary(result, {"A (USA).nes": {"kind": "no_game", "players": "2"}}),
-                         "")
+        self.assertEqual(workbench_view.game_facts(result, {"A (Japan).nes": {"kind": "game", "players": "2"}}),
+                         {"rating": "", "players": "2", "year": ""})
+        self.assertEqual(workbench_view.game_facts(result, {"A (USA).nes": {"kind": "no_game", "players": "2"}}),
+                         {"rating": "", "players": "", "year": ""})
+
+    def test_stars_side_by_side_in_half_steps(self):
+        import workbench_view
+
+        self.assertEqual([workbench_view.stars(value) for value in (None, 0, 0.04, 0.1, 0.4, 0.45, 1, 1.2)],
+                         ["", "", "½", "½", "★★", "★★½", "★" * 5, "★" * 5])
 
 
 class CompactListTests(OverviewWindowBase):
@@ -9947,7 +9961,11 @@ class CompactListTests(OverviewWindowBase):
     def test_only_game_names_and_the_note(self):
         window = self.opened()
         alpha = next(row for row, result in window._games.items() if result.title == "Alpha")
-        self.assertEqual(window.tree.set(alpha, "hint"), "★ 4.5 · 1-2 players · 1991")
+        self.assertEqual(window.tree.set(alpha, "hint"), "")
+        self.assertEqual([window.tree.set(alpha, column).strip() for column in ("rating", "players", "year")],
+                         ["★★★★½", "1-2", "1991"])
+        self.assertEqual(window.tree["displaycolumns"], ("size", "rating", "players", "year", "hint"))
+        self.assertEqual(str(window.tree.column("players", "anchor")), "e")
         self.assertTrue(window.tree.item(alpha, "open"))
         self.assertTrue(any(row.endswith("s") for row in window.tree.get_children()))  # the dividing lines
         window.toggle_compact()
@@ -9987,7 +10005,9 @@ class CompactTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             table = app.query_one("#games")
             alpha = next(key for key, result in app._games.items() if result.title == "Alpha")
-            self.assertIn("★ 4.5 · 1-2 players · 1991", table.get_row(alpha)[2].text)
+            row = table.get_row(alpha)
+            self.assertEqual([cell.text.strip() for cell in row[3:6]], ["★★★★½", "1-2", "1991"])
+            self.assertTrue(row[4].right)  # right-aligned, the dashes before
             await pilot.press("z")
             await pilot.pause()
             keys = app._keys()

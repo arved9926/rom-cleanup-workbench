@@ -154,8 +154,9 @@ class DashLine:
     the width the column has. str() gives the text, as for the other cells.
     """
 
-    def __init__(self, text: str = ""):
+    def __init__(self, text: str = "", right: bool = False):
         self.text = text
+        self.right = right  # the dashes before the text: rating, players and year stand right-aligned
 
     def __str__(self) -> str:
         return self.text.strip()
@@ -167,8 +168,9 @@ class DashLine:
     def __rich_console__(self, console, options):
         width = options.max_width
         if cell_len(self.text) <= width or options.no_wrap:
-            line = Text(self.text, style="bold", no_wrap=True, overflow="crop")
-            line.append("-" * max(0, width - cell_len(self.text)), style="bold")
+            dashes = "-" * max(0, width - cell_len(self.text))
+            line = Text(dashes if self.right else self.text, style="bold", no_wrap=True, overflow="crop")
+            line.append(self.text if self.right else dashes, style="bold")
             line.truncate(width)
             yield line
             return
@@ -1940,8 +1942,9 @@ class WorkbenchApp(App):
         if present != keys:
             for key in present:
                 table.remove_column(ColumnKey(key))
-            for key in keys:
-                table.add_column(_cell(tr(f"window.column.{key}")), key=key)
+            for key in keys:  # rating, players and year right-aligned, one below the other
+                justify = "right" if key in ("rating", "players", "year") else "left"
+                table.add_column(_cell(tr(f"window.column.{key}"), justify=justify), key=key)
         self._show_sort_arrow()
         if not keys:
             table.title_width, table.extra_widths = 0, {}
@@ -1980,13 +1983,13 @@ class WorkbenchApp(App):
 
     def _fill_table(self) -> None:
         from workbench_genres import list_label
-        from workbench_view import file_notes, game_genre, game_heading, genre_of, heading_note
+        from workbench_view import fact_columns, file_notes, game_facts, game_genre, game_heading, genre_of, heading_note
 
         table = self.query_one("#games", GameTable)
         table.clear()
         # The name from the gamelist.xml is the game's: it stands in the heading, not in a column.
         genred = any(list_label(genre_of(info)) for info in self.game_info.values())
-        extras = ["genre"] if genred else []
+        extras = fact_columns(self.game_info) + (["genre"] if genred else [])
         self._show_extra_columns(extras)
         blank = ("",) * len(extras)
         self.files = {}
@@ -2004,7 +2007,9 @@ class WorkbenchApp(App):
             heading = game_heading(result, self.game_info)
             cells = (DashLine(f" {heading} "), DashLine(), DashLine(f" {note} " if note else ""))
             genre = list_label(game_genre(result, self.game_info))
-            more = tuple(DashLine(f" {genre} " if key == "genre" and genre else "") for key in extras)
+            facts = game_facts(result, self.game_info, self.ascii)
+            more = tuple(DashLine(f" {genre} " if genre else "") if key == "genre"
+                         else DashLine(f" {facts[key]} " if facts[key] else "", right=True) for key in extras)
             rows.append((cells + more, f"g{game_index}"))
             # Kept files green, marked files red, as in the window; with 16 colors the ANSI ones.
             keep_color, marked_color = ("#00aa00", "#ff5555") if self.colors16 else ("#3fb950", "#ff6b6b")

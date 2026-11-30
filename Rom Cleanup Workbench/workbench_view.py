@@ -265,31 +265,56 @@ def game_heading(result, info_by_rom: dict) -> str:
     return result.title
 
 
-def game_summary(result, info_by_rom: dict, ascii: bool = False) -> str:
-    """The short information in the note of a game's heading row: rating, players, release year
-    ("★ 4.5 · 1-2 Spieler · 1991"), from the first of its files (kept ones first) that has any."""
+FACT_COLUMNS = ("rating", "players", "year")  # columns of their own in the list, where a platform has them
+
+
+def stars(rating, ascii: bool = False) -> str:
+    """The rating (0 to 1) as stars side by side, in half steps: 0.9 is "★★★★½"; "" without one."""
+    if not isinstance(rating, (int, float)) or rating <= 0:
+        return ""
+    halves = max(1, min(10, int(rating * 10 + 0.5)))  # any rating is at least half a star
+    full, half = divmod(halves, 2)
+    return ("*" if ascii else "★") * full + (("+" if ascii else "½") if half else "")
+
+
+def game_facts(result, info_by_rom: dict, ascii: bool = False) -> dict[str, str]:
+    """Rating (as stars), players and release year of a game, for its heading row: from the first of
+    its files (kept ones first) that has any; empty texts where nothing is known."""
     for entry in result.keep + result.marked:
         info = info_by_rom.get(entry.path.name)
         if not info or info.get("kind") != "game":
             continue
-        parts = []
-        rating = info.get("rating")
-        if isinstance(rating, (int, float)) and rating > 0:
-            parts.append(f"{'*' if ascii else '★'} {round(rating * 5, 1):g}")
-        players = " ".join(str(info.get("players") or "").split())
-        if players:
-            parts.append(tr("game.list_players", players=players))
         year = str(info.get("release_date") or "")[:4]
-        if len(year) == 4 and year.isdigit():
-            parts.append(year)
-        if parts:
-            return (" - " if ascii else " · ").join(parts)
-    return ""
+        facts = {"rating": stars(info.get("rating"), ascii),
+                 "players": " ".join(str(info.get("players") or "").split()),
+                 "year": year if len(year) == 4 and year.isdigit() else ""}
+        if any(facts.values()):
+            return facts
+    return dict.fromkeys(FACT_COLUMNS, "")
 
 
-def heading_note(result, info_by_rom: dict, ascii: bool = False) -> str:
-    """The note of a game's heading row: its problems first, then rating, players and year."""
-    return "; ".join([*result.problems, *filter(None, [game_summary(result, info_by_rom, ascii)])])
+def fact_columns(info_by_rom: dict) -> list[str]:
+    """The fact columns the list shows: those for which at least one game of the platform has a value."""
+    shown = []
+    for column in FACT_COLUMNS:
+        for info in info_by_rom.values():
+            if info.get("kind") != "game":
+                continue
+            if column == "rating" and stars(info.get("rating")):
+                break
+            if column == "players" and str(info.get("players") or "").strip():
+                break
+            if column == "year" and str(info.get("release_date") or "")[:4].isdigit():
+                break
+        else:
+            continue
+        shown.append(column)
+    return shown
+
+
+def heading_note(result, info_by_rom: dict | None = None, ascii: bool = False) -> str:
+    """The note of a game's heading row: its problems (rating, players and year have columns of their own)."""
+    return "; ".join(result.problems)
 
 
 def file_notes(entry, info_by_rom: dict) -> list:

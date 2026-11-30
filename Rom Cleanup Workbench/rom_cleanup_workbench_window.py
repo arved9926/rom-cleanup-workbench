@@ -1267,12 +1267,13 @@ class ReviewWindow:
         self.start_analysis(rescan=rescan, full=full)
 
     def _refresh_overview_button(self) -> None:
-        if self.collection_root is not None and self.overview_panel is None:
-            if not self.overview_button.winfo_ismapped():
-                neighbour = self.settings_button if self.settings_button.winfo_manager() else self.folder_button
-                self.overview_button.pack(side="right", padx=(0, 8), before=neighbour)
-        else:
-            self.overview_button.pack_forget()
+        """A platform of a collection shows Overview, the overview and a folder on its own Folder..."""
+        shown, hidden = self.overview_button, self.folder_button
+        if self.collection_root is None or self.overview_panel is not None:
+            shown, hidden = hidden, shown
+        hidden.pack_forget()
+        if not shown.winfo_manager():
+            shown.pack(side="right", after=self.reanalyze_button)
 
     def close_folder_panel(self) -> None:
         if self.folder_panel is None:
@@ -1477,15 +1478,16 @@ class ReviewWindow:
         self.status_label = ttk.Label(self.root, textvariable=self.status, style=_HIGHLIGHT_STYLE, padding=8)
         self.status_label.pack(side="bottom", fill="x")
         self.status_label.bind("<Configure>", lambda event: self.status_label.configure(wraplength=event.width - 16))
-        self.close_button = ttk.Button(bottom, text=tr("window.button.close"), command=self.close)
-        self.close_button.pack(side="right")
-        # "Proceed": Besides deleting, the button also confirms the suspected save files.
+        # No Close button: Esc or q close the window (in a platform of a collection: twice).
+        # "Clean up": Besides deleting, the button also confirms the suspected save files.
         proceed = ttk.Button(bottom, text=tr("window.button.proceed"), command=self.confirm_delete)
-        proceed.pack(side="right", padx=8)
-        reanalyze = ttk.Button(bottom, text=tr("window.button.reanalyze"), command=self.reanalyze)
-        reanalyze.pack(side="right")
+        proceed.pack(side="right")
+        reanalyze = self.reanalyze_button = ttk.Button(bottom, text=tr("window.button.reanalyze"),
+                                                       command=self.reanalyze)
+        reanalyze.pack(side="right", padx=8)
+        # In a platform of a collection the overview chooses the folders: Overview takes Folder's place.
         folder = self.folder_button = ttk.Button(bottom, text=tr("window.button.folder"), command=self.choose_directory)
-        folder.pack(side="right", padx=8)
+        folder.pack(side="right")
         self.overview_button = ttk.Button(bottom, text=tr("window.button.overview"), command=self.show_overview)
         self.settings_button = ttk.Button(bottom, text=tr("window.button.settings"), command=self.toggle_settings)
         if self.config_file is not None:
@@ -1520,7 +1522,8 @@ class ReviewWindow:
         # "hint" stays the first value of every row; only the display puts the size before it.
         # "title" (the name from the gamelist.xml) is shown only where a platform has information.
         self.tree = ttk.Treeview(
-            self.list_frame, columns=("hint", "size", "genre"), displaycolumns=("size", "hint"),
+            self.list_frame, columns=("hint", "size", "genre", "rating", "players", "year"),
+            displaycolumns=("size", "hint"),
             selectmode="extended",
         )
         self.tree.heading("#0", text=tr("window.column.file"), anchor="w")
@@ -1530,6 +1533,10 @@ class ReviewWindow:
         self.tree.heading("genre", text=tr("window.column.genre"), anchor="w", command=self.toggle_genre_sort)
         self.tree.heading("#0", command=lambda: self.sort_list("name"))
         self.tree.column("genre", width=200, stretch=False)
+        # Rating, players and year of a game, right-aligned so that they stand one below the other.
+        for column in ("rating", "players", "year"):
+            self.tree.heading(column, text=tr(f"window.column.{column}") + _CELL_GAP, anchor="e")
+            self.tree.column(column, width=80, anchor="e", stretch=False)
         self.tree.column("#0", width=560, stretch=True)
         self.tree.column("size", anchor="e", stretch=False)
         self.tree.column("hint", width=500, stretch=True)
@@ -2019,12 +2026,12 @@ class ReviewWindow:
                 self._striped.add(group_id)
             if index and not compact:  # only the names: one game below the other, without lines
                 self.tree.insert(
-                    "", "end", group_id + _SEPARATOR_SUFFIX, text=_LINE_TEXT, values=(_LINE_TEXT,) * 3,
+                    "", "end", group_id + _SEPARATOR_SUFFIX, text=_LINE_TEXT, values=(_LINE_TEXT,) * 6,
                     tags=("separator",),
                 )
             self.tree.insert(
                 "", "end", group_id, text=self._heading(result), open=not compact,
-                values=(self._heading_note(result), "", self._genre_label(result)),
+                values=(self._heading_note(result), "", self._genre_label(result), *self._facts(result)),
                 tags=self._tags(group_id, "problem" if result.problems else "game"),
             )
             self._fill_group(result)
@@ -2072,6 +2079,8 @@ class ReviewWindow:
         # k and x may change the first kept file, and with it the name and the information
         self.tree.item(group_id, text=self._heading(result))
         self.tree.set(group_id, "hint", self._heading_note(result))
+        for column, value in zip(("rating", "players", "year"), self._facts(result)):
+            self.tree.set(group_id, column, value)
         self.tree.delete(*self.tree.get_children(group_id))
         if result.keep:
             section = self.tree.insert(
@@ -2097,6 +2106,13 @@ class ReviewWindow:
         from workbench_view import heading_note
 
         return heading_note(result, self._game_info)
+
+    def _facts(self, result) -> tuple[str, str, str]:
+        """Rating (stars), players and year of the game, each with the gap before the next column."""
+        from workbench_view import game_facts
+
+        facts = game_facts(result, self._game_info)
+        return tuple(facts[column] + _CELL_GAP if facts[column] else "" for column in ("rating", "players", "year"))
 
     def _compact_changed(self) -> None:
         """Only the game names, or the files too; the highlighted game stays highlighted."""
@@ -2137,7 +2153,7 @@ class ReviewWindow:
         tags = (tag, "moved") if entry.moved else (tag,)
         self.tree.insert(
             parent, "end", self._file_ids[id(entry)], text=f"{sign} {entry.path.name}",
-            values=("; ".join(notes), format_kb(entry.size()) + _CELL_GAP, ""),
+            values=("; ".join(notes), format_kb(entry.size()) + _CELL_GAP, "", "", "", ""),
             tags=self._tags(group_id, *tags),
         )
 
@@ -2155,6 +2171,17 @@ class ReviewWindow:
             width = min(max(font.measure(text) for text in genres + [tr("window.column.genre") + " ▲"]) + 24, 320)
             self.tree.column("genre", width=width, minwidth=width // 2)
             shown.append("genre")
+        # Rating, players and year where the platform knows them, as wide as their texts.
+        from workbench_view import FACT_COLUMNS, fact_columns, game_facts
+
+        facts = fact_columns(self._game_info)
+        if facts and self.review is not None:
+            values = [game_facts(result, self._game_info) for result in self.review.results]
+            for column in facts:
+                texts = [value[column] for value in values] + [tr(f"window.column.{column}")]
+                width = max(font.measure(text + _CELL_GAP) for text in texts) + 16
+                self.tree.column(column, width=width, minwidth=width)
+            shown += [column for column in FACT_COLUMNS if column in facts]
         # Before the notes: long notes run past the right edge here (the terminal version wraps them instead).
         self.tree.configure(displaycolumns=(*shown, "hint"))
         self._show_sort_arrow()
@@ -2947,7 +2974,6 @@ class ReviewWindow:
                                    else ["!disabled"])
         self.folder_button.state(["disabled"] if self._questions or self.folder_panel or self.settings_panel
                                  else ["!disabled"])
-        self.close_button.state(["disabled"] if self._questions else ["!disabled"])
 
     def run(self) -> int:
         directory = self.directory
