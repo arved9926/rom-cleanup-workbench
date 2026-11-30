@@ -1534,8 +1534,9 @@ class ReviewWindow:
         self.tree.heading("#0", command=lambda: self.sort_list("name"))
         self.tree.column("genre", width=200, stretch=False)
         # Rating, players and year of a game, right-aligned so that they stand one below the other.
-        for column in ("rating", "players", "year"):
-            self.tree.heading(column, text=tr(f"window.column.{column}") + _CELL_GAP, anchor="e")
+        for column in ("rating", "players", "year"):  # a click sorts by it, a second one by name again
+            self.tree.heading(column, text=tr(f"window.column.{column}") + _CELL_GAP, anchor="e",
+                              command=lambda column=column: self.toggle_sort(column))
             self.tree.column(column, width=80, anchor="e", stretch=False)
         self.tree.column("#0", width=560, stretch=True)
         self.tree.column("size", anchor="e", stretch=False)
@@ -1792,7 +1793,8 @@ class ReviewWindow:
 
     def delete_unused_media(self, directory) -> bool:
         """Finds the media files nothing uses, asks, then deletes them. Returns whether any were deleted."""
-        from workbench_db import delete_unused_media, unused_media, unused_media_question
+        from workbench_db import (delete_unused_media, no_unused_media_message, unused_media,
+                                  unused_media_question)
 
         directory = Path(directory)
         title = tr("media.unused_title")
@@ -1802,7 +1804,7 @@ class ReviewWindow:
             messagebox.showerror(title, str(error), parent=self.root)
             return False
         if not unused:
-            messagebox.showinfo(title, tr("media.unused_none", platform=directory.name), parent=self.root)
+            messagebox.showinfo(title, no_unused_media_message(directory), parent=self.root)
             return False
         if not messagebox.askyesno(title, unused_media_question(directory.name, unused), icon="warning",
                                    default="no", parent=self.root):
@@ -2019,6 +2021,10 @@ class ReviewWindow:
             from workbench_view import game_genre
 
             visible.sort(key=lambda result: sort_key(game_genre(result, self._game_info)))  # stable: names stay in order
+        elif self.list_sort != "name" and self._sorted_by(self.list_sort):
+            from workbench_view import fact_sort_key
+
+            visible.sort(key=lambda result: fact_sort_key(self.list_sort, result, self._game_info))
         compact = self.compact.get()
         for index, result in enumerate(visible):
             group_id = self._group_ids[id(result)]
@@ -2190,7 +2196,14 @@ class ReviewWindow:
         return "genre" in self.tree["displaycolumns"]
 
     def _sorted_by_genre(self) -> bool:
-        return self.list_sort == "genre" and self._genre_shown()
+        return self._sorted_by("genre")
+
+    def _sortable_shown(self) -> list[str]:
+        """The columns the list can be sorted by that the platform shows: genre, rating, players, year."""
+        return [column for column in ("genre", "rating", "players", "year") if column in self.tree["displaycolumns"]]
+
+    def _sorted_by(self, column: str) -> bool:
+        return self.list_sort == column and column in self._sortable_shown()
 
     def _genre_label(self, result) -> str:
         from workbench_genres import list_label
@@ -2199,22 +2212,36 @@ class ReviewWindow:
         return list_label(game_genre(result, self._game_info))
 
     def _show_sort_arrow(self) -> None:
-        genre = self._sorted_by_genre()
-        self.tree.heading("genre", text=tr("window.column.genre") + (" ▲" if genre else ""))
-        self.tree.heading("#0", text=tr("window.column.file") + ("" if genre or not self._genre_shown() else " ▲"))
+        shown = self._sortable_shown()
+        active = self.list_sort if self.list_sort in shown else "name"
+        self.tree.heading("genre", text=tr("window.column.genre") + (" ▲" if active == "genre" else ""))
+        for column in ("rating", "players", "year"):
+            self.tree.heading(column, text=tr(f"window.column.{column}") + (" ▼" if column in ("rating", "players")
+                                                                            and active == column else
+                                                                            " ▲" if active == column else "")
+                              + _CELL_GAP)
+        self.tree.heading("#0", text=tr("window.column.file") + (" ▲" if shown and active == "name" else ""))
 
     def toggle_genre_sort(self) -> None:
-        self.sort_list("name" if self.list_sort == "genre" else "genre")
+        self.toggle_sort("genre")
+
+    def toggle_sort(self, column: str) -> None:
+        """A click on Genre, Rating, Players or Year: sorts by it; a second click sorts by name again."""
+        self.sort_list("name" if self.list_sort == column else column)
 
     def sort_list(self, order: str) -> None:
-        """Games by name (the rules' order) or by genre; remembered for the next start."""
-        if self.review is None or self._list_locked() or not self._genre_shown():
+        """Games by name (the rules' order), by genre, rating, players or year; remembered for the next start."""
+        shown = self._sortable_shown()
+        if self.review is None or self._list_locked() or not shown or (order != "name" and order not in shown):
             return
         self.list_sort = order
         save_list_sort(self.settings_path, order)
         self._show_sort_arrow()
         self._show_all_groups()
-        self.status.set(tr("window.sorted_by_genre" if order == "genre" else "window.sorted_by_name"))
+        if order in ("name", "genre"):
+            self.status.set(tr(f"window.sorted_by_{order}"))
+        else:
+            self.status.set(tr("window.sorted_by_column", column=tr(f"window.column.{order}")))
 
     @staticmethod
     def _is_separator(row: str) -> bool:

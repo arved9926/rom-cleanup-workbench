@@ -713,7 +713,9 @@ class OverviewScreen(Screen):
             yield Static(tr("overview.title"), id="overview-title", markup=False)
             yield Static(tr("window.folder", directory=self.root_folder), id="overview-folder", markup=False)
         yield ShortKeys("overview", id="overview-keys")
-        table = DataTable(id="overview-table", cursor_type="row", zebra_stripes=False)
+        # No padding of its own: every cell carries a space on either side, so that the first heading line
+        # can run on from one column into the next (Delete and Metadata above two columns each).
+        table = DataTable(id="overview-table", cursor_type="row", zebra_stripes=False, cell_padding=0)
         yield table
         with Horizontal(id="overview-buttons"):
             yield Button(tr("overview.open"), id="overview-open", compact=True)
@@ -770,37 +772,46 @@ class OverviewScreen(Screen):
         self._fill()
 
     def _show_sort_arrow(self) -> None:
+        """The two heading lines: Delete and Metadata in the middle above their two columns, then the
+        column names, those of numbers right-aligned like the numbers below them."""
         table = self.query_one("#overview-table", DataTable)
-        arrow = " v" if self.sort_descending else " ^"
-        if not getattr(self.app, "ascii", False):
-            arrow = " ▼" if self.sort_descending else " ▲"
+        ascii_only = getattr(self.app, "ascii", False)
+        arrow = (" v" if self.sort_descending else " ^") if ascii_only else (" ▼" if self.sort_descending else " ▲")
         labels = {column: tr(f"overview.{column}") + (arrow if column == self.sort_column else "")
-                  for column in (*self._SORTABLE, "last_scan", "state")}
-        # The first line: the shared name above two columns, with a line to the end of the second.
-        line = "-" if getattr(self.app, "ascii", False) else "─"
+                  for column in self._COLUMNS}
+        widths = self._column_widths(self.visible())
+        line = "-" if ascii_only else "─"
         tops = {}
         for key, (first, second) in self._GROUPS:
-            name = tr(key)
-            # As wide as the column will be: the line above the total is 2 wider than heading and cells.
-            widths = [max([cell_len(labels[column]), cell_len(tr(f"overview.{column}")) + 2]
-                          + [cell_len(str(cell)) + 2 for cell in self._column_cells(column)])
-                      for column in (first, second)]
-            widths[0] = max(widths[0], cell_len(name))
-            tops[first] = name + " " + line * (widths[0] - cell_len(name) - 1) if widths[0] > cell_len(name) else name
-            tops[second] = line * widths[1]
+            # The table has no padding of its own (see compose): the line runs on across both columns.
+            tops[first], tops[second] = _group_heading(tr(key), widths[first] + 2, widths[second] + 2, line)
         for column, label in labels.items():
-            top = tops.get(column, "")
             column_object = table.columns[column]  # a ColumnKey equals its text
-            column_object.label = Text(top + "\n" + label)
-            column_object.content_width = max(column_object.content_width, cell_len(top), cell_len(label))
+            width = widths[column] + 2
+            name = f" {label} "
+            if column in self._NUMBERS:  # right-aligned by hand, ending where the numbers end
+                name = " " * (width - cell_len(label)) + label
+            column_object.label = Text(tops.get(column, "") + "\n" + name)
+            column_object.content_width = max(column_object.content_width, width)
         table.refresh()
 
-    def _column_cells(self, column: str) -> list:
-        """The cells of a numeric column, the total included, for the width of the heading."""
-        index = self._NUMBERS.index(column)
-        rows = self.visible()
-        return ([self._cells(row)[index] for row in rows]
-                + [_number(column, overview_totals(rows, self._NUMBERS)[index])])
+    _COLUMNS = ("platform", "files", "games", "marked", "removed", "complete", "orphaned", "last_scan", "state")
+
+    def _column_widths(self, rows) -> dict[str, int]:
+        """Each column's widest text (heading, platforms, total) plus 2: the width of the line above the
+        total. With the space on either side of every cell, a column is 2 wider still."""
+        totals = overview_totals(rows, self._NUMBERS)
+        texts = {"platform": [tr("overview.total")] + [self._platform_label(row) for row in rows]}
+        for index, column in enumerate((*self._NUMBERS, "last_scan", "state")):
+            texts[column] = [self._row_texts(row)[index] for row in rows]
+            if column in self._NUMBERS:
+                texts[column].append(_number(column, totals[index]))
+        return {column: max(cell_len(text) for text in [tr(f"overview.{column}"), *values]) + 2
+                for column, values in texts.items()}
+
+    @staticmethod
+    def _platform_label(row) -> str:
+        return row.folder + (" *" if row.has_own_config else "")
 
     def _fill(self, message: str | None = None) -> None:
         """Shows the visible rows and the total; the highlighted platform stays if it is still shown."""
@@ -810,21 +821,16 @@ class OverviewScreen(Screen):
         table.clear()
         visible = self.visible()
         for row in visible:
-            table.add_row(Text(row.folder + (" *" if row.has_own_config else "")), *self._cells(row), key=row.folder)
+            table.add_row(_padded(self._platform_label(row)), *self._cells(row), key=row.folder)
         totals = self._totals()
         # A line above the total, as wide as each column's widest entry.
-        names = [tr("overview.total")] + [row.folder + (" *" if row.has_own_config else "") for row in visible]
-        widths = [max(cell_len(text) for text in names) + 2]
-        columns = (*self._NUMBERS, "last_scan", "state")
-        for index, column in enumerate(columns):
-            texts = [str(self._cells(row)[index]) for row in visible] + [tr(f"overview.{column}")]
-            widths.append(max(cell_len(text) for text in texts) + 2)
+        widths = self._column_widths(visible)
         line = "-" if getattr(self.app, "ascii", False) else "─"
-        table.add_row(*(Text(line * width, style="#888888") for width in widths), key=self.LINE)
-        table.add_row(Text(tr("overview.total"), style="bold"),
-                      *(Text(_number(name, value), justify="right", style="bold")
+        table.add_row(*(_padded(line * widths[column], style="#888888") for column in self._COLUMNS), key=self.LINE)
+        table.add_row(_padded(tr("overview.total"), style="bold"),
+                      *(_padded(_number(name, value), justify="right", style="bold")
                         for name, value in zip(self._NUMBERS, totals)),
-                      Text(""), Text(""), key=self.TOTAL)
+                      _padded(""), _padded(""), key=self.TOTAL)
         names = [row.folder for row in visible]
         if selected in names:
             table.move_cursor(row=names.index(selected))
@@ -843,12 +849,17 @@ class OverviewScreen(Screen):
 
     _NUMBERS = ("files", "games", "marked", "removed", "complete", "orphaned")
 
+    @staticmethod
+    def _row_texts(row) -> list[str]:
+        return [*(_number(name, getattr(row, name)) for name in OverviewScreen._NUMBERS),
+                _when(row.last_scan), tr(f"overview.state.{row.state}")]
+
     def _cells(self, row) -> list[Text]:
         # "changed" in yellow: the platform should be scanned again.
         yellow = "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
-        state = Text(tr(f"overview.state.{row.state}"), style=yellow if row.state == "changed" else "")
-        return [*(Text(_number(name, getattr(row, name)), justify="right") for name in OverviewScreen._NUMBERS),
-                Text(_when(row.last_scan)), state]
+        *numbers, when, state = self._row_texts(row)
+        return [*(_padded(text, justify="right") for text in numbers), _padded(when),
+                _padded(state, style=yellow if row.state == "changed" else "")]
 
     def _totals(self) -> list:
         return overview_totals(self.visible(), self._NUMBERS)
@@ -865,7 +876,7 @@ class OverviewScreen(Screen):
             for column, cell in zip(columns, self._cells(row)):
                 table.update_cell(row.folder, column, cell)
         for column, value in zip(self._NUMBERS, self._totals()):
-            table.update_cell(self.TOTAL, column, Text(_number(column, value), justify="right", style="bold"))
+            table.update_cell(self.TOTAL, column, _padded(_number(column, value), justify="right", style="bold"))
 
     def selected(self) -> str | None:
         table = self.query_one("#overview-table", DataTable)
@@ -1004,6 +1015,30 @@ class OverviewScreen(Screen):
 
 def _count(value) -> str:
     return "–" if value is None else f"{value:,}".replace(",", ".")
+
+
+def _group_heading(name: str, first: int, second: int, line: str) -> tuple[str, str]:
+    """The first heading line above two adjacent columns of the given widths (with their spaces): a line
+    with the name in its middle, split into the two columns' parts. A space at either end keeps it apart
+    from the neighbouring columns. A wide character (Japanese) never falls on the border."""
+    label = f" {name} "
+    inner = first + second - 2
+    before = max(0, (inner - cell_len(label)) // 2)
+    after = max(0, inner - before - cell_len(label))
+    cells = [" ", *([line] * before), *label, *([line] * after), " "]
+    left, width = [], 0
+    while cells and width + cell_len(cells[0]) <= first:
+        width += cell_len(cells[0])
+        left.append(cells.pop(0))
+    return "".join(left) + " " * (first - width), "".join(cells)
+
+
+def _padded(text: str, **options) -> Text:
+    """A cell of the overview with a space on either side (the table has no padding of its own).
+    Right-aligned it ends at the column's edge: Rich drops a trailing space there anyway."""
+    if options.get("justify") == "right":
+        return Text(f" {text}", **options)
+    return Text(f" {text} ", **options)
 
 
 def _percent(value) -> str:
@@ -1926,6 +1961,10 @@ class WorkbenchApp(App):
             from workbench_view import game_genre
 
             self._visible.sort(key=lambda result: sort_key(game_genre(result, self.game_info)))
+        elif self.list_sort in ("rating", "players", "year") and self.game_info:  # best, most players, oldest first
+            from workbench_view import fact_sort_key
+
+            self._visible.sort(key=lambda result: fact_sort_key(self.list_sort, result, self.game_info))
         self._fill_table()
         keys = set(self._keys())
         previous = [key for key in previous if key in keys]
@@ -1949,17 +1988,26 @@ class WorkbenchApp(App):
         if not keys:
             table.title_width, table.extra_widths = 0, {}
 
+    _SORTABLE = ("genre", "rating", "players", "year")  # besides the file name: a click on the heading
+
+    def _sortable_shown(self) -> list[str]:
+        table = self.query_one("#games", GameTable)
+        return [column for column in self._SORTABLE if ColumnKey(column) in table.columns]
+
     def _sorted_by_genre(self) -> bool:
-        return self.list_sort == "genre" and ColumnKey("genre") in self.query_one("#games", GameTable).columns
+        return self.list_sort == "genre" and "genre" in self._sortable_shown()
 
     def _show_sort_arrow(self) -> None:
         table = self.query_one("#games", GameTable)
-        arrow = " ^" if self.ascii else " ▲"
-        genre = ColumnKey("genre") in table.columns
-        if genre:
-            table.columns[ColumnKey("genre")].label = _cell(tr("window.column.genre") + (arrow if self._sorted_by_genre() else ""))
+        up, down = (" ^", " v") if self.ascii else (" ▲", " ▼")
+        shown = self._sortable_shown()
+        active = self.list_sort if self.list_sort in shown else "name"
+        for column in shown:
+            arrow = (down if column in ("rating", "players") else up) if column == active else ""
+            justify = "left" if column == "genre" else "right"
+            table.columns[ColumnKey(column)].label = _cell(tr(f"window.column.{column}") + arrow, justify=justify)
         table.columns[ColumnKey("file")].label = _cell(tr("window.column.file")
-                                                       + (arrow if genre and not self._sorted_by_genre() else ""))
+                                                       + (up if shown and active == "name" else ""))
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         """A click on "Genre" sorts the games by genre, a second one (or a click on "File") by name again."""
@@ -1967,19 +2015,23 @@ class WorkbenchApp(App):
             return
         event.stop()
         key = event.column_key.value
-        if key == "genre":
-            self.sort_list("name" if self.list_sort == "genre" else "genre")
+        if key in self._SORTABLE:
+            self.sort_list("name" if self.list_sort == key else key)
         elif key == "file":
             self.sort_list("name")
 
     def sort_list(self, order: str) -> None:
-        table = self.query_one("#games", GameTable)
-        if self.review is None or self.deleting or ColumnKey("genre") not in table.columns:
+        """Games by name (the rules' order), by genre, rating, players or year; remembered."""
+        shown = self._sortable_shown()
+        if self.review is None or self.deleting or not shown or (order != "name" and order not in shown):
             return
         self.list_sort = order
         save_list_sort(self.settings_path, order)
         self.show_games(keep_selection=True)
-        self._set_status(tr("window.sorted_by_genre" if order == "genre" else "window.sorted_by_name"))
+        if order in ("name", "genre"):
+            self._set_status(tr(f"window.sorted_by_{order}"))
+        else:
+            self._set_status(tr("window.sorted_by_column", column=tr(f"window.column.{order}")))
 
     def _fill_table(self) -> None:
         from workbench_genres import list_label
@@ -2009,7 +2061,8 @@ class WorkbenchApp(App):
             genre = list_label(game_genre(result, self.game_info))
             facts = game_facts(result, self.game_info, self.ascii)
             more = tuple(DashLine(f" {genre} " if genre else "") if key == "genre"
-                         else DashLine(f" {facts[key]} " if facts[key] else "", right=True) for key in extras)
+                         # Right-aligned up to the edge, like the heading above (Rich drops its trailing space).
+                         else DashLine(f" {facts[key]}" if facts[key] else "", right=True) for key in extras)
             rows.append((cells + more, f"g{game_index}"))
             # Kept files green, marked files red, as in the window; with 16 colors the ANSI ones.
             keep_color, marked_color = ("#00aa00", "#ff5555") if self.colors16 else ("#3fb950", "#ff6b6b")
@@ -2985,7 +3038,8 @@ class WorkbenchApp(App):
 
     def delete_unused_media(self, directory) -> None:
         """Finds the media files nothing uses, asks, then deletes them."""
-        from workbench_db import delete_unused_media, unused_media, unused_media_question
+        from workbench_db import (delete_unused_media, no_unused_media_message, unused_media,
+                                  unused_media_question)
 
         directory = Path(directory)
         title = tr("media.unused_title")
@@ -2995,7 +3049,7 @@ class WorkbenchApp(App):
             self.show_message("error", title, str(error))
             return
         if not unused:
-            self.show_message("info", title, tr("media.unused_none", platform=directory.name))
+            self.show_message("info", title, no_unused_media_message(directory))
             return
 
         def answered(yes) -> None:

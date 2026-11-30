@@ -1292,7 +1292,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         if os.name == "nt":
             self.assertTrue(folder.stat().st_file_attributes & 0x2)
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 7)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 8)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -1852,7 +1852,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 7)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 8)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -2153,7 +2153,8 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
 
     def overview_rows(self, app):
         table = app.screen.query_one("#overview-table")
-        return {key.value: [str(cell) for cell in table.get_row(key)] for key in table.rows}
+        # The cells carry a space on either side (the table has no padding of its own).
+        return {key.value: [str(cell).strip() for cell in table.get_row(key)] for key in table.rows}
 
 
 class OverviewTerminalTests(OverviewTerminalBase):
@@ -2372,7 +2373,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
             screen.sort_by("platform")  # the second time: the other way round
             await pilot.pause()
             self.assertEqual(list(self.overview_rows(app)), ["snes", "nes", "*line*", "*total*"])
-            self.assertTrue(str(screen.query_one("#overview-table").columns["platform"].label).endswith(" ▼"))
+            self.assertTrue(str(screen.query_one("#overview-table").columns["platform"].label).rstrip().endswith(" ▼"))
             self.assertEqual(self.tui.load_overview_sort(self.settings), ("platform", True))
             self.assertTrue(self.overview_rows(app)["*line*"][0].startswith("─"))
 
@@ -3162,10 +3163,12 @@ class ReviewTests(RedundanzTestCase):
         self.write("Clear (USA).bin")
         self.write("Clear (Japan).bin")
         self.write("Problem (USA).zip", b"not a zip")
+        self.write("Other (USA).bin")
+        self.write("Other (Japan).bin")
         review, _ = self.review()
         message = review.confirm_message(False, "Clear")
-        self.assertIn("2 file(s)", message)
-        self.assertIn("Not shown: 1 file(s)", message)
+        self.assertIn("3 file(s)", message)
+        self.assertIn("Not shown: 1 file(s)", message)  # Other's; Problem is named below as lost
         self.assertIn("game(s): Problem", message)
 
     def test_search_finds_text_anywhere_and_ignores_case(self):
@@ -7749,11 +7752,11 @@ class GamelistTests(OverviewWindowBase):
         self.assertEqual((rows["nes"].info, rows["nes"].state), (2, "current"))
         self.assertEqual(rows["nes"].gamelist_problems, len(record["problems"]))
         self.assertEqual((rows["snes"].info, rows["snes"].gamelist_problems), (0, None))
-        # Metadata: complete counts games, not ROMs (two ROMs of one game: 100 %, never 200 %).
-        self.assertEqual((rows["nes"].games, rows["nes"].info_games, rows["nes"].complete), (1, 1, 100))
+        # Metadata: complete weighs what a game has (its best file counts): 10 of 14 points are 71 %.
+        self.assertEqual((rows["nes"].games, rows["nes"].info_points, rows["nes"].complete), (1, 10, 71))
         self.assertEqual((rows["snes"].complete, rows["snes"].orphaned), (0, None))
         self.assertEqual(workbench_db.overview_totals(list(rows.values()), ("games", "complete", "orphaned")),
-                         [2, 50, len(record["problems"])])
+                         [2, 35, len(record["problems"])])  # 10 of 2 x 14 points
         self.assertIn("2 taken over", workbench_db.gamelist_summary(self.roms / "nes"))
 
     def test_complete_follows_information_added_by_hand_without_a_scan(self):
@@ -7767,7 +7770,23 @@ class GamelistTests(OverviewWindowBase):
             collection.ensure_entries("snes", [rom])
             collection.save_edits("snes", rom, {"name": "Own"})
         snes = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}["snes"]
-        self.assertEqual(snes.complete, 100)
+        self.assertEqual(snes.complete, 0)  # a name alone is no metadata
+        with workbench_db.Collection(self.roms) as collection:
+            collection.save_edits("snes", rom, {"description": "Own text", "developer": "Me"})
+        snes = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}["snes"]
+        self.assertEqual(snes.complete, 28)  # 3 + 1 of 14 points
+
+    def test_the_weights_of_the_metadata(self):
+        import workbench_db
+
+        self.assertEqual(workbench_db.METADATA_TOTAL, 14)
+        # A name and a picture, as many psx games have: 3 of 14 points, 21 %.
+        self.assertEqual(workbench_db.metadata_score({"description": None}, {"image"}), 3)
+        self.assertEqual(workbench_db.percent(3, 14), 21)
+        everything = {"description": "Text", "rating": 0.8, "release_date": "1988", "developer": "Konami",
+                      "publisher": "Konami", "genre": "Shooter", "players": "1-2"}
+        self.assertEqual(workbench_db.metadata_score(everything, {"screenshot", "thumbnail", "video"}), 14)
+        self.assertEqual(workbench_db.metadata_score({**everything, "rating": 0, "players": " "}, set()), 7)
 
     def test_the_overview_order_of_0_22_still_applies(self):
         import workbench_state
@@ -7868,7 +7887,7 @@ class GamelistTests(OverviewWindowBase):
         self.wait(window)
         panel = window.overview_panel
         self.assertIn("complete", panel.tree["columns"])
-        self.assertEqual(panel.tree.set("nes", "complete"), "100\u202f%")
+        self.assertEqual(panel.tree.set("nes", "complete"), "71\u202f%")
         self.assertEqual(panel.tree.heading("marked", "text"), "addl. ROMs")
         texts = [panel.groups.itemcget(item, "text") for item in panel.groups.find_all()
                  if panel.groups.type(item) == "text"]
@@ -9536,7 +9555,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 7)
+        self.assertEqual(version, 8)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9555,7 +9574,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 7)
+        self.assertEqual(version, 8)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -9830,6 +9849,21 @@ class UnusedMediaTests(OverviewWindowBase):
         with workbench_db.Collection(self.roms) as collection:
             self.assertEqual(collection.media_counts("nes")[1], 1)  # Game Folder/cover.jpg stays
 
+    def test_nothing_unused_but_orphaned_entries_points_to_w(self):
+        import workbench_db
+
+        snes = self.roms / "snes"
+        rom = next(path.name for path in snes.iterdir() if path.is_file())
+        (snes / "gamelist.xml").write_text(
+            "<gameList><game><path>./" + rom + "</path><name>Kept</name></game>"
+            "<game><path>./images/Kept.png</path><name>Kept</name></game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        self.assertEqual(workbench_db.unused_media(snes), [])
+        message = workbench_db.no_unused_media_message(snes)
+        self.assertIn("snes: no unused media files.", message)
+        self.assertIn("1 entry(ies) of the gamelist.xml name a file that is not there", message)
+        self.assertIn("w writes the gamelist.xml anew without them", message)
+
     def test_a_medium_of_a_deleted_game_becomes_unused(self):
         import workbench_db
 
@@ -9939,6 +9973,32 @@ class GameSummaryTests(unittest.TestCase):
                          ["", "", "½", "½", "★★", "★★½", "★" * 5, "★" * 5])
 
 
+class FactSortTests(unittest.TestCase):
+    """A click on Rating, Players or Year: best, most players, oldest first; unknown values last."""
+
+    def test_sort_keys(self):
+        import workbench_view
+
+        def game(name, **info):
+            entry = mock.Mock()
+            entry.path = Path(name + ".nes")
+            return mock.Mock(keep=[entry], marked=[], title=name), {name + ".nes": {"kind": "game", **info}}
+
+        games = [game("A", rating=0.4, players="1-2", release_date="1991-03-15"),
+                 game("B", rating=0.9, players="4", release_date="1985"),
+                 game("C"), game("D", players="2", release_date="2001")]
+        info = {rom: values for _result, data in games for rom, values in data.items()}
+        results = [result for result, _data in games]
+
+        def order(column):
+            return [result.title for result in sorted(results, key=lambda result: workbench_view.fact_sort_key(
+                column, result, info))]
+
+        self.assertEqual(order("rating"), ["B", "A", "C", "D"])
+        self.assertEqual(order("players"), ["B", "A", "D", "C"])  # 1-2 counts as 2; equal ones keep their order
+        self.assertEqual(order("year"), ["B", "A", "D", "C"])
+
+
 class CompactListTests(OverviewWindowBase):
     """z and the switch Only game names: the list shows only the games' heading rows."""
 
@@ -9966,6 +10026,13 @@ class CompactListTests(OverviewWindowBase):
                          ["★★★★½", "1-2", "1991"])
         self.assertEqual(window.tree["displaycolumns"], ("size", "rating", "players", "year", "hint"))
         self.assertEqual(str(window.tree.column("players", "anchor")), "e")
+        window.toggle_sort("players")  # most players first: Mid (4) before Alpha (1-2)
+        titles = [window.tree.item(row, "text") for row in window.tree.get_children() if row in window._games]
+        self.assertEqual(titles[:2], ["Mid", "Alpha"])
+        self.assertIn("\u25bc", window.tree.heading("players", "text"))
+        window.toggle_sort("players")  # a second click: by name again
+        titles = [window.tree.item(row, "text") for row in window.tree.get_children() if row in window._games]
+        self.assertEqual(titles[:2], ["Alpha", "Mid"])
         self.assertTrue(window.tree.item(alpha, "open"))
         self.assertTrue(any(row.endswith("s") for row in window.tree.get_children()))  # the dividing lines
         window.toggle_compact()

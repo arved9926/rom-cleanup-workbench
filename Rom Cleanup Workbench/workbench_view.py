@@ -19,6 +19,8 @@ Both are a list of blocks; each user interface draws them in its own way:
 """
 from __future__ import annotations
 
+import re
+
 from translations import tr
 
 # The fields of the game view in their order: column -> translation key of the label.
@@ -291,6 +293,35 @@ def game_facts(result, info_by_rom: dict, ascii: bool = False) -> dict[str, str]
         if any(facts.values()):
             return facts
     return dict.fromkeys(FACT_COLUMNS, "")
+
+
+LIST_ORDERS = ("name", "genre", *FACT_COLUMNS)  # how the list may be sorted: a click on a heading
+
+
+def _fact_values(result, info_by_rom: dict) -> dict:
+    """Rating (0 to 1), most players and year as numbers, from the same file as game_facts; None if unknown."""
+    for entry in result.keep + result.marked:
+        info = info_by_rom.get(entry.path.name)
+        if not info or info.get("kind") != "game":
+            continue
+        rating = info.get("rating")
+        numbers = [int(number) for number in re.findall(r"\d+", str(info.get("players") or ""))]
+        year = str(info.get("release_date") or "")[:4]
+        values = {"rating": rating if isinstance(rating, (int, float)) and rating > 0 else None,
+                  "players": max(numbers) if numbers else None,
+                  "year": int(year) if len(year) == 4 and year.isdigit() else None}
+        if any(value is not None for value in values.values()):
+            return values
+    return dict.fromkeys(FACT_COLUMNS)
+
+
+def fact_sort_key(column: str, result, info_by_rom: dict) -> tuple:
+    """The sort key for a click on Rating (best first), Players (most first) or Year (oldest first);
+    games without a value come last. Sorting is stable, so equal games stay in the order of names."""
+    value = _fact_values(result, info_by_rom)[column]
+    if value is None:
+        return (1, 0)
+    return (0, value if column == "year" else -value)
 
 
 def fact_columns(info_by_rom: dict) -> list[str]:
