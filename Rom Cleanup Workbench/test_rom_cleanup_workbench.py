@@ -9713,3 +9713,83 @@ class CompactTerminalTests(OverviewTerminalBase):
             self.assertFalse(app.compact)
             self.assertIn(app.cursor_key(), app.files)
             self.assertEqual(app.files[app.cursor_key()][0].title, "Alpha")  # the same game
+
+
+class TutorialCollectionTests(unittest.TestCase):
+    """The practice collection of the tutorial: the tutorial's text and pictures rely on these numbers."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.target = Path(temp.name) / "RCW-Tutorial"
+
+    def make(self, *args):
+        import make_tutorial_collection
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return make_tutorial_collection.main([str(self.target), "--language", "de", *args])
+
+    def config(self, **changes):
+        values = json.loads((self.target / "tutorial_config.json").read_text(encoding="utf-8"))
+        values.update(changes)
+        (self.target / "tutorial_config.json").write_text(json.dumps(values), encoding="utf-8")
+        return rf.Config.load(self.target / "tutorial_config.json")
+
+    def marked(self, platform, config):
+        import workbench_db
+
+        roms = self.target / "roms"
+        results = workbench_db.open_platform(roms, roms / platform, config)
+        return {result.title: sorted(entry.path.name for entry in result.marked) for result in results}, results
+
+    def test_the_lessons_find_what_the_tutorial_describes(self):
+        import workbench_db
+        import workbench_enrich
+
+        self.assertEqual(self.make(), 0)
+        roms = self.target / "roms"
+        config = self.config()
+        self.assertEqual(json.loads((self.target / "tutorial_config.json").read_text(encoding="utf-8"))["language"], "de")
+        workbench_db.scan_all(roms, config=config)
+        rows = {row.folder: row for row in workbench_db.overview(roms, config)}
+        self.assertEqual({folder: row.marked for folder, row in rows.items()},
+                         {"famicom": 0, "megadrive": 1, "nes": 5, "snes": 3})  # lesson 1
+
+        outcome = workbench_db.run_merge(workbench_db.merge_plan(roms, roms / "famicom", roms / "nes"))  # lesson 2
+        self.assertEqual((outcome.moved, outcome.deleted, outcome.renamed), (3, 1, 1))
+        self.assertTrue((roms / "nes" / "Gradius (Japan) [famicom].nes").is_file())
+
+        marked, results = self.marked("nes", config)  # lesson 3
+        problems = {result.title: result.problems for result in results if result.problems}
+        self.assertEqual(set(problems), {"Gradius", "Pac-Man"})
+        self.assertEqual(marked["Gradius"], ["Gradius (Japan) [famicom].nes"])
+
+        config = self.config(region_priority=["Germany", "USA", "Europe", "none", "Japan", "Beta"],
+                             delete_tags=["Hack", "Japan"])  # lesson 4
+        marked, results = self.marked("nes", config)
+        self.assertEqual(marked["Zelda"], ["Zelda (USA).nes"])
+        removed = {result.title for result in results if not result.keep}
+        self.assertEqual(removed, {"Ganbare Goemon", "Gradius", "Super Mario Bros. 3"})  # lesson 5
+
+        config = self.config(delete_tags=["Hack"])
+        marked, _results = self.marked("nes", config)
+        self.assertEqual(sum(len(names) for names in marked.values()), 6)  # lesson 7
+        snes, _results = self.marked("snes", config)
+        self.assertEqual(snes["Street Fighter II"], ["Street Fighter II (USA) (Hack).sfc"])
+
+        plan = workbench_enrich.enrich_plan(roms, self.target / "other_roms", config)  # lesson 8
+        steps = {platform.directory.name: platform.steps() for platform in plan.platforms}
+        self.assertEqual((steps["megadrive"][1], steps["megadrive"][3]), (2, 1))
+
+    def test_an_existing_folder_is_only_replaced_when_it_is_a_practice_collection(self):
+        self.target.mkdir()
+        (self.target / "mine.txt").write_text("keep", encoding="utf-8")
+        self.assertEqual(self.make("--replace"), 1)
+        self.assertTrue((self.target / "mine.txt").is_file())
+
+        (self.target / "mine.txt").unlink()
+        self.assertEqual(self.make(), 0)
+        self.assertEqual(self.make(), 1)  # already there: only with --replace
+        (self.target / "roms" / "nes" / "Contra (USA).nes").unlink()
+        self.assertEqual(self.make("--replace"), 0)
+        self.assertTrue((self.target / "roms" / "nes" / "Contra (USA).nes").is_file())
