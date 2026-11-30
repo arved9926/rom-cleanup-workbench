@@ -5232,8 +5232,21 @@ class ReviewWindowTests(RedundanzTestCase):
         window = self.open_window()
         window.choose_directory()
         panel = window.folder_panel
+        tree = panel.tree
+        # Only the drives, so that there is empty space below them, however many folders %TEMP% holds
+        # (the folder choice opens there, and a full Temp folder once filled 10000 pixels with rows).
+        for top in tree.get_children(""):
+            tree.item(top, open=False)
+        window.root.update_idletasks()
+        last = tree.get_children("")[-1]
+        tree.see(last)
+        window.root.update_idletasks()
+        x, y, width, height = tree.bbox(last)
+        below = y + height + 5
+        self.assertLess(below, tree.winfo_height())
+        self.assertEqual(tree.identify_row(below), "")
         with mock.patch.object(window, "start_analysis") as analysis:
-            self.assertIsNone(panel._choose_clicked(mock.Mock(x=5, y=10000)))
+            self.assertIsNone(panel._choose_clicked(mock.Mock(x=5, y=below)))
         analysis.assert_not_called()
         self.assertIs(window.folder_panel, panel)
 
