@@ -41,8 +41,8 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 7  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
-# 5: platforms.removed; 6: game_info.donor_json; 7: platforms.info_games
+SCHEMA_VERSION = 8  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+# 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games)
 _HIDDEN_ATTRIBUTE = 0x2  # FILE_ATTRIBUTE_HIDDEN
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS platforms (
     config_json TEXT,
     no_games INTEGER NOT NULL DEFAULT 0,
     removed INTEGER,
-    info_games INTEGER  -- games with information in at least one file, for the overview
+    info_points INTEGER  -- the metadata points of all games together, for the overview (see METADATA_WEIGHTS)
 );
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -149,7 +149,7 @@ class PlatformRow:
     summary_key: str | None = None
     has_own_config: bool = False
     removed: int | None = None
-    info_games: int | None = None
+    info_points: int | None = None
 
 
 def _hide(path: Path) -> None:
@@ -217,13 +217,13 @@ class Collection:
                 if "donor_json" not in columns:
                     self._db.execute("ALTER TABLE game_info ADD COLUMN donor_json TEXT")
                 self._db.execute("UPDATE schema_info SET version = 6")
-        if version < 7:  # games with information, for the overview; counted again at once
+        if version < 8:  # how complete the metadata are, for the overview; counted again at once
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(platforms)")}
             with self._db:
-                if "info_games" not in columns:
-                    self._db.execute("ALTER TABLE platforms ADD COLUMN info_games INTEGER")
+                if "info_points" not in columns:
+                    self._db.execute("ALTER TABLE platforms ADD COLUMN info_points INTEGER")
                 self._db.execute("UPDATE platforms SET summary_key = NULL")
-                self._db.execute("UPDATE schema_info SET version = 7")
+                self._db.execute("UPDATE schema_info SET version = 8")
 
     def close(self) -> None:
         self._db.close()
@@ -275,11 +275,11 @@ class Collection:
 
     def platform(self, folder: str) -> PlatformRow:
         row = self._db.execute(
-            "SELECT folder, last_scan, files, games, marked, summary_key, config_json, removed, info_games "
+            "SELECT folder, last_scan, files, games, marked, summary_key, config_json, removed, info_points "
             "FROM platforms WHERE folder = ?", (folder,)).fetchone()
         if row is None:
             return PlatformRow(folder)
-        return PlatformRow(*row[:6], has_own_config=row[6] is not None, removed=row[7], info_games=row[8])
+        return PlatformRow(*row[:6], has_own_config=row[6] is not None, removed=row[7], info_points=row[8])
 
     # Facts of a scan --------------------------------------------------------------------------
 
@@ -581,6 +581,28 @@ class Collection:
         """ROMs of the list with information: from the gamelist.xml, or an empty entry with media found."""
         return len(self.info_roms(folder))
 
+    def metadata_points(self, folder: str) -> dict[str, int]:
+        """rom -> its metadata points (see METADATA_WEIGHTS), for the ROMs of the list that have any."""
+        platform_id = self._platform_id(folder, create=False)
+        if platform_id is None:
+            return {}
+        media: dict[str, set[str]] = {}
+        for rom, category in self._db.execute("SELECT rom, category FROM media WHERE platform_id = ? "
+                                              "AND rom IS NOT NULL", (platform_id,)):
+            media.setdefault(rom, set()).add(category.casefold())
+        points = {}
+        for rom, *values, extra in self._db.execute(
+                "SELECT rom, description, rating, release_date, developer, publisher, genre, players, extra_json "
+                "FROM game_info WHERE platform_id = ? AND kind = 'game'", (platform_id,)):
+            fields = dict(zip(("description", "rating", "release_date", "developer", "publisher", "genre",
+                               "players"), values))
+            if not fields["genre"] and extra and '"genreid"' in extra:
+                fields["genre"] = "genreid"  # a Recalbox genre number counts as a genre
+            score = metadata_score(fields, media.get(rom, set()))
+            if score:
+                points[rom] = score
+        return points
+
     def info_roms(self, folder: str) -> set[str]:
         """The ROMs of the list with information (see info_count)."""
         platform_id = self._platform_id(folder, create=False)
@@ -809,12 +831,12 @@ class Collection:
     # Summary for the overview ------------------------------------------------------------------
 
     def save_summary(self, folder: str, games: int, marked: int, removed: int | None = None,
-                     info_games: int | None = None, *, key: str) -> None:
+                     info_points: int | None = None, *, key: str) -> None:
         """The numbers of the overview, with the settings and information (key) they were computed with."""
         platform_id = self._platform_id(folder)
         with self._db:
-            self._db.execute("UPDATE platforms SET games = ?, marked = ?, removed = ?, info_games = ?, "
-                             "summary_key = ? WHERE id = ?", (games, marked, removed, info_games, key, platform_id))
+            self._db.execute("UPDATE platforms SET games = ?, marked = ?, removed = ?, info_points = ?, "
+                             "summary_key = ? WHERE id = ?", (games, marked, removed, info_points, key, platform_id))
 
     # Enriching from another collection -----------------------------------------------------------
 
@@ -1035,21 +1057,50 @@ def config_key(config: Config) -> str:
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def summary_of(results: list[GroupResult], info_roms=frozenset()) -> tuple[int, int, int, int]:
-    """Games, marked files, games of which nothing remains and games with information in at least one
-    file (info_roms: the ROMs with information), as the overview shows them."""
+# How complete a game's metadata are: the weight of each field or kind of medium; together 14 points.
+METADATA_WEIGHTS = {
+    "description": 3, "image": 3, "rating": 1, "release_date": 1, "developer": 1, "publisher": 1, "genre": 1,
+    "players": 1, "video": 1, "boxart": 1,
+}
+METADATA_TOTAL = sum(METADATA_WEIGHTS.values())
+# Media categories (as the gamelist.xml or a folder names them) that count as picture, box art or video.
+_METADATA_MEDIA = {
+    "image": {"image", "screenshot", "snap", "mix", "miximage", "titleshot", "titlescreen", "title"},
+    "boxart": {"boxart", "box", "cover", "3dbox", "thumbnail", "thumb"},
+    "video": {"video"},
+}
+
+
+def metadata_score(fields: dict, categories) -> int:
+    """The points of one ROM: the weights of the fields with a value and of the media it has."""
+    score = 0
+    for name, weight in METADATA_WEIGHTS.items():
+        if name in _METADATA_MEDIA:
+            present = bool(_METADATA_MEDIA[name] & set(categories))
+        elif name == "rating":
+            present = isinstance(fields.get(name), (int, float)) and fields[name] > 0
+        else:
+            present = str(fields.get(name) or "").strip() != ""
+        score += weight if present else 0
+    return score
+
+
+def summary_of(results: list[GroupResult], points=None) -> tuple[int, int, int, int]:
+    """Games, marked files, games of which nothing remains and the metadata points of all games (each game
+    counts with its best file; points: rom -> its points), as the overview shows them."""
     from rom_cleanup_workbench import removes_whole_game
 
+    points = points or {}
     return (len(results), sum(len(result.marked) for result in results),
             sum(1 for result in results if removes_whole_game(result)),
-            sum(1 for result in results
-                if any(entry.path.name in info_roms for entry in (*result.keep, *result.marked))))
+            sum(max((points.get(entry.path.name, 0) for entry in (*result.keep, *result.marked)), default=0)
+                for result in results))
 
 
 def summary_key(collection: "Collection", folder: str, config: Config) -> str:
-    """config_key and which ROMs have information: an edit, an import or enriching counts anew."""
-    roms = "\n".join(sorted(collection.info_roms(folder)))
-    return config_key(config) + hashlib.sha256(roms.encode("utf-8")).hexdigest()[:8]
+    """config_key and the metadata of the ROMs: an edit, an import or enriching counts anew."""
+    points = "\n".join(f"{rom}\t{score}" for rom, score in sorted(collection.metadata_points(folder).items()))
+    return config_key(config) + hashlib.sha256(points.encode("utf-8")).hexdigest()[:8]
 
 
 def _stamps(directory: Path) -> dict[str, tuple[int | None, int | None]]:
@@ -1178,6 +1229,24 @@ def import_gamelist(collection: "Collection", directory: Path, rom_names, force:
     return read
 
 
+def no_unused_media_message(directory: Path) -> str:
+    """m found nothing to delete: says so, and points to w if the gamelist.xml names files that are not
+    there (orphaned entries are lines of the gamelist.xml, not media files that m could delete)."""
+    from translations import tr
+
+    directory = Path(directory)
+    message = tr("media.unused_none", platform=directory.name)
+    root = collection_root(directory)
+    if root is None:
+        return message
+    with Collection(root) as collection:
+        record = collection.gamelist_record(directory.name)
+    orphaned = [problem for problem in (record or {}).get("problems", []) if problem.get("kind") != "xml_error"]
+    if orphaned:
+        message += "\n\n" + tr("media.orphaned_hint", count=len(orphaned))
+    return message
+
+
 def gamelist_summary(directory: Path | None) -> str:
     """For the platform line: what the last gamelist.xml brought; empty without one."""
     from translations import tr
@@ -1228,7 +1297,7 @@ def open_platform(root: Path, directory: Path, config: Config, progress=None,
         prefer_known_twin(results, info)
         apply_played(results, info, config.prefer_played)
         collection.update_checksums(name, known_checksums(results))
-        collection.save_summary(name, *summary_of(results, collection.info_roms(name)),
+        collection.save_summary(name, *summary_of(results, collection.metadata_points(name)),
                                 key=summary_key(collection, name, config))
         _apply_moves(collection, name, facts, results, config)
     return results
@@ -1325,7 +1394,7 @@ def record_changes(root: Path, directory: Path, deleted: list[str], renamed: lis
             renamed_media += count
             errors.extend(problems)
             collection.rename_file(name, old, new, mtime)
-        collection.save_summary(name, *summary_of(results, collection.info_roms(name)),
+        collection.save_summary(name, *summary_of(results, collection.metadata_points(name)),
                                 key=summary_key(collection, name, config))
     return removed, renamed_media, errors
 
@@ -1568,12 +1637,13 @@ class OverviewRow:
     info: int | None = None  # ROMs of the list with information from the gamelist.xml
     gamelist_problems: int | None = None  # what the last gamelist.xml import did not take over; None: none read
     removed: int | None = None  # games of which nothing remains
-    info_games: int | None = None  # games with information in at least one file
+    info_points: int | None = None  # the metadata points of all games together
 
     @property
     def complete(self) -> int | None:
-        """Metadata complete: the share of the games with information, in percent (rounded down)."""
-        return percent(self.info_games, self.games)
+        """Metadata complete: the points of all games of the points they could have, in percent (rounded
+        down, 100 only if every game has everything)."""
+        return percent(self.info_points, None if self.games is None else self.games * METADATA_TOTAL)
 
     @property
     def orphaned(self) -> int | None:
@@ -1593,8 +1663,9 @@ def overview_totals(rows, columns) -> list:
     totals = []
     for column in columns:
         if column == "complete":
-            counted = [row for row in rows if row.info_games is not None and row.games]
-            totals.append(percent(sum(row.info_games for row in counted), sum(row.games for row in counted)))
+            counted = [row for row in rows if row.info_points is not None and row.games]
+            totals.append(percent(sum(row.info_points for row in counted),
+                                  sum(row.games for row in counted) * METADATA_TOTAL))
         else:
             totals.append(sum(getattr(row, column) or 0 for row in rows))
     return totals
@@ -1633,14 +1704,14 @@ def _overview_row(collection: "Collection", directory: Path, config: Config, sta
         prefer_known_twin(results, info)
         apply_played(results, info, effective.prefer_played)
         collection.update_checksums(name, known_checksums(results))
-        collection.save_summary(name, *summary_of(results, collection.info_roms(name)), key=key)
+        collection.save_summary(name, *summary_of(results, collection.metadata_points(name)), key=key)
         row = collection.platform(name)
     record = collection.gamelist_record(name)
     return OverviewRow(name, state, row.files, row.games, row.marked,
                        row.last_scan, row.has_own_config, has_game_files(stamps),
                        None if state == NOT_SCANNED else collection.info_count(name),
                        None if record is None else len(record["problems"]), row.removed,
-                       None if state == NOT_SCANNED else row.info_games)
+                       None if state == NOT_SCANNED else row.info_points)
 
 
 def has_game_files(names) -> bool:
