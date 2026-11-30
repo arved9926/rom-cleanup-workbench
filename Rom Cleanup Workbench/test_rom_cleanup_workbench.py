@@ -10011,6 +10011,71 @@ class UnusedMediaTests(OverviewWindowBase):
                                     False, choices=[("one", True), ("two", False)]), (True, [True, False]))
 
 
+class DuplicateMediaTests(OverviewWindowBase):
+    """Clean up, third step: of several media of a game in one category, the one in downloaded_images stays."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("snes", "Game (USA).sfc", b"g")
+        snes = self.snes = self.roms / "snes"
+        for path in ("downloaded_images/Game (USA)-wheel.png", "wheel/Game (USA).png", "boxart/Game (USA).png",
+                     "downloaded_images/Game (USA)-boxart.png", "logos/Game (USA)-logo.png"):
+            (snes / path).parent.mkdir(parents=True, exist_ok=True)
+            (snes / path).write_bytes(b"p" * 100)
+        (snes / "gamelist.xml").write_text(
+            "<gameList><game><path>./Game (USA).sfc</path><name>Game</name>"
+            "<wheel>./wheel/Game (USA).png</wheel><boxart>./boxart/Game (USA).png</boxart>"
+            "<logo>./downloaded_images/Game (USA)-wheel.png</logo></game></gameList>", encoding="utf-8")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+
+    def test_the_downloaded_one_stays_and_categories_stay_apart(self):
+        import workbench_db
+
+        duplicates = workbench_db.duplicate_media(self.snes)
+        # boxart: the downloaded one stays; logo: the gamelist names the downloaded wheel, logos/ goes; the wheel
+        # folder's file is the only wheel (the downloaded wheel is linked as logo only): it stays
+        self.assertEqual([path for path, _size in duplicates.files],
+                         ["boxart/Game (USA).png", "logos/Game (USA)-logo.png"])
+        self.assertTrue(duplicates.in_gamelist)
+        tidying = workbench_db.tidying_of(self.snes, False)
+        self.assertEqual(tidying.duplicates, 2)
+        self.assertTrue(tidying.gamelist)  # the gamelist.xml links a duplicate: written anew
+
+    def test_the_cleanup_deletes_them_and_the_gamelist_no_longer_names_them(self):
+        import workbench_db
+
+        written, deleted, errors = workbench_db.tidy(self.snes, False, True)  # media only: the gamelist follows
+        self.assertEqual(errors, [])
+        self.assertTrue(written)
+        self.assertTrue((self.snes / "wheel" / "Game (USA).png").exists())
+        self.assertFalse((self.snes / "logos" / "Game (USA)-logo.png").exists())
+        self.assertFalse((self.snes / "boxart" / "Game (USA).png").exists())
+        self.assertTrue((self.snes / "downloaded_images" / "Game (USA)-wheel.png").exists())
+        self.assertTrue((self.snes / "downloaded_images" / "Game (USA)-boxart.png").exists())
+        text = (self.snes / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertNotIn("./boxart/Game (USA).png", text)
+        self.assertIn("downloaded_images/Game (USA)-boxart.png", text)
+        self.assertEqual(workbench_db.duplicate_media(self.snes).files, [])
+        workbench_db.scan_all(self.roms)  # a scan does not bring them back
+        self.assertEqual(workbench_db.duplicate_media(self.snes).files, [])
+
+    def test_the_first_read_stays_without_a_downloaded_one(self):
+        import workbench_db
+
+        for path in ("downloaded_images/Game (USA)-wheel.png", "downloaded_images/Game (USA)-boxart.png"):
+            (self.snes / path).unlink()
+        (self.snes / "gamelist.xml").write_text(
+            "<gameList><game><path>./Game (USA).sfc</path><name>Game</name>"
+            "<boxart>./boxart/Game (USA).png</boxart></game></gameList>", encoding="utf-8")
+        (self.snes / "covers").mkdir()
+        (self.snes / "covers" / "Game (USA)-boxart.png").write_bytes(b"c")
+        workbench_db.scan_all(self.roms)
+        files = [path for path, _size in workbench_db.duplicate_media(self.snes).files]
+        self.assertEqual(files, ["covers/Game (USA)-boxart.png"])  # the gamelist's link was read first
+
+
 class UnusedMediaTerminalTests(OverviewTerminalBase):
     """F12 in the overview of the terminal version: the three steps as check boxes."""
 

@@ -1471,14 +1471,105 @@ def delete_unused_media(directory: Path, paths: list[str]) -> tuple[int, list[st
 
 # Clean up: besides the ROMs, the gamelist.xml written anew and the media nothing uses ------------
 
+# Media folders whose files were downloaded last: of several media of a ROM in one category, theirs stays.
+PREFERRED_MEDIA_FOLDERS = ("downloaded_images", "downloaded_media")
+
+
+@dataclass
+class DuplicateMedia:
+    """Several media of one ROM in one category (two wheels, say): one stays, the others go."""
+
+    files: list = field(default_factory=list)  # [(path, size)] of the files to delete, used nowhere else
+    links: list = field(default_factory=list)  # [(rom, category, path)] that go from the database
+    in_gamelist: bool = False  # a link that goes came from the gamelist.xml: it is written anew
+
+    def size(self) -> int:
+        return sum(size or 0 for _path, size in self.files)
+
+
+def _preferred_medium(path: str) -> bool:
+    return any(part.casefold() in PREFERRED_MEDIA_FOLDERS for part in PurePosixPath(path).parts[:-1])
+
+
+def duplicate_media(directory: Path) -> DuplicateMedia:
+    """Of the media of one ROM in one category, the one in downloaded_images (or downloaded_media) stays,
+    being downloaded last; otherwise, or among several there, the one read first. Categories stay apart:
+    a box and a boxart are no duplicates. A file another ROM or category keeps is not deleted, only its
+    link here goes; files outside the media folders are left alone."""
+    directory = Path(directory)
+    root = collection_root(directory)
+    duplicates = DuplicateMedia()
+    if root is None:
+        return duplicates
+    with Collection(root) as collection:
+        platform_id = collection._platform_id(directory.name, create=False)
+        if platform_id is None:
+            return duplicates
+        rows = collection._db.execute("SELECT rom, category, path, origin, size FROM media WHERE platform_id = ? "
+                                      "AND rom IS NOT NULL ORDER BY rowid", (platform_id,)).fetchall()
+    groups: dict = {}
+    for rom, category, path, origin, size in rows:
+        groups.setdefault((rom, category), []).append((path, origin, size))
+    kept, sizes = set(), {}
+    for (rom, category), items in groups.items():
+        keep = min(range(len(items)), key=lambda index: (not _preferred_medium(items[index][0]), index))
+        for index, (path, origin, size) in enumerate(items):
+            sizes[path] = size
+            if index == keep or not _in_media_folder(path):
+                kept.add(path)
+                continue
+            duplicates.links.append((rom, category, path))
+            duplicates.in_gamelist = duplicates.in_gamelist or origin == "gamelist"
+    gone = sorted({path for _rom, _category, path in duplicates.links} - kept)
+    for path in gone:
+        size = sizes.get(path)
+        if size is None:
+            try:
+                size = (directory / path).stat().st_size
+            except OSError:
+                size = None
+        duplicates.files.append((path, size))
+    return duplicates
+
+
+def delete_duplicate_media(directory: Path, duplicates: DuplicateMedia) -> tuple[int, list[str]]:
+    """Deletes the duplicate media files and drops their links from the database. Returns (deleted, errors)."""
+    directory = Path(directory)
+    root = collection_root(directory)
+    if root is None or not duplicates.links:
+        return 0, []
+    deleted, errors, failed = 0, [], set()
+    for path, _size in duplicates.files:
+        if not _in_media_folder(path):  # never anything outside the media folders
+            continue
+        try:
+            (directory / path).unlink()
+            deleted += 1
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            errors.append(f"{path}: {error}")
+            failed.add(path)
+    with Collection(root) as collection:
+        platform_id = collection._platform_id(directory.name, create=False)
+        with collection._db:
+            collection._db.executemany(
+                "DELETE FROM media WHERE platform_id = ? AND rom = ? AND category = ? AND path = ?",
+                [(platform_id, rom, category, path) for rom, category, path in duplicates.links if path not in failed])
+            collection._db.executemany("DELETE FROM media WHERE platform_id = ? AND path = ?",
+                                       [(platform_id, path) for path, _size in duplicates.files
+                                        if path not in failed])
+    return deleted, errors
+
 @dataclass
 class Tidying:
     """What the cleanup can do in one platform besides deleting ROMs, counted before it starts."""
 
     directory: Path
     gamelist: int = 0  # entries a gamelist.xml written anew holds; 0: nothing to write anew
-    media: list = field(default_factory=list)  # [(path, size)] of the media nothing uses now
+    media: list = field(default_factory=list)  # [(path, size)] of the media nothing uses now, and duplicates
     problem: str | None = None  # why the media cannot be counted (an unreadable gamelist.xml, say)
+    duplicates: int = 0  # of the media: further files of a ROM in one category
 
     def media_size(self) -> int:
         return sum(size or 0 for _path, size in self.media)
@@ -1495,8 +1586,12 @@ def tidying_of(directory: Path, changes_roms: bool) -> Tidying:
     root = collection_root(directory)
     if root is None:
         return tidying
+    duplicates = DuplicateMedia()
     try:
-        tidying.media = unused_media(directory)  # reads a changed gamelist.xml first
+        unused = unused_media(directory)  # reads a changed gamelist.xml first
+        duplicates = duplicate_media(directory)
+        tidying.media = unused + [item for item in duplicates.files if item not in unused]
+        tidying.duplicates = len(duplicates.files)
     except (OSError, ValueError) as error:
         tidying.problem = str(error)
     path = find_gamelist(directory)
@@ -1504,18 +1599,30 @@ def tidying_of(directory: Path, changes_roms: bool) -> Tidying:
         # Read now, not from the last import: a ROM deleted since then is not yet among its problems.
         read = read_gamelist(path, directory, [rom.name for rom in rom_files(directory)])
         orphaned = [problem for problem in read.problems if problem.kind != "xml_error"]
-        if not read.unreadable and (changes_roms or orphaned):
+        if not read.unreadable and (changes_roms or orphaned or duplicates.in_gamelist):
             tidying.gamelist = writable_entries(directory)
     return tidying
 
 
 def tidy(directory: Path, gamelist: bool, media: bool) -> tuple[int, int, list[str]]:
-    """After the ROMs: writes the gamelist.xml anew, then deletes the media nothing uses. In this order:
-    an old gamelist.xml still links the media of deleted games, so they would not count as unused.
-    The media are looked for again, after the ROMs; those of deleted ROMs are gone already.
-    Returns (entries written, media deleted, errors)."""
+    """After the ROMs: deletes duplicate media, writes the gamelist.xml anew, then deletes the media
+    nothing uses. In this order: an old gamelist.xml still links the media of deleted games, so they
+    would not count as unused, and it must not link the duplicates deleted (it is written anew for them
+    even if not chosen). The media are looked for again, after the ROMs; those of deleted ROMs are gone
+    already. Returns (entries written, media deleted, errors)."""
+    from workbench_gamelist import find_gamelist
+
     directory = Path(directory)
     written, deleted, errors = 0, 0, []
+    if media:
+        try:
+            duplicates = duplicate_media(directory)
+            deleted, problems = delete_duplicate_media(directory, duplicates)
+            errors.extend(f"{directory.name}: {problem}" for problem in problems)
+            if duplicates.in_gamelist and find_gamelist(directory) is not None:
+                gamelist = True
+        except (OSError, ValueError) as error:
+            errors.append(f"{directory.name}: {error}")
     if gamelist:
         try:
             written, _backup = write_gamelist(directory)
@@ -1527,9 +1634,24 @@ def tidy(directory: Path, gamelist: bool, media: bool) -> tuple[int, int, list[s
         except (OSError, ValueError) as error:
             errors.append(f"{directory.name}: {error}")
         else:
-            deleted, problems = delete_unused_media(directory, [path for path, _size in unused])
+            removed, problems = delete_unused_media(directory, [path for path, _size in unused])
+            deleted += removed
             errors.extend(problems)
     return written, deleted, errors
+
+
+def media_lines(tidyings: list[Tidying]) -> list[str]:
+    """For the question: which media the third step deletes, and why some could not be counted."""
+    from translations import tr
+
+    lines = []
+    if any(tidying.media for tidying in tidyings):
+        lines.append(tr("media.unused_why"))
+    duplicates = sum(tidying.duplicates for tidying in tidyings)
+    if duplicates:
+        lines.append(tr("cleanup.duplicates_why", count=duplicates))
+    lines.extend(tr("cleanup.media_not_counted", problem=tidying.problem) for tidying in tidyings if tidying.problem)
+    return lines
 
 
 def tidying_lines(gamelists: int, media: int) -> list[str]:
@@ -1862,7 +1984,7 @@ class CleanupPlan:
 
         files = self.files()
         if not self.platforms:
-            return "\n\n".join([tr("cleanup_all.no_roms")] + self.left_alone())
+            return "\n\n".join([tr("cleanup_all.no_roms")] + media_lines(self.tidyings) + self.left_alone())
         renames = sum(len(rename_plan(review.results)[0]) for _directory, review in self.platforms)
         problems = sum(1 for _directory, review in self.platforms for result in review.results
                        if result.problems and result.marked)
@@ -1877,7 +1999,7 @@ class CleanupPlan:
             lines.append(tr("cleanup_all.problems", count=problems))
         if moved:
             lines.append(tr("confirm.moved", count=moved))
-        return "\n\n".join(lines + self.left_alone())
+        return "\n\n".join(lines + media_lines(self.tidyings) + self.left_alone())
 
     def left_alone(self) -> list[str]:
         """The platforms F12 in the overview does not touch, and why."""
