@@ -831,8 +831,11 @@ class OverviewScreen(Screen):
     def _column_widths(self, rows) -> dict[str, int]:
         """Each column's widest text (heading, platforms, total) plus 2: the width of the line above the
         total. With the space on either side of every cell, a column is 2 wider still."""
+        from workbench_platforms import group_rows
+
         totals = overview_totals(rows, self._NUMBERS)
-        texts = {"platform": [tr("overview.total")] + [self._platform_label(row) for row in rows]}
+        texts = {"platform": [tr("overview.total")] + [self._INDENT + self._platform_label(row) for row in rows]
+                 + [label for label, _rows in group_rows(rows)]}
         for index, column in enumerate((*self._NUMBERS, "last_scan", "state")):
             texts[column] = [self._row_texts(row)[index] for row in rows]
             if column in self._NUMBERS:
@@ -844,6 +847,21 @@ class OverviewScreen(Screen):
     def _platform_label(row) -> str:
         return row.folder + (" *" if row.has_own_config else "")
 
+    _INDENT = "  "  # a platform sits one step in below its manufacturer
+    MAKER = "*maker*"  # + the manufacturer's label: the key of a group's heading row
+
+    def _grouped(self, visible) -> list:
+        """By manufacturer; sorted by platform, within a manufacturer by the year the console came out."""
+        from workbench_platforms import group_rows
+
+        return group_rows(visible, by_year=self.sort_column == "platform", descending=self.sort_descending)
+
+    def _sums(self, rows) -> list[Text]:
+        green = "#55ff55" if getattr(self.app, "colors16", False) else "#3fb950"
+        return [*(_padded(_number(name, value), justify="right", style=f"bold {green}")
+                  for name, value in zip(self._NUMBERS, overview_totals(rows, self._NUMBERS))),
+                _padded(""), _padded("")]
+
     def _fill(self, message: str | None = None) -> None:
         """Shows the visible rows and the total; the highlighted platform stays if it is still shown."""
         table = self.query_one("#overview-table", DataTable)
@@ -851,8 +869,16 @@ class OverviewScreen(Screen):
         self._show_sort_arrow()  # the line above the headings follows the widths of the rows
         table.clear()
         visible = self.visible()
-        for row in visible:
-            table.add_row(_padded(self._platform_label(row)), *self._cells(row), key=row.folder)
+        green = "#55ff55" if getattr(self.app, "colors16", False) else "#3fb950"
+        self._group_of = {}
+        keys = []
+        for label, rows in self._grouped(visible):
+            table.add_row(_padded(label, style=f"bold {green}"), *self._sums(rows), key=self.MAKER + label)
+            keys.append(self.MAKER + label)
+            for row in rows:
+                self._group_of[row.folder] = (label, self.MAKER + label)
+                table.add_row(_padded(self._INDENT + self._platform_label(row)), *self._cells(row), key=row.folder)
+                keys.append(row.folder)
         totals = self._totals()
         # A line above the total, as wide as each column's widest entry.
         widths = self._column_widths(visible)
@@ -862,9 +888,10 @@ class OverviewScreen(Screen):
                       *(_padded(_number(name, value), justify="right", style="bold")
                         for name, value in zip(self._NUMBERS, totals)),
                       _padded(""), _padded(""), key=self.TOTAL)
-        names = [row.folder for row in visible]
-        if selected in names:
-            table.move_cursor(row=names.index(selected))
+        if selected in keys:
+            table.move_cursor(row=keys.index(selected))
+        elif len(keys) > 1:  # the first platform, not its manufacturer's heading
+            table.move_cursor(row=1)
         self.query_one("#overview-status", Static).update(
             message or tr("overview.status", platforms=len(visible), files=_count(totals[0])))
 
@@ -906,6 +933,12 @@ class OverviewScreen(Screen):
         if row.folder in {key.value for key in table.rows}:
             for column, cell in zip(columns, self._cells(row)):
                 table.update_cell(row.folder, column, cell)
+            group = getattr(self, "_group_of", {}).get(row.folder)
+            if group is not None:
+                label, key = group
+                members = [self.rows[folder] for folder, (other, _key) in self._group_of.items() if other == label]
+                for column, cell in zip(columns, self._sums(members)):
+                    table.update_cell(key, column, cell)
         for column, value in zip(self._NUMBERS, self._totals()):
             table.update_cell(self.TOTAL, column, _padded(_number(column, value), justify="right", style="bold"))
 

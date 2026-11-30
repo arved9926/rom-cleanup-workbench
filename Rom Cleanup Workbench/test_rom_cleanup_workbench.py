@@ -1737,17 +1737,17 @@ class OverviewWindowTests(OverviewWindowBase):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         tree = window.overview_panel.tree
-        self.assertEqual(tree.get_children()[:-2], ("bios", "docs", "nes", "snes"))
+        self.assertEqual(window.overview_panel.shown()[:-2], ("nes", "snes", "bios", "docs"))  # Nintendo, Other
         tree.selection_set("snes")
         window._hide_empty_key()
-        self.assertEqual(tree.get_children(), ("nes", "snes", "*line*", "*total*"))
+        self.assertEqual(window.overview_panel.shown(), ("nes", "snes", "*line*", "*total*"))
         self.assertEqual(tree.selection(), ("snes",))
         self.assertEqual(window.status.get(), "2 platform(s), 0 file(s) scanned")
         self.assertIn("hide_empty_folders", (self.roms.parent / "settings.json").read_text(encoding="utf-8"))
         window.show_overview()  # remembered
-        self.assertEqual(window.overview_panel.tree.get_children(), ("nes", "snes", "*line*", "*total*"))
+        self.assertEqual(window.overview_panel.shown(), ("nes", "snes", "*line*", "*total*"))
         window._hide_empty_key()
-        self.assertEqual(len(window.overview_panel.tree.get_children()), 6)
+        self.assertEqual(len(window.overview_panel.shown()), 6)
 
     def test_a_click_on_a_heading_sorts_and_a_second_turns_round(self):
         self.fill()
@@ -1760,16 +1760,16 @@ class OverviewWindowTests(OverviewWindowBase):
         self.wait(window)
         window.show_overview()
         panel = window.overview_panel
-        self.assertEqual(panel.tree.get_children(), ("nes", "snes", "*line*", "*total*"))
+        self.assertEqual(panel.shown(), ("nes", "snes", "*line*", "*total*"))
         self.assertTrue(panel.tree.heading("#0", "text").endswith(" ▲"))
         panel.sort_by("files")  # snes: never scanned, no numbers: last
-        self.assertEqual(panel.tree.get_children()[:2], ("nes", "snes"))
+        self.assertEqual(panel.shown()[:2], ("nes", "snes"))
         panel.sort_by("platform")
         panel.sort_by("platform")  # the other way round
-        self.assertEqual(panel.tree.get_children(), ("snes", "nes", "*line*", "*total*"))
+        self.assertEqual(panel.shown(), ("snes", "nes", "*line*", "*total*"))
         self.assertTrue(panel.tree.heading("#0", "text").endswith(" ▼"))
         window.show_overview()  # remembered
-        self.assertEqual(window.overview_panel.tree.get_children()[:2], ("snes", "nes"))
+        self.assertEqual(window.overview_panel.shown()[:2], ("snes", "nes"))
 
     def test_sort_rows_puts_rows_without_numbers_last(self):
         import workbench_db
@@ -2169,7 +2169,8 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
     def overview_rows(self, app):
         table = app.screen.query_one("#overview-table")
         # The cells carry a space on either side (the table has no padding of its own).
-        return {key.value: [str(cell).strip() for cell in table.get_row(key)] for key in table.rows}
+        return {key.value: [str(cell).strip() for cell in table.get_row(key)] for key in table.rows
+                if not key.value.startswith("*maker*")}  # the platforms, without their manufacturers' headings
 
 
 class OverviewTerminalTests(OverviewTerminalBase):
@@ -2355,14 +2356,14 @@ class OverviewTerminalTests(OverviewTerminalBase):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-            self.assertEqual(list(self.overview_rows(app)), ["bios", "nes", "snes", "*line*", "*total*"])
+            self.assertEqual(list(self.overview_rows(app)), ["nes", "snes", "bios", "*line*", "*total*"])  # Nintendo, Other
             await pilot.press("h")
             await pilot.pause()
             self.assertEqual(list(self.overview_rows(app)), ["nes", "snes", "*line*", "*total*"])
             self.assertTrue(self.tui.load_hide_empty(self.settings))
             await pilot.press("h")
             await pilot.pause()
-            self.assertEqual(list(self.overview_rows(app)), ["bios", "nes", "snes", "*line*", "*total*"])
+            self.assertEqual(list(self.overview_rows(app)), ["nes", "snes", "bios", "*line*", "*total*"])  # Nintendo, Other
 
     async def test_d_switches_the_deep_scan_and_the_title_is_green(self):
         app = self.app(self.roms)
@@ -10043,6 +10044,24 @@ class ManufacturerTests(unittest.TestCase):
         self.assertEqual(manufacturer("cps2"), "Capcom")
         self.assertIsNone(manufacturer("bios"))  # no games
         self.assertIsNone(manufacturer("unknownbox"))
+
+    def test_rows_by_manufacturer_and_by_the_consoles_year(self):
+        from types import SimpleNamespace
+
+        from workbench_platforms import group_rows, release_year
+
+        rows = [SimpleNamespace(folder=name) for name in ("bios", "doom", "gb", "megadrive", "n64", "nes",
+                                                         "scummvm", "sms", "snes", "snesh")]
+        groups = group_rows(rows)  # in the order given, groups alphabetical, Other last
+        self.assertEqual([label for label, _rows in groups], ["Engines and ports", "Nintendo", "Sega", "Other"])
+        self.assertEqual([row.folder for row in groups[1][1]], ["gb", "n64", "nes", "snes", "snesh"])
+        by_year = dict(group_rows(rows, by_year=True))
+        self.assertEqual([row.folder for row in by_year["Nintendo"]], ["nes", "gb", "snes", "snesh", "n64"])
+        self.assertEqual([row.folder for row in by_year["Sega"]], ["sms", "megadrive"])
+        self.assertEqual([row.folder for row in dict(group_rows(rows, by_year=True, descending=True))["Nintendo"]],
+                         ["n64", "snesh", "snes", "gb", "nes"])
+        self.assertEqual([row.folder for row in by_year["Engines and ports"]], ["doom", "scummvm"])  # no year: by name
+        self.assertEqual((release_year("SNESH"), release_year("doom")), (1990, None))
 
     def test_groups_speak_the_language(self):
         from workbench_platforms import manufacturer, manufacturer_label
