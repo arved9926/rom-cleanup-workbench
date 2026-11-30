@@ -701,7 +701,8 @@ class OverviewPanel:
         self.full = tk.BooleanVar(frame, False)
         self.buttons = []
         # Packed from the right: on screen Open, Scan, Scan all, Merge, Rename, Normalize, Enrich.
-        for key, command in (("overview.enrich", window._enrich_key), ("normalize.button", window._normalize_key),
+        for key, command in (("export.button", window._export_key), ("overview.enrich", window._enrich_key),
+                             ("normalize.button", window._normalize_key),
                              ("overview.rename", window._rename_key),
                              ("overview.merge", window._merge_key), ("overview.scan_all", window.scan_all),
                              ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
@@ -1009,6 +1010,7 @@ class ReviewWindow:
         self._batch = None  # the running scan of all platforms: (queue, cancel flag)
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
         self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
+        self._choosing_export = None  # b in the overview: the folder choice picks the export's target (backend)
         self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
         self._waiting = False  # _wait_for: a short job runs in a thread, the window only redraws meanwhile
         # The roms folder of the collection; None while a folder is open on its own.
@@ -1208,9 +1210,11 @@ class ReviewWindow:
         panel.tree.focus_set()
 
     def folder_chosen(self, folder: Path) -> None:
-        donor = self._choosing_donor
+        donor, export = self._choosing_donor, self._choosing_export
         self.close_folder_panel()
-        if donor:
+        if export is not None:
+            self.export_to(export, folder)
+        elif donor:
             self.enrich_from(folder)
         else:
             self.open_folder(folder)
@@ -1369,6 +1373,7 @@ class ReviewWindow:
         self.folder_panel.frame.destroy()
         self.folder_panel = None
         self._choosing_donor = False
+        self._choosing_export = None
         self._hide_panel()
         if self.review is None and self._analysis is None and self.collection_root is not None:
             self.show_overview()  # Cancel from the overview goes back to it
@@ -1684,6 +1689,7 @@ class ReviewWindow:
             "n": self._no_games_key, "g": self.toggle_report, "w": self._write_key,
             "e": self._edit_key, "z": self.toggle_compact,
             "j": self._merge_key, "i": self._enrich_key, "t": self._system_key, "v": self._normalize_key,
+            "b": self._export_key,
         }
         for key, action in keys.items():
             for variant in (key, key.upper()):
@@ -2797,6 +2803,69 @@ class ReviewWindow:
         self.overview_panel.rows[folder] = new_row
         self.overview_panel._fill()
         self.status.set(message)
+
+    def _export_key(self) -> None:
+        """b or Export... in the overview: the target system, then the folder, then the dry run asks."""
+        from workbench_platforms import BACKENDS
+
+        if not self._overview_keys_work() or self._batch is not None or self._busy is not None:
+            return
+        self._merge_source = None
+        backend = self.ask("question", tr("export.title"), tr("export.choose_backend"),
+                           (*((f"export.backend.{name}", name) for name in BACKENDS), ("settings.cancel", None)),
+                           BACKENDS[0])
+        if backend is None:
+            self.status.set(tr("export.cancelled"))
+            return
+        self.close_overview()
+        self._choosing_export = backend
+        panel = self.folder_panel = FolderPanel(self, self.collection_root.parent)
+        self._show_panel(panel.frame)
+        self.status.set(tr("export.choose_folder"))
+        panel.tree.focus_set()
+
+    def export_to(self, backend: str, folder: Path) -> None:
+        """The dry run in the background, one question with its result, then the copies."""
+        from workbench_export import export_plan, run_export
+
+        root, title = self.collection_root, tr("export.title")
+        if root is None or self.overview_panel is None:
+            return
+        try:
+            config = self.config_loader()
+        except (OSError, ValueError) as error:
+            messagebox.showerror(title, str(error), parent=self.root)
+            return
+
+        def planned(plan, error) -> None:
+            self.status.set("")
+            if error is not None or plan.problem:
+                messagebox.showerror(title, error or plan.problem, parent=self.root)
+                return
+            if not plan.files:
+                messagebox.showinfo(title, tr("export.nothing") + "\n\n" + plan.message(), parent=self.root)
+                return
+            if not self.ask("question", title, plan.message(), (("export.go", True), ("settings.cancel", False)),
+                            False):
+                self.status.set(tr("export.cancelled"))
+                return
+            self._in_background(lambda report: run_export(plan, report), lambda outcome, error: done(plan, outcome, error),
+                                writing=True)
+
+        def done(plan, outcome, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                messagebox.showerror(title, error, parent=self.root)
+            else:
+                message = outcome.message(plan)
+                if outcome.errors:
+                    self.had_errors = True
+                    messagebox.showwarning(title, message, parent=self.root)
+                else:
+                    messagebox.showinfo(title, message, parent=self.root)
+                self.status.set(message.split("\n")[0])
+
+        self._in_background(lambda report: export_plan(root, backend, folder, config, report), planned)
 
     def _normalize_key(self) -> None:
         """v or Normalize... in the overview: brings the platform folders onto the standard names of their
