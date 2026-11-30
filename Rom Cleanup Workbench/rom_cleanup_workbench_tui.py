@@ -726,6 +726,7 @@ class OverviewScreen(Screen):
         Binding("f2", "rename", show=False),
         Binding("t,T", "system", show=False),
         Binding("v,V", "normalize", show=False),
+        Binding("b,B", "export", show=False),
         Binding("i,I", "enrich", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
@@ -764,6 +765,7 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("normalize.button"), id="overview-normalize", compact=True)
             yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
+            yield Button(tr("export.button"), id="overview-export", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
                            DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
                                      id="overview-hide", compact=True)):
@@ -980,7 +982,8 @@ class OverviewScreen(Screen):
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
                    "overview-merge": self.action_merge, "overview-enrich": self.action_enrich,
-                   "overview-rename": self.action_rename, "overview-normalize": self.action_normalize}
+                   "overview-rename": self.action_rename, "overview-normalize": self.action_normalize,
+                   "overview-export": self.action_export}
         actions[event.button.id]()
 
     def _full(self) -> bool:
@@ -1063,6 +1066,24 @@ class OverviewScreen(Screen):
         self.merge_source = None
         self.app.rename_platform(self, platform)
 
+    def action_export(self) -> None:
+        """b or Export...: the target system, then the folder; the dry run asks afterwards."""
+        from workbench_platforms import BACKENDS
+
+        if self.scanning:
+            return
+        self.merge_source = None
+
+        def chosen(backend) -> None:
+            if backend is None:
+                self.show_status(tr("export.cancelled"))
+            else:
+                self.dismiss(("export", backend))
+
+        self.app.ask("question", tr("export.title"), tr("export.choose_backend"),
+                     (*((f"export.backend.{name}", name) for name in BACKENDS), ("settings.cancel", None)),
+                     BACKENDS[0], then=chosen)
+
     def action_normalize(self) -> None:
         """v or Normalize...: the platform folders onto the standard names of their systems."""
         if not self.scanning:
@@ -1090,7 +1111,7 @@ class OverviewScreen(Screen):
         self.scanning = scanning
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
-        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-normalize",
+        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-normalize", "#overview-export",
                           "#overview-enrich", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         self.query_one("#overview-cancel", Button).display = scanning
@@ -2641,6 +2662,11 @@ class WorkbenchApp(App):
             self._open_folder_choice()
         elif choice == "enrich":
             self.push_screen(FolderScreen(self.collection_root.parent), self._donor_chosen)
+        elif isinstance(choice, tuple) and choice[0] == "export":
+            backend = choice[1]
+            self.notify(tr("export.choose_folder"), timeout=6)
+            self.push_screen(FolderScreen(self.collection_root.parent),
+                             lambda folder: self._export_chosen(backend, folder))
         elif choice:
             platform, rescan, full = choice
             self.directory = self.collection_root / platform
@@ -2753,6 +2779,56 @@ class WorkbenchApp(App):
         self._in_background(screen, lambda report: cleanup_plan(
             self.collection_root, config, lambda platform, number, count: report(
                 tr("cleanup_all.planning", platform=platform, number=number, count=count), number, count)), planned)
+
+    def _export_chosen(self, backend: str, folder: Path | None) -> None:
+        self.action_overview()
+        if folder is not None:
+            self.call_after_refresh(self.export_to, backend, Path(folder))
+
+    def export_to(self, backend: str, folder: Path) -> None:
+        """The dry run in the background, one question with its result, then the copies."""
+        from workbench_export import ExportOutcome, export_plan, run_export
+
+        screen = self.screen
+        root = self.collection_root
+        if not isinstance(screen, OverviewScreen) or root is None or self.deleting:
+            return
+        title = tr("export.title")
+        try:
+            config = self.config_loader()
+        except (OSError, ValueError) as error:
+            self.show_message("error", title, str(error))
+            return
+
+        def planned(plan, error) -> None:
+            if error is not None or plan.problem:
+                self.show_message("error", title, error or plan.problem)
+                return
+            if not plan.files:
+                self.show_message("info", title, tr("export.nothing") + "\n\n" + plan.message())
+                return
+
+            def answered(go) -> None:
+                if not go or self.deleting:
+                    screen.show_status(tr("export.cancelled"))
+                    return
+                self._in_background(screen, lambda report: run_export(plan, report),
+                                    lambda outcome, error: self._export_finished(
+                                        screen, plan, outcome if error is None else ExportOutcome(errors=[error])))
+
+            self.ask("question", title, plan.message(), (("export.go", True), ("settings.cancel", False)), False,
+                     then=answered)
+
+        self._in_background(screen, lambda report: export_plan(root, backend, folder, config, report), planned)
+
+    def _export_finished(self, screen: OverviewScreen, plan, outcome) -> None:
+        message = outcome.message(plan)
+        screen.show_status(message.split("\n")[0])
+        if outcome.errors:
+            self.had_errors = True
+            self.show_message("warning", tr("export.title"), message)
+        else:
+            self.show_message("info", tr("export.title"), message)
 
     def _donor_chosen(self, folder: Path | None) -> None:
         self.action_overview()

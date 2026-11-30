@@ -10352,6 +10352,130 @@ class NormalizeTerminalTests(OverviewTerminalBase):
                          ["megadrive", "nes", "snes"])
 
 
+class ExportTests(OverviewWindowBase):
+    """Stage 3 of the backends: the collection laid out anew for a target system, in another folder."""
+
+    def setUp(self):
+        super().setUp()
+        for folder in ("famicom", "ps2", "dos", "bios"):
+            (self.roms / folder).mkdir()
+        self.write("nes", "A (USA).nes", b"a")
+        self.write("nes", "gamelist.xml", b"<gameList/>")
+        self.write("famicom", "A (USA).nes", b"other")  # same name, other content: gets [famicom]
+        self.write("famicom", "B (Japan).nes", b"b")
+        self.write("snes", "C (USA).sfc", b"c")
+        (self.roms / "snes" / "images").mkdir()
+        self.write("snes", "images/C (USA).png", b"p")
+        self.write("ps2", "D (USA).iso", b"d")
+        (self.roms / "dos" / "Game.pc").mkdir()
+        self.write("dos", "Game.pc/run.bat", b"r")
+        self.target = self.roms.parent / "card"
+        self.target.mkdir()
+
+    def plan(self, backend="anbernic_linux"):
+        import workbench_export
+
+        return workbench_export.export_plan(self.roms, backend, self.target, self.config)
+
+    def exported(self):
+        return sorted(path.relative_to(self.target).as_posix() for path in self.target.rglob("*") if path.is_file())
+
+    def test_the_dry_run_names_everything_and_copies_nothing(self):
+        plan = self.plan()
+        self.assertEqual(plan.target, self.target / "Roms")
+        self.assertEqual([(platform.folder, platform.target) for platform in plan.platforms],
+                         [("dos", "DOS"), ("nes", "FC"), ("snes", "SFC"), ("famicom", "FC")])
+        self.assertEqual(plan.files, 5)
+        message = plan.message()
+        self.assertIn("FC: nes, famicom", message)
+        self.assertIn("A (USA) [famicom].nes", message)
+        self.assertIn("ps2: Anbernic Linux does not know ps2", message)
+        self.assertEqual(self.exported(), [])
+
+    def test_the_games_go_into_the_targets_folders(self):
+        import workbench_export
+
+        plan = self.plan()
+        outcome = workbench_export.run_export(plan)
+        self.assertEqual(outcome.errors, [])
+        self.assertEqual(self.exported(), ["Roms/DOS/Game.pc/run.bat", "Roms/FC/A (USA) [famicom].nes",
+                                           "Roms/FC/A (USA).nes", "Roms/FC/B (Japan).nes", "Roms/SFC/C (USA).sfc"])
+        self.assertEqual((self.target / "Roms/FC/A (USA).nes").read_bytes(), b"a")
+        self.assertTrue((self.roms / "famicom" / "A (USA).nes").exists())  # the collection stays as it is
+        self.assertEqual(self.plan().files, 0)  # a second export copies nothing
+
+    def test_a_second_export_copies_only_what_changed(self):
+        import workbench_export
+
+        workbench_export.run_export(self.plan())
+        (self.roms / "snes" / "C (USA).sfc").unlink()  # a hard link: replaced, never written into
+        self.write("snes", "C (USA).sfc", b"changed")
+        plan = self.plan()
+        self.assertEqual([(platform.folder, platform.copies) for platform in plan.platforms if platform.copies],
+                         [("snes", [("C (USA).sfc", "C (USA).sfc")])])
+        workbench_export.run_export(plan)
+        self.assertEqual((self.target / "Roms/SFC/C (USA).sfc").read_bytes(), b"changed")
+
+    def test_batocera_and_android_names(self):
+        self.assertEqual([(platform.folder, platform.target) for platform in self.plan("batocera").platforms],
+                         [("dos", "dos"), ("nes", "nes"), ("ps2", "ps2"), ("snes", "snes"), ("famicom", "nes")])
+        self.assertEqual(self.plan("batocera").target, self.target / "roms")
+        self.assertEqual(self.plan("anbernic_android").target, self.target / "ROMs")
+
+    def test_a_roms_folder_is_taken_as_it_is(self):
+        import workbench_export
+
+        self.assertEqual(workbench_export.target_folder(self.target / "ROMS", "anbernic_linux"), self.target / "ROMS")
+
+    def test_never_into_the_collection(self):
+        import workbench_export
+
+        plan = workbench_export.export_plan(self.roms, "batocera", self.roms / "nes", self.config)
+        self.assertIn("lies inside the collection", plan.problem)
+        plan = workbench_export.export_plan(self.roms, "batocera", self.roms.parent, self.config)
+        self.assertIn("lies inside the collection", plan.problem)  # parent/roms is the collection itself
+
+    def test_b_in_the_window_chooses_system_and_folder_then_exports(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        with mock.patch.object(window, "ask", return_value="anbernic_linux"):
+            window._export_key()
+        self.assertIsNotNone(window.folder_panel)
+        self.assertEqual(window._choosing_export, "anbernic_linux")
+        with mock.patch.object(window, "ask", return_value=True) as ask, \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window.folder_chosen(self.target)
+            self.finish(window)
+            self.finish(window)
+        self.assertIn("Export for Anbernic Linux", ask.call_args.args[2])
+        self.assertTrue(info.call_args.args[1].startswith("5 file(s) exported"))
+        self.assertIn("Roms/SFC/C (USA).sfc", self.exported())
+
+
+class ExportTerminalTests(OverviewTerminalBase):
+
+    async def test_b_in_the_terminal_chooses_system_and_folder_then_exports(self):
+        target = self.roms.parent / "card"
+        target.mkdir()
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("b")
+            await pilot.pause()
+            app.screen.query_one("#answer-1").press()  # Anbernic Linux
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.FolderScreen)
+            app.screen.dismiss(target)
+            await self.settle(app, pilot)
+            self.assertIn("Export for Anbernic Linux", str(app.screen.query_one("#question-text").render()))
+            app.screen.query_one("#answer-0").press()
+            await self.settle(app, pilot)
+            await self.settle(app, pilot)
+            self.assertIn("file(s) exported", str(app.screen.query_one("#question-text").render()))
+        self.assertTrue((target / "Roms" / "SFC" / "Game (USA).sfc").is_file())
+        self.assertTrue((target / "Roms" / "FC" / "Title (USA).nes").is_file())
+
+
 class DuplicateMediaTests(OverviewWindowBase):
     """Clean up, third step: of several media of a game in one category, the one in downloaded_images stays."""
 

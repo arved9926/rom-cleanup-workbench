@@ -204,6 +204,7 @@ Meist liegen die Spiele nach Plattformen getrennt in einem gemeinsamen Ordner, e
 | `Zusammenführen...` | `j` | die markierte Plattform in eine andere zusammenführen: `j` auf der Quelle, dann `j` auf dem Ziel; `Esc` bricht ab (siehe unten) |
 | `Umbenennen...` | `F2` | die markierte Plattform samt Ordner umbenennen (siehe unten) |
 | | `t` | festlegen, welches System die markierte Plattform enthält (siehe unten) |
+| `Exportieren...` | `b` | die Sammlung als Kopie für ein Zielsystem in einen anderen Ordner legen, etwa auf eine SD-Karte (siehe unten) |
 | `Vereinheitlichen...` | `v` | alle Plattform-Ordner auf die Standard-Namen ihrer Systeme bringen, nach einem Probelauf (siehe unten) |
 | `Ergänzen...` | `i` | Spielinformationen und Medien aus den `gamelist.xml` eines anderen `roms`-Ordners ergänzen (siehe unten) |
 | `Leere ausblenden` | `h` | Schalter (roter Punkt): Ordner ohne Spieldatei ausblenden, etwa `bios` oder einen Ordner nur mit `info.txt`; Beipack-Dateien zählen nicht als Spieldatei; die Wahl bleibt gespeichert |
@@ -270,6 +271,22 @@ ES-DE und RetroPie erkennen ein System am Ordnernamen: `snes` ist für sie das S
 - Wo das erkannte System nicht stimmt (etwa `amiga`, das als `amiga500` gilt), ordne es vorher mit `t` zu.
 
 Danach nennt eine Meldung, was umbenannt und zusammengeführt wurde. Rückgängig machen lässt sich das nicht; probiere es am besten zuerst an einer Kopie.
+
+**Exportieren.** `b` (oder `Exportieren...`) legt die Sammlung für ein Zielsystem neu an, als Kopie in einem anderen Ordner, etwa auf einer SD-Karte. Die Sammlung selbst wird dabei nur gelesen. Zuerst wählst du das Zielsystem, dann den Zielordner; ein Probelauf nennt danach, was kopiert wird, und erst `Exportieren` kopiert.
+
+| Zielsystem | Ordner im Ziel | Plattform-Ordner |
+| --- | --- | --- |
+| Knulli / Batocera | `roms` | Standard-Namen (`snes`, `megadrive`) |
+| Anbernic Linux | `Roms` | Großbuchstaben der Stock-Firmware (`SFC`, `MD`, `PS`) |
+| Anbernic Android | `ROMs` | ES-DE-Namen (`snes`, `genesis`), die auch Daijišhō und der RGLauncher nehmen |
+
+- Wählst du einen Ordner, der schon `roms`, `Roms` oder `ROMs` heißt, gehen die Plattformen direkt hinein; sonst in den Unterordner, den das Zielsystem erwartet.
+- Systeme, die das Ziel nicht kennt (etwa `ps2` bei Anbernic Linux), werden ausgelassen und im Probelauf genannt, ebenso Ordner ohne erkanntes System.
+- Legt das Ziel mehrere Systeme in einen Ordner (Anbernic Linux: `nes` und `famicom` in `FC`, `ngp` und `ngpc` in `NGP`), werden sie dort zusammengelegt. Dieselbe Datei kommt nur einmal hinein; gleicher Name mit anderem Inhalt bekommt den Namen des Quellordners angehängt, etwa `A (USA) [famicom].nes`. Der Ordner mit dem Standard-Namen hat Vorrang.
+- Kopiert werden in dieser Version nur die Spiele: die Dateien und Spielordner jeder Plattform (etwa `Game.pc` bei DOS), ohne `gamelist.xml`, Bilder und Videos.
+- Liegt das Ziel auf demselben Laufwerk wie die Sammlung, werden die Dateien zu Hardlinks und brauchen keinen weiteren Platz.
+- Ein weiterer Export in denselben Ordner kopiert nur, was neu ist oder sich geändert hat (Größe oder Zeit). Dateien im Ziel, die der Export nicht nennt, bleiben liegen.
+- Das Ziel darf nicht in der Sammlung liegen und die Sammlung nicht im Ziel.
 
 **Plattformen zusammenführen.** Liegt dieselbe Plattform in zwei Ordnern, etwa `A2600` und `atari2600` oder `famicom` und `nes`, führt `j` sie zusammen: `j` (oder `Zusammenführen...`) auf der Plattform, die aufgelöst wird, dann `j` auf dem Ziel; `Esc` bricht ab. Beide müssen gescannt sein und den Stand `aktuell` haben. Eine Frage nennt vorher alles, was geschieht; rückgängig machen lässt es sich nicht.
 

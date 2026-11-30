@@ -204,6 +204,7 @@ ngpc           NGP         ngpc             neogeopocketcolor
 wswan          WS          wonderswan       wonderswan ws
 wswanc         WS          wonderswancolor  wonderswancolor
 mame           MAME        mame
+arcade         MAME        arcade
 fbneo          FBNEO       fbneo            fba finalburn
 cps1           CPS1        cps1
 cps2           CPS2        cps2
