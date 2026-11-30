@@ -661,7 +661,8 @@ class OverviewPanel:
         self.buttons = []
         for key, command in (("overview.scan_all", window.scan_all),
                              ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
-                             ("overview.open", self.open), ("overview.merge", window._merge_key),
+                             ("overview.open", self.open), ("overview.rename", window._rename_key),
+                             ("overview.merge", window._merge_key),
                              ("overview.enrich", window._enrich_key)):
             button = ttk.Button(heading, text=tr(key), command=command)
             button.pack(side="right", padx=(8, 0))
@@ -798,6 +799,13 @@ class OverviewPanel:
     def selected(self) -> str | None:
         selection = self.tree.selection() if self.tree.get_children() else ()
         return selection[0] if selection and selection[0] in self.rows else None
+
+    def select(self, folder: str) -> None:
+        """Highlights the platform, if it is shown (a renamed one, say)."""
+        if self.tree.exists(folder) and folder in self.rows:
+            self.tree.selection_set(folder)
+            self.tree.focus(folder)
+            self.tree.see(folder)
 
     def _open_clicked(self, event) -> str | None:
         row = self.tree.identify_row(event.y)
@@ -1523,6 +1531,7 @@ class ReviewWindow:
         self.root.bind("<Return>", lambda _event: self._enter_key())
         self.root.bind("<KP_Enter>", lambda _event: self._enter_key())
         self.root.bind("<F12>", lambda _event: self.confirm_delete())
+        self.root.bind("<F2>", lambda _event: self._rename_key())
         self.root.bind("<slash>", lambda _event: self.focus_search())
         self.root.bind("<KP_Divide>", lambda _event: self.focus_search())
         self.root.bind("<F5>", lambda _event: self.reanalyze())
@@ -2552,6 +2561,46 @@ class ReviewWindow:
         source, self._merge_source = self._merge_source, None
         self.merge_platforms(source, folder)
 
+    def _rename_key(self) -> None:
+        """F2 or Rename... in the overview: asks for the new name, then for the go-ahead, and renames."""
+        from workbench_db import rename_plan, run_rename
+
+        if not self._overview_keys_work() or self._batch is not None:
+            return
+        old = self.overview_panel.selected()
+        if old is None:
+            return
+        self._merge_source = None
+        title = tr("rename.title")
+        ok, new = self.ask("question", title, tr("rename.prompt", old=old),
+                           (("dialog.ok", True), ("settings.cancel", False)), True, text=old)
+        if not ok or new is None or new.strip() == old:
+            self.status.set(tr("rename.cancelled"))
+            return
+        root = self.collection_root
+        plan = rename_plan(root, old, new)
+        if plan.problem:
+            messagebox.showinfo(title, plan.problem, parent=self.root)
+            return
+        if not messagebox.askyesno(title, plan.message(), icon="warning", default="no", parent=self.root):
+            self.status.set(tr("rename.cancelled"))
+            return
+        try:
+            outcome = run_rename(plan)
+        except OSError as error:
+            self.had_errors = True
+            messagebox.showerror(title, tr("rename.failed", old=old, error=error), parent=self.root)
+            return
+        message = outcome.message(old, plan.new)
+        if outcome.errors:
+            self.had_errors = True
+            messagebox.showwarning(title, message, parent=self.root)
+        self.show_overview()
+        self.overview_panel.select(plan.new)
+        self.status.set(message.split("\n")[0])
+        if outcome.gamelist_names_old:  # its paths name the old folder: written anew, they name the new one
+            self.write_gamelist(root / plan.new)
+
     def merge_platforms(self, source: str, target: str) -> None:
         """Checks in the background, asks with everything the merge does, then moves files and entries."""
         from workbench_db import merge_plan, run_merge
@@ -2724,11 +2773,12 @@ class ReviewWindow:
         if self._may_discard_changes(tr("window.discard_close")):
             self.root.destroy()
 
-    def ask(self, kind: str, title: str, message: str, buttons, default) -> object:
+    def ask(self, kind: str, title: str, message: str, buttons, default, text: str | None = None) -> object:
         """Shows a question or message in place of the list and waits for the answer.
 
         buttons: (text key, value) pairs. Enter chooses default, Esc the last button. Meanwhile the list
         and its commands are locked, so that nothing changes behind the question.
+        text: a field below the message with this text; the answer is then (value, the field's text).
         """
         colors = {"warning": _RED, "error": _RED, "question": _GREEN, "info": _GREEN}
         frame = ttk.Frame(self.middle, padding=32)
@@ -2756,10 +2806,21 @@ class ReviewWindow:
             body = ttk.Label(frame, text=message, justify="left")
             body.grid(row=1, column=1, sticky="ew", pady=(12, 24))
             frame.bind("<Configure>", lambda event: body.configure(wraplength=max(event.width - 120, 200)))
-        row = ttk.Frame(frame)
-        row.grid(row=2, column=1, sticky="w")
         answer = tk.IntVar(self.root, -1)
         values = [value for _key, value in buttons]
+        default_index = values.index(default) if default in values else 0
+        field = None
+        if text is not None:
+            field_text = tk.StringVar(frame, text)
+            field = ttk.Entry(frame, textvariable=field_text, width=40)
+            # Without the window's bindtag: an x or k typed here is a letter, not a key of the list.
+            field.bindtags((str(field), field.winfo_class(), "all"))
+            field.bind("<Return>", lambda _event: answer.set(default_index) or "break")
+            field.bind("<KP_Enter>", lambda _event: answer.set(default_index) or "break")
+            field.bind("<Escape>", lambda _event: answer.set(len(values) - 1) or "break")
+            field.grid(row=2, column=1, sticky="w", pady=(0, 24))
+        row = ttk.Frame(frame)
+        row.grid(row=3, column=1, sticky="w")
         widgets = []
         for index, (key, _value) in enumerate(buttons):
             button = ttk.Button(row, text=tr(key), command=lambda index=index: answer.set(index))
@@ -2767,23 +2828,29 @@ class ReviewWindow:
             # "break": Enter answers the question and must not also reach the window's Enter (execute).
             button.bind("<Return>", lambda _event, index=index: answer.set(index) or "break")
             widgets.append(button)
-        default_index = values.index(default) if default in values else 0
         self._questions.append((frame, answer, values, len(values) - 1))
         frame.place(in_=self.middle, relx=0, rely=0, relwidth=1, relheight=1)
         frame.lift()
         self._refresh_locks()
-        widgets[default_index].focus_set()
+        if field is not None:
+            field.focus_set()
+            field.select_range(0, "end")
+            field.icursor("end")
+        else:
+            widgets[default_index].focus_set()
         try:
             self.root.wait_variable(answer)
             chosen = answer.get()
+            typed = field.get() if field is not None else None
         except tk.TclError:  # The window was destroyed meanwhile.
-            return values[-1]
+            return values[-1] if text is None else (values[-1], None)
         self._questions.pop()
         frame.destroy()
         self._refresh_locks()
         if not self._questions:
             self._focus_after_question()
-        return values[chosen] if 0 <= chosen < len(values) else values[-1]
+        value = values[chosen] if 0 <= chosen < len(values) else values[-1]
+        return value if text is None else (value, typed)
 
     def _answer(self, index: int) -> None:
         if self._questions:

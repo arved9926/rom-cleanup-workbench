@@ -8542,6 +8542,200 @@ class MergePlatformsTests(OverviewWindowBase):
         self.assertNotIn("famicom", window.overview_panel.rows)
 
 
+class RenamePlatformTests(OverviewWindowBase):
+    """F2 in the overview: renaming a platform with its folder, its database entries and its frontend folders."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("nes", "Contra (Japan).nes", b"contra")
+        (self.roms / "nes" / "images").mkdir()
+        (self.roms / "nes" / "images" / "Contra (Japan)-image.png").write_bytes(b"png")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (Japan).nes</path><name>Contra</name><playtime>100</playtime>"
+            "<image>./images/Contra (Japan)-image.png</image></game></gameList>", encoding="utf-8")
+        self.home = self.roms.parent / "home"
+        patcher = mock.patch.dict(os.environ, {"RCW_FRONTEND_HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        with workbench_db.Collection(self.roms) as collection:
+            collection.set_own_config("nes", {"prefer_zip": True})
+
+    def plan(self, old, new):
+        import workbench_db
+
+        return workbench_db.rename_plan(self.roms, old, new)
+
+    def test_names_that_cannot_be_platforms_are_refused(self):
+        self.assertEqual(self.plan("nes", "  ").problem, "The name is empty.")
+        self.assertEqual(self.plan("nes", "nes").problem, "nes already has this name.")
+        for name in ("a/b", "a:b", "what?", "dot.", "con<"):
+            self.assertIn("cannot be a folder name", self.plan("nes", name).problem)
+        for name in (".hidden", "gamelists", ".rom_cleanup_workbench"):
+            self.assertIn("is not allowed", self.plan("nes", name).problem)
+        problem = self.plan("nes", "snes").problem
+        self.assertEqual(problem, "A folder snes exists already. To join the two, use Merge... (j).")
+        self.assertEqual(self.plan("gone", "new").problem, "The folder gone no longer exists.")
+        self.assertTrue((self.roms / "nes").is_dir())  # a plan changes nothing
+
+    def test_the_platform_keeps_its_files_information_and_settings(self):
+        import workbench_db
+
+        plan = self.plan("nes", " famicom ")
+        self.assertIsNone(plan.problem)
+        self.assertEqual(plan.new, "famicom")  # spaces around the name are dropped
+        self.assertIn("Rename nes to famicom?", plan.message())
+        outcome = workbench_db.run_rename(plan)
+        self.assertEqual((outcome.errors, outcome.gamelist_names_old), ([], False))
+        self.assertFalse((self.roms / "nes").exists())
+        self.assertTrue((self.roms / "famicom" / "Contra (Japan).nes").is_file())
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertNotIn("nes", rows)
+        self.assertEqual(rows["famicom"].state, workbench_db.CURRENT)  # no new scan needed
+        self.assertTrue(rows["famicom"].has_own_config)
+        info = workbench_db.load_game_info(self.roms / "famicom")
+        self.assertEqual(info["Contra (Japan).nes"]["playtime"], 100)
+        self.assertEqual(info["Contra (Japan).nes"]["media"]["image"], ["images/Contra (Japan)-image.png"])
+
+    def test_only_the_case_may_change(self):
+        import workbench_db
+
+        plan = self.plan("nes", "NES")
+        self.assertIsNone(plan.problem)
+        workbench_db.run_rename(plan)
+        self.assertEqual([path.name for path in self.roms.iterdir() if path.name in ("nes", "NES")], ["NES"])
+        self.assertEqual(workbench_db.load_game_info(self.roms / "NES")["Contra (Japan).nes"]["name"], "Contra")
+
+    def test_the_frontends_folders_get_the_new_name_too(self):
+        import workbench_db
+
+        esde = self.home / "ES-DE" / "gamelists" / "snes"
+        esde.mkdir(parents=True)
+        (esde / "gamelist.xml").write_text(
+            "<gameList><game><path>%ROMPATH%/snes/Game (USA).sfc</path><name>From ES-DE</name></game></gameList>",
+            encoding="utf-8")
+        covers = self.home / "ES-DE" / "downloaded_media" / "snes" / "covers"
+        covers.mkdir(parents=True)
+        (covers / "Game (USA).png").write_bytes(b"png")
+        self.write("snes", "Game (USA).sfc", b"game")
+        workbench_db.scan_all(self.roms)
+        plan = self.plan("snes", "sfc")
+        self.assertEqual([old.name for old, _new in plan.frontend_moves], ["snes", "snes"])
+        self.assertIn("These folders of the frontends get the new name too:", plan.message())
+        outcome = workbench_db.run_rename(plan)
+        self.assertEqual(outcome.errors, [])
+        self.assertTrue(outcome.gamelist_names_old)  # %ROMPATH%/snes/...: the gamelist.xml is offered anew
+        self.assertTrue((self.home / "ES-DE" / "gamelists" / "sfc" / "gamelist.xml").is_file())
+        self.assertFalse((self.home / "ES-DE" / "downloaded_media" / "snes").exists())
+        info = workbench_db.load_game_info(self.roms / "sfc")["Game (USA).sfc"]
+        self.assertEqual(info["name"], "From ES-DE")
+        cover = str(self.home / "ES-DE" / "downloaded_media" / "sfc" / "covers" / "Game (USA).png")
+        self.assertEqual(info["media"]["cover"], [cover])
+        self.assertIn(str(self.home / "ES-DE" / "gamelists" / "sfc"), workbench_db.gamelist_summary(self.roms / "sfc"))
+        written, _backup = workbench_db.write_gamelist(self.roms / "sfc")
+        self.assertEqual(written, 1)
+        self.assertNotIn("/snes/", (self.home / "ES-DE" / "gamelists" / "sfc" / "gamelist.xml").read_text(
+            encoding="utf-8"))
+
+    def test_a_frontend_folder_of_the_new_name_stops_the_rename(self):
+        (self.home / "ES-DE" / "gamelists" / "nes").mkdir(parents=True)
+        (self.home / "ES-DE" / "gamelists" / "famicom").mkdir(parents=True)
+        plan = self.plan("nes", "famicom")
+        self.assertIn("exists already; nothing was renamed", plan.problem)
+
+    def test_an_old_entry_of_the_new_name_gives_way(self):
+        import workbench_db
+
+        (self.roms / "famicom").mkdir()
+        self.write("famicom", "Old (USA).nes", b"old")
+        workbench_db.scan_all(self.roms)
+        import shutil
+
+        shutil.rmtree(self.roms / "famicom")  # deleted outside the program; the database still knows it
+        workbench_db.run_rename(self.plan("nes", "famicom"))
+        with workbench_db.Collection(self.roms) as collection:
+            names = [item.name for item in collection.load_facts("famicom")]
+        self.assertEqual(names, ["Contra (Japan).nes"])
+
+    def test_a_folder_in_use_changes_nothing(self):
+        import workbench_db
+
+        with mock.patch("os.rename", side_effect=PermissionError("in use")):
+            with self.assertRaises(OSError):
+                workbench_db.run_rename(self.plan("nes", "famicom"))
+        self.assertTrue((self.roms / "nes").is_dir())
+        self.assertIn("nes", {row.folder for row in workbench_db.overview(self.roms, self.config)})
+
+    def test_f2_in_the_window_asks_and_renames(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.tree.selection_set("nes")
+        with mock.patch.object(window, "ask", return_value=(False, "nes")):
+            window._rename_key()
+        self.assertEqual(window.status.get(), "Renaming cancelled.")
+        with mock.patch.object(window, "ask", return_value=(True, "famicom")), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True) as ask:
+            window._rename_key()
+        self.assertIn("Rename nes to famicom?", ask.call_args.args[1])
+        self.assertEqual(window.status.get(), "nes renamed to famicom.")
+        self.assertIn("famicom", window.overview_panel.rows)
+        self.assertEqual(window.overview_panel.selected(), "famicom")
+        self.assertTrue((self.roms / "famicom").is_dir())
+
+    def test_the_name_field_in_the_window(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        answers = []
+
+        def type_and_press_ok():
+            frame = window._questions[-1][0]
+            field = frame.grid_slaves(row=2, column=1)[0]
+            self.assertEqual(field.get(), "nes")
+            self.assertTrue(field.bind("<Return>"))  # Enter in the field means OK
+            self.assertNotIn(".", field.bindtags())  # x and k are letters here, not the keys of the list
+            field.delete(0, "end")
+            field.insert(0, "xk")
+            frame.grid_slaves(row=3, column=1)[0].pack_slaves()[0].invoke()
+
+        window.root.after(50, type_and_press_ok)
+        window.root.after(5000, lambda: window._answer(1))  # never waits for ever
+        answers.append(window.ask("question", "Rename", "New name for nes:",
+                                  (("dialog.ok", True), ("settings.cancel", False)), True, text="nes"))
+        self.assertEqual(answers, [(True, "xk")])
+
+
+class RenamePlatformTerminalTests(OverviewTerminalBase):
+
+    async def test_f2_in_the_terminal_asks_and_renames(self):
+        from textual.widgets import Input
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            table = app.screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("snes"))
+            await pilot.press("f2")
+            await pilot.pause()
+            field = app.screen.query_one("#question-input", Input)
+            self.assertEqual(field.value, "snes")
+            field.value = "sfc x"
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("Rename snes to sfc x?", str(app.screen.query_one("#question-text").render()))
+            await pilot.press("left", "enter")  # No has the focus, as in the window; Yes
+            await self.settle(app, pilot)
+            self.assertTrue((self.roms / "sfc x").is_dir())
+            self.assertIn("sfc x", self.overview_rows(app))
+            self.assertEqual(app.screen.selected(), "sfc x")
+            await pilot.press("f2")
+            await pilot.pause()
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(str(app.screen.query_one("#overview-status").render()), "Renaming cancelled.")
+
+
 class EnrichTests(OverviewWindowBase):
     """i in the overview: filling empty information from the gamelist.xml files of another roms folder."""
 
