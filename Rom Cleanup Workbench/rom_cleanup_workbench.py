@@ -1455,8 +1455,9 @@ class Review:
 
     def is_visible(self, result: GroupResult, show_all: bool = False, pattern: str = "",
                    only_removed: bool = False) -> bool:
-        """Shows games with marked files, with show_all also the others; only_removed shows only the games
-        of which nothing remains.
+        """Shows games of which some files are marked and some remain ("To delete"), with show_all every
+        game; only_removed shows only the games of which nothing remains: they have a view of their own and
+        are not repeated under "To delete".
 
         Games changed by hand stay visible unless the search excludes them.
         """
@@ -1466,7 +1467,9 @@ class Review:
             return True
         if only_removed:
             return removes_whole_game(result)
-        return bool(result.marked) or show_all or has_suspected_save_file(result)
+        if show_all:
+            return True
+        return (bool(result.marked) and not removes_whole_game(result)) or has_suspected_save_file(result)
 
     def nothing_to_do(self) -> bool:
         return (
@@ -1518,8 +1521,9 @@ class Review:
             lines = [tr("confirm.rename_only", count=len(renames), example=example)]
         if skipped:
             lines.append(tr("confirm.rename_skipped", count=len(skipped)))
+        # Games of which nothing remains are named below anyway, also when "To delete" leaves them out.
         hidden = [result for result in self.results
-                  if not self.is_visible(result, show_all, pattern, only_removed)]
+                  if not self.is_visible(result, show_all, pattern, only_removed) and not removes_whole_game(result)]
         hidden_count = len(marked_paths(hidden))
         if hidden_count:
             lines.append(tr("confirm.hidden_filtered", count=hidden_count))
