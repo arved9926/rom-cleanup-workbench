@@ -1131,12 +1131,12 @@ class ReviewWindow:
         """A roms folder opens its overview; any other folder is analyzed on its own, as before.
 
         A platform folder of a collection opens as part of it, so that Esc leads to its overview.
-        Either way the folder opens again at the next start without a folder.
+        The next start without a folder opens the collection (its overview) or the folder on its own.
         """
-        from workbench_db import collection_root, is_collection
+        from workbench_db import collection_root, is_collection, start_folder
 
-        if self.config_loader is not None:
-            save_last_collection(self.settings_path, folder)
+        if self.config_loader is not None:  # a platform of a collection: the collection, for the overview
+            save_last_collection(self.settings_path, start_folder(folder))
         if self.config_loader is not None and is_collection(folder):
             self.collection_root = folder
             self.show_overview()
@@ -2873,6 +2873,10 @@ class ReviewWindow:
         if self._waiting:  # a few seconds of reading (the overview, say): closing would pull the window away
             return
         if self._may_discard_changes(tr("window.discard_close")):
+            if self.config_loader is not None:  # the roms folder in use opens again at the next start
+                from workbench_db import remember_folder
+
+                remember_folder(self.settings_path, self.collection_root, self.directory)
             self.root.destroy()
 
     def ask(self, kind: str, title: str, message: str, buttons, default, text: str | None = None) -> object:
@@ -3005,7 +3009,9 @@ class ReviewWindow:
     def run(self) -> int:
         directory = self.directory
         if directory is None and self.config_loader is not None:
-            directory = load_last_collection(self.settings_path)
+            from workbench_db import start_folder
+
+            directory = start_folder(load_last_collection(self.settings_path))  # a platform: its collection
         if directory is None:
             self.status.set(tr("window.choose_folder_status"))
             self.root.after(100, self.choose_directory)

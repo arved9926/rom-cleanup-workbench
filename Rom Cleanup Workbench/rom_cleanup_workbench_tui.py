@@ -1848,7 +1848,9 @@ class WorkbenchApp(App):
         self.query_one("#games", GameTable).focus()
         directory = self.directory
         if directory is None and self.config_loader is not None:
-            directory = load_last_collection(self.settings_path)
+            from workbench_db import start_folder
+
+            directory = start_folder(load_last_collection(self.settings_path))  # a platform: its collection
         if directory is None:
             self._set_status(tr("window.choose_folder_status"))
             self.call_after_refresh(self.action_choose_folder)  # as the window does at the start
@@ -1858,6 +1860,10 @@ class WorkbenchApp(App):
             self.open_folder(directory)  # at once, as before: the analysis starts right away
 
     def on_unmount(self) -> None:
+        if self.config_loader is not None:  # the roms folder in use opens again at the next start
+            from workbench_db import remember_folder
+
+            remember_folder(self.settings_path, self.collection_root, self.directory)
         if self._scrollbar_renderer is not None:
             ScrollBar.renderer = self._scrollbar_renderer
             self._scrollbar_renderer = None
@@ -2404,12 +2410,12 @@ class WorkbenchApp(App):
         """A roms folder opens its overview; any other folder is analyzed on its own, as before.
 
         A platform folder of a collection opens as part of it, so that q and Esc lead to its overview.
-        Either way the folder opens again at the next start without a folder.
+        The next start without a folder opens the collection (its overview) or the folder on its own.
         """
-        from workbench_db import collection_root, is_collection
+        from workbench_db import collection_root, is_collection, start_folder
 
-        if self.config_loader is not None:
-            save_last_collection(self.settings_path, folder)
+        if self.config_loader is not None:  # a platform of a collection: the collection, for the overview
+            save_last_collection(self.settings_path, start_folder(folder))
         if self.config_loader is not None and is_collection(folder):
             self.collection_root = folder
             self.action_overview()

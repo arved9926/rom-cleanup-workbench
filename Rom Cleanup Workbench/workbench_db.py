@@ -1037,6 +1037,28 @@ def collection_root(directory: Path) -> Path | None:
     return parent if (parent / DATABASE_FOLDER / DATABASE_NAME).is_file() else None
 
 
+def remember_folder(settings_path: Path, collection: Path | None, directory: Path | None) -> None:
+    """On leaving: the roms folder in use (or the folder on its own) opens at the next start without a
+    folder. Never stops the program from closing."""
+    from workbench_state import save_last_collection
+
+    folder = start_folder(collection or directory)
+    if folder is None:
+        return
+    try:
+        save_last_collection(settings_path, folder)
+    except OSError:
+        pass
+
+
+def start_folder(folder: Path | None) -> Path | None:
+    """The folder a start without a folder opens, and the one remembered: for a platform folder of a
+    collection its collection, so that the program always starts in the overview."""
+    if folder is None:
+        return None
+    return collection_root(folder) or Path(folder)
+
+
 # Raised whenever the rules decide differently, so that the overview counts again (no scan needed).
 # 2: save files stay only next to a kept file of their name (2026-11-24).
 # 3: a delete keyword leaves "(Japan, USA)" alone when USA is in the priority list (2026-11-24).
