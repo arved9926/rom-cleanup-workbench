@@ -41,8 +41,8 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 6  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
-# 5: platforms.removed; 6: game_info.donor_json
+SCHEMA_VERSION = 7  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+# 5: platforms.removed; 6: game_info.donor_json; 7: platforms.info_games
 _HIDDEN_ATTRIBUTE = 0x2  # FILE_ATTRIBUTE_HIDDEN
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS platforms (
     summary_key TEXT,
     config_json TEXT,
     no_games INTEGER NOT NULL DEFAULT 0,
-    removed INTEGER
+    removed INTEGER,
+    info_games INTEGER  -- games with information in at least one file, for the overview
 );
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -148,6 +149,7 @@ class PlatformRow:
     summary_key: str | None = None
     has_own_config: bool = False
     removed: int | None = None
+    info_games: int | None = None
 
 
 def _hide(path: Path) -> None:
@@ -215,6 +217,13 @@ class Collection:
                 if "donor_json" not in columns:
                     self._db.execute("ALTER TABLE game_info ADD COLUMN donor_json TEXT")
                 self._db.execute("UPDATE schema_info SET version = 6")
+        if version < 7:  # games with information, for the overview; counted again at once
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(platforms)")}
+            with self._db:
+                if "info_games" not in columns:
+                    self._db.execute("ALTER TABLE platforms ADD COLUMN info_games INTEGER")
+                self._db.execute("UPDATE platforms SET summary_key = NULL")
+                self._db.execute("UPDATE schema_info SET version = 7")
 
     def close(self) -> None:
         self._db.close()
@@ -266,11 +275,11 @@ class Collection:
 
     def platform(self, folder: str) -> PlatformRow:
         row = self._db.execute(
-            "SELECT folder, last_scan, files, games, marked, summary_key, config_json, removed "
+            "SELECT folder, last_scan, files, games, marked, summary_key, config_json, removed, info_games "
             "FROM platforms WHERE folder = ?", (folder,)).fetchone()
         if row is None:
             return PlatformRow(folder)
-        return PlatformRow(*row[:6], has_own_config=row[6] is not None, removed=row[7])
+        return PlatformRow(*row[:6], has_own_config=row[6] is not None, removed=row[7], info_games=row[8])
 
     # Facts of a scan --------------------------------------------------------------------------
 
@@ -570,13 +579,17 @@ class Collection:
 
     def info_count(self, folder: str) -> int:
         """ROMs of the list with information: from the gamelist.xml, or an empty entry with media found."""
+        return len(self.info_roms(folder))
+
+    def info_roms(self, folder: str) -> set[str]:
+        """The ROMs of the list with information (see info_count)."""
         platform_id = self._platform_id(folder, create=False)
         if platform_id is None:
-            return 0
-        return self._db.execute(
-            "SELECT COUNT(*) FROM game_info g WHERE g.platform_id = ? AND g.kind = 'game' AND (g.created = 0 OR "
+            return set()
+        return {rom for (rom,) in self._db.execute(
+            "SELECT rom FROM game_info g WHERE g.platform_id = ? AND g.kind = 'game' AND (g.created = 0 OR "
             "EXISTS (SELECT 1 FROM media m WHERE m.platform_id = g.platform_id AND m.rom = g.rom))",
-            (platform_id,)).fetchone()[0]
+            (platform_id,))}
 
     def ensure_entries(self, folder: str, rom_names) -> set[str]:
         """Every ROM of the list gets a row: an empty entry for a game, "no game" for a BIOS file.
@@ -795,12 +808,13 @@ class Collection:
 
     # Summary for the overview ------------------------------------------------------------------
 
-    def save_summary(self, folder: str, games: int, marked: int, removed: int | None = None, *, key: str) -> None:
-        """The numbers of the overview, with the settings (key) they were computed with."""
+    def save_summary(self, folder: str, games: int, marked: int, removed: int | None = None,
+                     info_games: int | None = None, *, key: str) -> None:
+        """The numbers of the overview, with the settings and information (key) they were computed with."""
         platform_id = self._platform_id(folder)
         with self._db:
-            self._db.execute("UPDATE platforms SET games = ?, marked = ?, removed = ?, "
-                             "summary_key = ? WHERE id = ?", (games, marked, removed, key, platform_id))
+            self._db.execute("UPDATE platforms SET games = ?, marked = ?, removed = ?, info_games = ?, "
+                             "summary_key = ? WHERE id = ?", (games, marked, removed, info_games, key, platform_id))
 
     # Enriching from another collection -----------------------------------------------------------
 
@@ -1021,12 +1035,21 @@ def config_key(config: Config) -> str:
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def summary_of(results: list[GroupResult]) -> tuple[int, int, int]:
-    """Games, marked files and games of which nothing remains, as the overview shows them."""
+def summary_of(results: list[GroupResult], info_roms=frozenset()) -> tuple[int, int, int, int]:
+    """Games, marked files, games of which nothing remains and games with information in at least one
+    file (info_roms: the ROMs with information), as the overview shows them."""
     from rom_cleanup_workbench import removes_whole_game
 
     return (len(results), sum(len(result.marked) for result in results),
-            sum(1 for result in results if removes_whole_game(result)))
+            sum(1 for result in results if removes_whole_game(result)),
+            sum(1 for result in results
+                if any(entry.path.name in info_roms for entry in (*result.keep, *result.marked))))
+
+
+def summary_key(collection: "Collection", folder: str, config: Config) -> str:
+    """config_key and which ROMs have information: an edit, an import or enriching counts anew."""
+    roms = "\n".join(sorted(collection.info_roms(folder)))
+    return config_key(config) + hashlib.sha256(roms.encode("utf-8")).hexdigest()[:8]
 
 
 def _stamps(directory: Path) -> dict[str, tuple[int | None, int | None]]:
@@ -1205,7 +1228,8 @@ def open_platform(root: Path, directory: Path, config: Config, progress=None,
         prefer_known_twin(results, info)
         apply_played(results, info, config.prefer_played)
         collection.update_checksums(name, known_checksums(results))
-        collection.save_summary(name, *summary_of(results), key=config_key(config))
+        collection.save_summary(name, *summary_of(results, collection.info_roms(name)),
+                                key=summary_key(collection, name, config))
         _apply_moves(collection, name, facts, results, config)
     return results
 
@@ -1301,7 +1325,8 @@ def record_changes(root: Path, directory: Path, deleted: list[str], renamed: lis
             renamed_media += count
             errors.extend(problems)
             collection.rename_file(name, old, new, mtime)
-        collection.save_summary(name, *summary_of(results), key=config_key(config))
+        collection.save_summary(name, *summary_of(results, collection.info_roms(name)),
+                                key=summary_key(collection, name, config))
     return removed, renamed_media, errors
 
 
@@ -1543,6 +1568,36 @@ class OverviewRow:
     info: int | None = None  # ROMs of the list with information from the gamelist.xml
     gamelist_problems: int | None = None  # what the last gamelist.xml import did not take over; None: none read
     removed: int | None = None  # games of which nothing remains
+    info_games: int | None = None  # games with information in at least one file
+
+    @property
+    def complete(self) -> int | None:
+        """Metadata complete: the share of the games with information, in percent (rounded down)."""
+        return percent(self.info_games, self.games)
+
+    @property
+    def orphaned(self) -> int | None:
+        """Metadata orphaned: what the last gamelist.xml import did not take over."""
+        return self.gamelist_problems
+
+
+def percent(part: int | None, whole: int | None) -> int | None:
+    """part of whole in percent, rounded down (100 only if all); None without a whole."""
+    if part is None or not whole:
+        return None
+    return part * 100 // whole
+
+
+def overview_totals(rows, columns) -> list:
+    """The overview's total line: sums, and for complete the share of all games with information."""
+    totals = []
+    for column in columns:
+        if column == "complete":
+            counted = [row for row in rows if row.info_games is not None and row.games]
+            totals.append(percent(sum(row.info_games for row in counted), sum(row.games for row in counted)))
+        else:
+            totals.append(sum(getattr(row, column) or 0 for row in rows))
+    return totals
 
 
 def overview(root: Path, config: Config) -> list[OverviewRow]:
@@ -1571,20 +1626,21 @@ def _overview_row(collection: "Collection", directory: Path, config: Config, sta
     state = collection.state(directory, stamps, gamelist_stamp)
     row = collection.platform(name)
     effective = with_own_settings(config, collection.own_config(name))
-    key = config_key(effective)
+    key = summary_key(collection, name, effective)
     if state != NOT_SCANNED and row.summary_key != key:
         results = decide(directory, collection.load_facts(name), effective)
         info = collection.game_info(name)
         prefer_known_twin(results, info)
         apply_played(results, info, effective.prefer_played)
         collection.update_checksums(name, known_checksums(results))
-        collection.save_summary(name, *summary_of(results), key=key)
+        collection.save_summary(name, *summary_of(results, collection.info_roms(name)), key=key)
         row = collection.platform(name)
     record = collection.gamelist_record(name)
     return OverviewRow(name, state, row.files, row.games, row.marked,
                        row.last_scan, row.has_own_config, has_game_files(stamps),
                        None if state == NOT_SCANNED else collection.info_count(name),
-                       None if record is None else len(record["problems"]), row.removed)
+                       None if record is None else len(record["problems"]), row.removed,
+                       None if state == NOT_SCANNED else row.info_games)
 
 
 def has_game_files(names) -> bool:

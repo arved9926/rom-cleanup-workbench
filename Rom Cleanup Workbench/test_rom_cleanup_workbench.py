@@ -1292,7 +1292,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         if os.name == "nt":
             self.assertTrue(folder.stat().st_file_attributes & 0x2)
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 6)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 7)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -1634,7 +1634,8 @@ class OverviewWindowTests(OverviewWindowBase):
         self.fill()
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
-        self.assertEqual(shown(window), ["Enter", "Open", "r", "Scan", "a", "Scan all", "F1 / ?", "Help: more keys"])
+        self.assertEqual(shown(window), ["Enter", "Open", "r", "Scan", "a", "Scan all", "F1 / ?", "Help: more keys",
+                                         "F12", "Clean up all"])
         window.overview_panel.open()
         self.wait(window)
         self.assertEqual(shown(window), ["x", "Delete", "k", "Keep", "Enter", "Game info", "F12", "Run the cleanup",
@@ -1851,7 +1852,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 6)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 7)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -2063,7 +2064,9 @@ class ScanAllTests(OverviewWindowBase):
         self.assertEqual([(r.folder, r.state, r.files, r.games, r.marked, r.removed) for r in rows],
                          [("nes", "current", 2, 1, 1, 0), ("snes", "current", 1, 1, 0, 0)])
         with workbench_db.Collection(self.roms) as collection:  # the overview needs no new decision
-            self.assertEqual(collection.platform("nes").summary_key, workbench_db.config_key(self.config))
+            key = collection.platform("nes").summary_key
+            self.assertEqual(key, workbench_db.summary_key(collection, "nes", self.config))
+            self.assertTrue(key.startswith(workbench_db.config_key(self.config)))
 
     def test_the_window_fills_in_a_row_and_the_total(self):
         import workbench_db
@@ -3785,7 +3788,9 @@ class ReviewWindowTests(RedundanzTestCase):
                 self.assertTrue(all(key and text and not text.startswith("keys.") for key, text in rows),
                                 (language, context))
                 self.assertTrue(workbench_keys.keys_title(context))
-                self.assertEqual(workbench_keys.short_keys(context)[-1][0], "F1 / ?")
+                short = [key for key, _text in workbench_keys.short_keys(context)]
+                self.assertEqual(short[-1], "F1 / ?" if context == "list" else "F12")
+                self.assertIn("F1 / ?", short)
             self.assertTrue(translations.tr("window.no_folder").endswith("(f)"), language)
         translations.set_language("de")
         rows = dict(row for _title, section in workbench_keys.key_sections("list", True, False) for row in section)
@@ -7738,7 +7743,34 @@ class GamelistTests(OverviewWindowBase):
         self.assertEqual((rows["nes"].info, rows["nes"].state), (2, "current"))
         self.assertEqual(rows["nes"].gamelist_problems, len(record["problems"]))
         self.assertEqual((rows["snes"].info, rows["snes"].gamelist_problems), (0, None))
+        # Metadata: complete counts games, not ROMs (two ROMs of one game: 100 %, never 200 %).
+        self.assertEqual((rows["nes"].games, rows["nes"].info_games, rows["nes"].complete), (1, 1, 100))
+        self.assertEqual((rows["snes"].complete, rows["snes"].orphaned), (0, None))
+        self.assertEqual(workbench_db.overview_totals(list(rows.values()), ("games", "complete", "orphaned")),
+                         [2, 50, len(record["problems"])])
         self.assertIn("2 taken over", workbench_db.gamelist_summary(self.roms / "nes"))
+
+    def test_complete_follows_information_added_by_hand_without_a_scan(self):
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        snes = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}["snes"]
+        self.assertEqual(snes.complete, 0)
+        rom = next(path.name for path in (self.roms / "snes").iterdir() if path.is_file())
+        with workbench_db.Collection(self.roms) as collection:
+            collection.ensure_entries("snes", [rom])
+            collection.save_edits("snes", rom, {"name": "Own"})
+        snes = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}["snes"]
+        self.assertEqual(snes.complete, 100)
+
+    def test_the_overview_order_of_0_22_still_applies(self):
+        import workbench_state
+
+        path = self.roms.parent / "settings.json"
+        workbench_state.save_overview_sort(path, "info", True)
+        self.assertEqual(workbench_state.load_overview_sort(path), ("complete", True))
+        workbench_state.save_overview_sort(path, "gamelist_problems", False)
+        self.assertEqual(workbench_state.load_overview_sort(path), ("orphaned", False))
 
     def test_it_is_read_again_only_when_it_changed(self):
         import workbench_db
@@ -7829,8 +7861,12 @@ class GamelistTests(OverviewWindowBase):
         window.open_folder(self.roms)
         self.wait(window)
         panel = window.overview_panel
-        self.assertIn("info", panel.tree["columns"])
-        self.assertEqual(panel.tree.set("nes", "info"), "2")
+        self.assertIn("complete", panel.tree["columns"])
+        self.assertEqual(panel.tree.set("nes", "complete"), "100\u202f%")
+        self.assertEqual(panel.tree.heading("marked", "text"), "addl. ROMs")
+        texts = [panel.groups.itemcget(item, "text") for item in panel.groups.find_all()
+                 if panel.groups.type(item) == "text"]
+        self.assertEqual(texts, ["Delete", "Metadata"])
         window.open_platform("nes")
         self.wait(window)
         self.assertIn("2 taken over", window.gamelist_info.get())
@@ -9494,7 +9530,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 6)
+        self.assertEqual(version, 7)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9513,7 +9549,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 6)
+        self.assertEqual(version, 7)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3

@@ -717,8 +717,8 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.open"), id="overview-open", compact=True)
             yield Button(tr("overview.scan"), id="overview-scan", compact=True)
             yield Button(tr("overview.scan_all"), id="overview-scan-all", compact=True)
-            yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
+            yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
                            DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
@@ -731,6 +731,7 @@ class OverviewScreen(Screen):
     def on_mount(self) -> None:
         self.sort_column, self.sort_descending = load_overview_sort(self.app.settings_path)
         table = self.query_one("#overview-table", DataTable)
+        table.header_height = 2  # the first line names what two columns share: Delete, Metadata
         table.add_column(tr("overview.platform"), key="platform")
         for column in (*self._NUMBERS, "last_scan", "state"):
             table.add_column(tr(f"overview.{column}"), key=column)
@@ -748,7 +749,8 @@ class OverviewScreen(Screen):
         rows = [row for row in self.rows.values() if row.has_games or not hide]
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
-    _SORTABLE = ("platform", "files", "games", "marked", "removed", "info", "gamelist_problems")
+    _SORTABLE = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")
+    _GROUPS = (("overview.delete", ("marked", "removed")), ("overview.metadata", ("complete", "orphaned")))
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         """A click on a column heading sorts by it; a second click turns the order round."""
@@ -770,15 +772,39 @@ class OverviewScreen(Screen):
         arrow = " v" if self.sort_descending else " ^"
         if not getattr(self.app, "ascii", False):
             arrow = " ▼" if self.sort_descending else " ▲"
-        for column in self._SORTABLE:
-            text = tr(f"overview.{column}") + (arrow if column == self.sort_column else "")
-            table.columns[column].label = Text(text)  # a ColumnKey equals its text
+        labels = {column: tr(f"overview.{column}") + (arrow if column == self.sort_column else "")
+                  for column in (*self._SORTABLE, "last_scan", "state")}
+        # The first line: the shared name above two columns, with a line to the end of the second.
+        line = "-" if getattr(self.app, "ascii", False) else "─"
+        tops = {}
+        for key, (first, second) in self._GROUPS:
+            name = tr(key)
+            # As wide as the column will be: the line above the total is 2 wider than heading and cells.
+            widths = [max([cell_len(labels[column]), cell_len(tr(f"overview.{column}")) + 2]
+                          + [cell_len(str(cell)) + 2 for cell in self._column_cells(column)])
+                      for column in (first, second)]
+            widths[0] = max(widths[0], cell_len(name))
+            tops[first] = name + " " + line * (widths[0] - cell_len(name) - 1) if widths[0] > cell_len(name) else name
+            tops[second] = line * widths[1]
+        for column, label in labels.items():
+            top = tops.get(column, "")
+            column_object = table.columns[column]  # a ColumnKey equals its text
+            column_object.label = Text(top + "\n" + label)
+            column_object.content_width = max(column_object.content_width, cell_len(top), cell_len(label))
         table.refresh()
+
+    def _column_cells(self, column: str) -> list:
+        """The cells of a numeric column, the total included, for the width of the heading."""
+        index = self._NUMBERS.index(column)
+        rows = self.visible()
+        return ([self._cells(row)[index] for row in rows]
+                + [_number(column, overview_totals(rows, self._NUMBERS)[index])])
 
     def _fill(self, message: str | None = None) -> None:
         """Shows the visible rows and the total; the highlighted platform stays if it is still shown."""
         table = self.query_one("#overview-table", DataTable)
         selected, self.select_after = self.select_after or self.selected(), None
+        self._show_sort_arrow()  # the line above the headings follows the widths of the rows
         table.clear()
         visible = self.visible()
         for row in visible:
@@ -794,7 +820,8 @@ class OverviewScreen(Screen):
         line = "-" if getattr(self.app, "ascii", False) else "─"
         table.add_row(*(Text(line * width, style="#888888") for width in widths), key=self.LINE)
         table.add_row(Text(tr("overview.total"), style="bold"),
-                      *(Text(_count(value), justify="right", style="bold") for value in totals),
+                      *(Text(_number(name, value), justify="right", style="bold")
+                        for name, value in zip(self._NUMBERS, totals)),
                       Text(""), Text(""), key=self.TOTAL)
         names = [row.folder for row in visible]
         if selected in names:
@@ -812,17 +839,17 @@ class OverviewScreen(Screen):
         box = self.query_one("#overview-hide", Checkbox)
         box.value = not box.value
 
-    _NUMBERS = ("files", "games", "marked", "removed", "info", "gamelist_problems")
+    _NUMBERS = ("files", "games", "marked", "removed", "complete", "orphaned")
 
     def _cells(self, row) -> list[Text]:
         # "changed" in yellow: the platform should be scanned again.
         yellow = "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
         state = Text(tr(f"overview.state.{row.state}"), style=yellow if row.state == "changed" else "")
-        return [*(Text(_count(getattr(row, name)), justify="right") for name in OverviewScreen._NUMBERS),
+        return [*(Text(_number(name, getattr(row, name)), justify="right") for name in OverviewScreen._NUMBERS),
                 Text(_when(row.last_scan)), state]
 
-    def _totals(self) -> list[int]:
-        return [sum(getattr(row, name) or 0 for row in self.visible()) for name in self._NUMBERS]
+    def _totals(self) -> list:
+        return overview_totals(self.visible(), self._NUMBERS)
 
     def set_row(self, row) -> None:
         """A platform's new numbers, for example as soon as scan all has finished it."""
@@ -830,12 +857,13 @@ class OverviewScreen(Screen):
             return
         self.rows[row.folder] = row
         table = self.query_one("#overview-table", DataTable)
+        self._show_sort_arrow()  # the line above the headings follows the widths (before the cells redraw)
         columns = (*self._NUMBERS, "last_scan", "state")
         if row.folder in {key.value for key in table.rows}:
             for column, cell in zip(columns, self._cells(row)):
                 table.update_cell(row.folder, column, cell)
         for column, value in zip(self._NUMBERS, self._totals()):
-            table.update_cell(self.TOTAL, column, Text(_count(value), justify="right", style="bold"))
+            table.update_cell(self.TOTAL, column, Text(_number(column, value), justify="right", style="bold"))
 
     def selected(self) -> str | None:
         table = self.query_one("#overview-table", DataTable)
@@ -974,6 +1002,21 @@ class OverviewScreen(Screen):
 
 def _count(value) -> str:
     return "–" if value is None else f"{value:,}".replace(",", ".")
+
+
+def _percent(value) -> str:
+    return "–" if value is None else f"{value} %"
+
+
+def _number(column: str, value) -> str:
+    """A cell of the overview: Metadata complete in percent, the others as a count."""
+    return _percent(value) if column == "complete" else _count(value)
+
+
+def overview_totals(rows, columns) -> list:
+    from workbench_db import overview_totals as totals
+
+    return totals(rows, columns)
 
 
 def _is_collection(folder: Path) -> bool:
@@ -1563,7 +1606,7 @@ class WorkbenchApp(App):
     #overview-keys { height: auto; margin-bottom: 1; text-align: right; }
     #overview-title { width: auto; text-style: bold; padding: 0 2 0 0; color: #3fb950; }
     .-colors16 #overview-title { color: #00aa00; }
-    #overview-folder { width: 1fr; }
+    #overview-folder { width: 1fr; text-align: right; }  /* as in the platform view */
     #overview-table { height: 1fr; }
     #overview-buttons { height: 1; margin-top: 1; }
     #overview-buttons > Button, #overview-buttons > Checkbox { margin-right: 2; }

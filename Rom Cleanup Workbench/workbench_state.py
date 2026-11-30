@@ -99,14 +99,17 @@ def save_last_collection(path: Path, folder: Path) -> None:
     _save_settings(path, **{_COLLECTION_KEY: str(folder)})
 
 
-SORT_COLUMNS = ("platform", "files", "games", "marked", "removed", "info", "gamelist_problems")
+SORT_COLUMNS = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")
+_OLD_SORT_COLUMNS = {"info": "complete", "gamelist_problems": "orphaned"}  # the names until 0.22
 
 
 def load_overview_sort(path: Path) -> tuple[str, bool]:
     """The overview's order: (column, descending); by platform name, ascending, if none is stored."""
     value = _load_settings(path).get(_SORT_KEY)
-    if isinstance(value, dict) and value.get("column") in SORT_COLUMNS:
-        return value["column"], value.get("descending") is True
+    if isinstance(value, dict):
+        column = _OLD_SORT_COLUMNS.get(value.get("column"), value.get("column"))
+        if column in SORT_COLUMNS:
+            return column, value.get("descending") is True
     return "platform", False
 
 
