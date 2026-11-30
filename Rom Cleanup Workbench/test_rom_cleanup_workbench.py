@@ -8365,26 +8365,51 @@ class CleanupAllTests(OverviewWindowBase):
         workbench_db.run_cleanup(plan)
         self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
 
-    def test_gamelists_that_name_deleted_files_are_offered(self):
+    def test_gamelists_that_name_deleted_files_are_written_anew(self):
         import workbench_db
 
         (self.roms / "nes" / "gamelist.xml").write_text(
             "<gameList><game><path>./Title (Japan).nes</path><name>T</name></game>"
             "<game><path>./Title (USA).nes</path><name>T</name></game></gameList>", encoding="utf-8")
         self.scan()
-        outcome = workbench_db.run_cleanup(workbench_db.cleanup_plan(self.roms, self.config))
-        self.assertEqual([folder.name for folder in outcome.gamelists], ["nes"])
+        plan = workbench_db.cleanup_plan(self.roms, self.config)
+        self.assertEqual([possible for _text, possible in plan.choices()], [True, True, False])
+        self.assertIn("1 platform(s)", plan.choices()[1][0])
+        outcome = workbench_db.run_cleanup(plan, media=False)
+        self.assertEqual(outcome.gamelists, 1)
+        self.assertNotIn("Title (Japan)", (self.roms / "nes" / "gamelist.xml").read_text(encoding="utf-8"))
+        self.assertIn("gamelist.xml written anew: 1.", outcome.message())
+
+    def test_only_the_chosen_steps_run(self):
+        import workbench_db
+
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (Japan).nes</path><name>T</name></game></gameList>", encoding="utf-8")
+        self.scan()
+        before = (self.roms / "nes" / "gamelist.xml").read_text(encoding="utf-8")
+        outcome = workbench_db.run_cleanup(workbench_db.cleanup_plan(self.roms, self.config), gamelists=False)
+        self.assertEqual(outcome.gamelists, 0)
+        self.assertEqual((self.roms / "nes" / "gamelist.xml").read_text(encoding="utf-8"), before)
+        self.assertFalse((self.roms / "nes" / "Title (Japan).nes").exists())
+        self.scan()
+        plan = workbench_db.cleanup_plan(self.roms, self.config)
+        self.assertFalse(plan.platforms)  # no ROMs any more, but the gamelist.xml names a deleted one
+        self.assertTrue(plan.has_work())
+        self.assertIn("No scanned platform has ROM files to delete or rename.", plan.message())
+        outcome = workbench_db.run_cleanup(plan, roms=False, media=False)
+        self.assertEqual((outcome.deleted, outcome.gamelists), (0, 1))
 
     def test_f12_in_the_overview_asks_once_and_cleans_up(self):
         self.scan()
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=False) as ask:
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askchoices",
+                        return_value=(False, [True, False, False])) as ask:
             window.confirm_delete()
             self.finish(window)
         self.assertIn("Clean up 2 platform(s)", ask.call_args.args[1])
         self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True), \
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askchoices", return_value=(True, [True, True, True])), \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.confirm_delete()
             self.finish(window)
@@ -8491,7 +8516,7 @@ class CleanupAllTests(OverviewWindowBase):
         with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.confirm_delete()
             self.finish(window)
-        self.assertIn("No scanned platform has anything to delete or rename.", info.call_args.args[1])
+        self.assertIn("Nothing to clean up: no scanned platform has ROM files to delete or rename", info.call_args.args[1])
         self.assertIn("Left alone, never scanned: gb, nes, snes", info.call_args.args[1])
 
 
@@ -9261,20 +9286,25 @@ class WriteGamelistTests(OverviewWindowBase):
         self.assertIn("RCW", (self.nes / "gamelist.xml").read_text(encoding="utf-8"))
         self.assertIn("written: 2 games", window.status.get())
 
-    def test_after_a_cleanup_the_window_offers_it(self):
+    def test_the_cleanup_writes_it_anew_when_chosen(self):
+        (self.nes / "10yard.zip").unlink()  # its entry names a file that is gone
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
         window = self.make_window(self.nes)
         window.open_folder(self.nes)
         self.wait(window)
         import rom_cleanup_workbench_window as wm
 
-        window.review.deleted_count = 1
-        with mock.patch.object(wm.messagebox, "askyesno", return_value=False) as ask:
-            window._offer_gamelist()
-        self.assertIn("still names the deleted files", ask.call_args[0][1])
-        window.review.deleted_count = 0
-        with mock.patch.object(wm.messagebox, "askyesno") as ask:
-            window._offer_gamelist()
-        ask.assert_not_called()
+        with mock.patch.object(wm.messagebox, "askchoices", return_value=(True, [False, True, False])) as ask, \
+                mock.patch.object(wm.messagebox, "showinfo") as info:
+            window.confirm_delete()  # only the gamelist.xml: the ROMs and the media stay
+        self.assertTrue((self.nes / "1941.zip").exists())
+        self.assertTrue(ask.call_args.args[2][1][1])  # an orphaned entry: the gamelist.xml can be written anew
+        written = (self.nes / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("RCW", written)
+        self.assertNotIn("10yard.zip", written)
+        self.assertIn("gamelist.xml written anew: 1.", info.call_args.args[1])
 
 
 class WriteGamelistTerminalTests(OverviewTerminalBase):
@@ -9855,7 +9885,7 @@ def _unused_media_platform(nes):
 
 
 class UnusedMediaTests(OverviewWindowBase):
-    """m: media files that no ROM is named like and no gamelist.xml links are deleted on request."""
+    """Clean up: media files that no ROM is named like and no gamelist.xml links are deleted on request."""
 
     def setUp(self):
         super().setUp()
@@ -9871,9 +9901,7 @@ class UnusedMediaTests(OverviewWindowBase):
         nes = self.roms / "nes"
         unused = workbench_db.unused_media(nes)
         self.assertEqual(unused, [("images/Gone-image.png", 1024), ("videos/old.mp4", 1024)])
-        question = workbench_db.unused_media_question("nes", unused)
-        self.assertIn("2 unused media file(s) (0.0 MB)", question)
-        self.assertIn("images/Gone-image.png, videos/old.mp4", question)
+        self.assertEqual(workbench_db.tidying_of(nes, False).media, unused)
         self.assertEqual(workbench_db.delete_unused_media(nes, [path for path, _size in unused]), (2, []))
         for path in ("images/Title (USA)-image.png", "images/linked.png", "Game Folder/cover.jpg", "cover.png"):
             self.assertTrue((nes / path).is_file(), path)
@@ -9882,7 +9910,7 @@ class UnusedMediaTests(OverviewWindowBase):
         with workbench_db.Collection(self.roms) as collection:
             self.assertEqual(collection.media_counts("nes")[1], 1)  # Game Folder/cover.jpg stays
 
-    def test_nothing_unused_but_orphaned_entries_points_to_w(self):
+    def test_orphaned_entries_make_the_cleanup_write_the_gamelist_anew(self):
         import workbench_db
 
         snes = self.roms / "snes"
@@ -9891,11 +9919,25 @@ class UnusedMediaTests(OverviewWindowBase):
             "<gameList><game><path>./" + rom + "</path><name>Kept</name></game>"
             "<game><path>./images/Kept.png</path><name>Kept</name></game></gameList>", encoding="utf-8")
         workbench_db.scan_all(self.roms)
-        self.assertEqual(workbench_db.unused_media(snes), [])
-        message = workbench_db.no_unused_media_message(snes)
-        self.assertIn("snes: no unused media files.", message)
-        self.assertIn("1 entry(ies) of the gamelist.xml name a file that is not there", message)
-        self.assertIn("w writes the gamelist.xml anew without them", message)
+        tidying = workbench_db.tidying_of(snes, False)
+        self.assertEqual((tidying.gamelist, tidying.media), (1, []))  # one entry stays, the orphan goes
+        self.assertEqual(workbench_db.tidy(snes, True, True), (1, 0, []))
+        self.assertNotIn("Kept.png", (snes / "gamelist.xml").read_text(encoding="utf-8"))
+        self.assertEqual(workbench_db.tidying_of(snes, False).gamelist, 0)  # nothing to write anew any more
+        self.assertEqual(workbench_db.tidying_of(snes, True).gamelist, 1)  # unless ROMs go
+
+    def test_the_three_steps_with_what_each_would_do(self):
+        import workbench_db
+
+        tidying = workbench_db.tidying_of(self.roms / "nes", False)
+        choices = workbench_db.cleanup_choices(0, 0, [tidying], roms=False)
+        self.assertEqual(choices, [
+            ("Delete ROM files no longer needed: 0 file(s), 0.0 MB", False),
+            ("Write the gamelist.xml anew: 0 entries (the old file is kept as .bak)", False),
+            ("Delete media files no longer needed: 2 file(s), 0.0 MB", True)])
+        choices = workbench_db.cleanup_choices(3, 2 * 1024 * 1024, [workbench_db.tidying_of(self.roms / "nes", True)])
+        self.assertEqual(choices[0], ("Delete ROM files no longer needed: 3 file(s), 2.0 MB", True))
+        self.assertEqual(choices[1], ("Write the gamelist.xml anew: 3 entries (the old file is kept as .bak)", True))
 
     def test_a_medium_of_a_deleted_game_becomes_unused(self):
         import workbench_db
@@ -9922,22 +9964,55 @@ class UnusedMediaTests(OverviewWindowBase):
             workbench_db.unused_media(self.roms / "nes")
         self.assertIn("cannot be read", str(caught.exception))
 
-    def test_m_in_the_window(self):
-        window = self.make_window(self.roms / "nes")
-        window.open_folder(self.roms / "nes")
+    def test_clean_up_in_the_window_deletes_only_the_media_chosen(self):
+        nes = self.roms / "nes"
+        window = self.make_window(nes)
+        window.open_folder(nes)
         self.wait(window)
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True) as ask:
-            window._unused_media_key()
-        self.assertIn("2 unused media file(s)", ask.call_args.args[1])
-        self.assertFalse((self.roms / "nes" / "videos" / "old.mp4").exists())
-        self.assertIn("2 unused media file(s) deleted", window.status.get())
-        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
-            window._unused_media_key()
-        self.assertIn("no unused media files", info.call_args.args[1])
+        marked = [entry.path for result in window.review.results for entry in result.marked]
+        self.assertTrue(marked)
+        import rom_cleanup_workbench_window as wm
+
+        with mock.patch.object(wm.messagebox, "askchoices", return_value=(True, [False, False, True])) as ask, \
+                mock.patch.object(wm.messagebox, "showinfo") as info:
+            window.confirm_delete()
+        title, message, choices = ask.call_args.args
+        self.assertEqual(title, "Clean up nes")
+        self.assertIn("No ROM of the folder is named like them", message)
+        self.assertEqual([possible for _text, possible in choices], [True, True, True])
+        self.assertFalse((nes / "videos" / "old.mp4").exists())
+        self.assertTrue(all(path.exists() for path in marked))  # the ROMs were not chosen
+        self.assertEqual(info.call_args.args[1], "2 unused media file(s) deleted.")
+        with mock.patch.object(wm.messagebox, "askchoices", return_value=(False, [True, True, True])):
+            window.confirm_delete()  # Cancel: nothing happens
+        self.assertTrue(all(path.exists() for path in marked))
+
+    def test_the_question_has_check_boxes(self):
+        nes = self.roms / "nes"
+        window = self.make_window(nes)
+        window.open_folder(nes)
+        self.wait(window)
+        seen = []
+
+        def look_then_cancel():
+            frame = window._questions[-1][0]
+            seen.extend((str(widget.cget("text")), "disabled" in widget.state())
+                        for child in frame.winfo_children() for widget in child.winfo_children()
+                        if widget.winfo_class() == "TCheckbutton")
+            window._answer(1)
+
+        window.root.after(50, look_then_cancel)
+        result = window.ask("warning", "T", "M", (("cleanup.button", True), ("settings.cancel", False)), False,
+                            choices=[("one", True), ("two", False)])
+        self.assertEqual(result, (False, [False, False]))  # Cancel ticks nothing
+        self.assertEqual(seen, [("one", False), ("two", True)])  # a step without work cannot be ticked
+        window.root.after(50, lambda: window._answer(0))
+        self.assertEqual(window.ask("warning", "T", "M", (("cleanup.button", True), ("settings.cancel", False)),
+                                    False, choices=[("one", True), ("two", False)]), (True, [True, False]))
 
 
 class UnusedMediaTerminalTests(OverviewTerminalBase):
-    """m in the terminal version, in the overview."""
+    """F12 in the overview of the terminal version: the three steps as check boxes."""
 
     def setUp(self):
         super().setUp()
@@ -9946,19 +10021,32 @@ class UnusedMediaTerminalTests(OverviewTerminalBase):
 
         workbench_db.scan_all(self.roms)
 
-    async def test_m_in_the_overview(self):
+    async def test_f12_in_the_overview_offers_the_media(self):
         app = self.app(self.roms)
         async with app.run_test(size=(160, 40)) as pilot:
             await self.settle(app, pilot)
-            await pilot.press("m")  # the overview's highlighted platform: nes
+            await pilot.press("f12")
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, self.tui.ChoiceScreen):
+                    break
+            self.assertIsInstance(app.screen, self.tui.ChoiceScreen)
+            self.assertEqual([possible for _text, possible in app.screen.choices][2], True)
+            await pilot.press("escape")  # Cancel
             await pilot.pause()
-            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
-            app.screen.dismiss(True)
-            await pilot.pause()
-            await pilot.pause()
+            self.assertTrue((self.roms / "nes" / "images" / "Gone-image.png").exists())
+            await pilot.press("f12")
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, self.tui.ChoiceScreen):
+                    break
+            app.screen.dismiss((True, [False, False, True]))
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if not (self.roms / "nes" / "images" / "Gone-image.png").exists():
+                    break
             self.assertFalse((self.roms / "nes" / "images" / "Gone-image.png").exists())
             self.assertTrue((self.roms / "nes" / "images" / "linked.png").exists())
-            self.assertIn("deleted", str(app.screen.query_one("#overview-status").render()))
 
 
 SUMMARY_GAMELIST = """<?xml version="1.0"?>
