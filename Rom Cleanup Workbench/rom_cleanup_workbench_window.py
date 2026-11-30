@@ -2410,14 +2410,11 @@ class ReviewWindow:
                 messagebox.showinfo(tr("window.nothing_to_delete_title"), tr("cleanup.nothing"), parent=self.root)
             return
         from rom_cleanup_workbench import _total_size, marked_paths
-        from workbench_db import cleanup_choices
+        from workbench_db import cleanup_choices, media_lines
 
         files = marked_paths(self.review.results)
         lines = [self.review.confirm_message(*self._scope_flags()) if self.review.has_work() else tr("cleanup.no_roms")]
-        if tidying.media:
-            lines.append(tr("media.unused_why"))
-        if tidying.problem:
-            lines.append(tr("cleanup.media_not_counted", problem=tidying.problem))
+        lines += media_lines([tidying])
         lines.append(tr("cleanup.choose"))
         choices = cleanup_choices(len(files), _total_size(files), [tidying], roms=self.review.has_work())
         go, (roms, gamelist, media) = messagebox.askchoices(

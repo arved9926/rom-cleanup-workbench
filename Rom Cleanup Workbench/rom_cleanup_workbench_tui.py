@@ -2309,15 +2309,12 @@ class WorkbenchApp(App):
                 self.show_message("info", tr("window.nothing_to_delete_title"), tr("cleanup.nothing"))
             return
         from rom_cleanup_workbench import _total_size, marked_paths
-        from workbench_db import cleanup_choices
+        from workbench_db import cleanup_choices, media_lines
 
         files = marked_paths(self.review.results)
         lines = [self.review.confirm_message(*scope_flags(self.scope, self.pattern)) if self.review.has_work()
                  else tr("cleanup.no_roms")]
-        if tidying.media:
-            lines.append(tr("media.unused_why"))
-        if tidying.problem:
-            lines.append(tr("cleanup.media_not_counted", problem=tidying.problem))
+        lines += media_lines([tidying])
         lines.append(tr("cleanup.choose"))
         choices = cleanup_choices(len(files), _total_size(files), [tidying], roms=self.review.has_work())
 
