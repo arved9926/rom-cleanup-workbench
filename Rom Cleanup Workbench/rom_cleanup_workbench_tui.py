@@ -718,6 +718,7 @@ class OverviewScreen(Screen):
         Binding("r,R,f5", "scan", show=False),
         Binding("j,J", "merge", show=False),
         Binding("f2", "rename", show=False),
+        Binding("t,T", "system", show=False),
         Binding("i,I", "enrich", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
@@ -845,7 +846,19 @@ class OverviewScreen(Screen):
 
     @staticmethod
     def _platform_label(row) -> str:
-        return row.folder + (" *" if row.has_own_config else "")
+        """The folder's name; the system it holds after an arrow where the name is another (SFC → snes);
+        a star for own settings."""
+        system = getattr(row, "shown_system", None)
+        return row.folder + (f"  → {system}" if system else "") + (" *" if row.has_own_config else "")
+
+    def _platform_cell(self, row) -> Text:
+        """The platform cell: the system after the arrow in gray."""
+        cell = _padded(self._INDENT + self._platform_label(row))
+        system = getattr(row, "shown_system", None)
+        if system:
+            start = 1 + len(self._INDENT) + len(row.folder)
+            cell.stylize("#888888", start, start + len(f"  → {system}"))
+        return cell
 
     _INDENT = "  "  # a platform sits one step in below its manufacturer
     MAKER = "*maker*"  # + the manufacturer's label: the key of a group's heading row
@@ -877,7 +890,7 @@ class OverviewScreen(Screen):
             keys.append(self.MAKER + label)
             for row in rows:
                 self._group_of[row.folder] = (label, self.MAKER + label)
-                table.add_row(_padded(self._INDENT + self._platform_label(row)), *self._cells(row), key=row.folder)
+                table.add_row(self._platform_cell(row), *self._cells(row), key=row.folder)
                 keys.append(row.folder)
         totals = self._totals()
         # A line above the total, as wide as each column's widest entry.
@@ -933,6 +946,7 @@ class OverviewScreen(Screen):
         if row.folder in {key.value for key in table.rows}:
             for column, cell in zip(columns, self._cells(row)):
                 table.update_cell(row.folder, column, cell)
+            table.update_cell(row.folder, "platform", self._platform_cell(row))
             group = getattr(self, "_group_of", {}).get(row.folder)
             if group is not None:
                 label, key = group
@@ -1040,6 +1054,14 @@ class OverviewScreen(Screen):
             return
         self.merge_source = None
         self.app.rename_platform(self, platform)
+
+    def action_system(self) -> None:
+        """t: which system the highlighted platform holds, by hand."""
+        platform = self.selected()
+        if platform is None or self.scanning:
+            return
+        self.merge_source = None
+        self.app.assign_system(self, platform)
 
     def action_cleanup_all(self) -> None:
         """F12: the cleanup of every scanned platform, after one question."""
@@ -2818,6 +2840,27 @@ class WorkbenchApp(App):
 
         self._in_background(screen, lambda report: merge_plan(root, root / source, root / target, lambda done, total: report(
             tr("merge.checking", done=done, total=total), done, total)), planned)
+
+    def assign_system(self, screen: OverviewScreen, platform: str) -> None:
+        """Asks which system the platform holds; empty: recognized by the folder's name again."""
+        from workbench_db import assign_system
+
+        row = screen.rows[platform]
+        now = getattr(row, "system", None) or tr("system.none")
+
+        def named(name) -> None:
+            if name is None:
+                return
+            new_row, message = assign_system(self.collection_root, platform, name, self.config_loader())
+            if new_row is None:
+                self.show_message("info", tr("system.title"), message)
+                return
+            screen.rows[platform] = new_row
+            screen.select_after = platform
+            screen._fill(message)
+
+        self.push_screen(NameScreen(tr("system.title"), tr("system.prompt", platform=platform, now=now),
+                                    row.system if getattr(row, "system_by_hand", False) else ""), named)
 
     def rename_platform(self, screen: OverviewScreen, old: str) -> None:
         """Asks for the new name, then for the go-ahead; renames the folder and what belongs to it."""

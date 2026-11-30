@@ -793,8 +793,8 @@ class OverviewPanel:
             self.tree.insert("", "end", group, text=label, values=self._sums(rows), tags=("maker",), open=True)
             for row in rows:
                 self._group_of[row.folder] = group
-                self.tree.insert(group, "end", row.folder, text=row.folder + (" *" if row.has_own_config else ""),
-                                 values=self._values(row), tags=self._tags(row))
+                self.tree.insert(group, "end", row.folder, text=self._label(row), values=self._values(row),
+                                 tags=self._tags(row))
         visible = [row for _label, rows in grouped for row in rows]  # in the order shown
         # A line above the total, as between the games of the list.
         self.tree.insert("", "end", self._LINE, text=_LINE_TEXT, values=(_LINE_TEXT,) * len(self._COLUMNS),
@@ -829,6 +829,13 @@ class OverviewPanel:
                 "", "")
 
     @staticmethod
+    def _label(row) -> str:
+        """The folder's name; the system it holds after an arrow where the name is another (SFC → snes);
+        a star for own settings."""
+        system = getattr(row, "shown_system", None)
+        return row.folder + (f"  → {system}" if system else "") + (" *" if row.has_own_config else "")
+
+    @staticmethod
     def _values(row) -> tuple:
         return (*(_number(name, getattr(row, name)) for name in OverviewPanel._NUMERIC),
                 _when(row.last_scan), tr(f"overview.state.{row.state}"))
@@ -847,7 +854,7 @@ class OverviewPanel:
             return
         self.rows[row.folder] = row
         if self.tree.exists(row.folder):
-            self.tree.item(row.folder, values=self._values(row), tags=self._tags(row))
+            self.tree.item(row.folder, text=self._label(row), values=self._values(row), tags=self._tags(row))
             group = self._group_of.get(row.folder)
             if group is not None and self.tree.exists(group):
                 self.tree.item(group, values=self._sums([self.rows[folder] for folder in self.tree.get_children(group)]))
@@ -860,7 +867,7 @@ class OverviewPanel:
         from workbench_platforms import group_rows
 
         texts["#0"] = [tr("overview.platform"), tr("overview.total")] + [label for label, _rows in group_rows(rows)]
-        indent = [" " * 6 + row.folder + " *" for row in rows]  # a platform sits one step in
+        indent = [" " * 6 + self._label(row) + " *" for row in rows]  # a platform sits one step in
         texts["files"].append(_count(999999))
         for column in ("games", "marked", "removed", "orphaned"):
             texts[column].append(_count(99999))
@@ -1675,7 +1682,7 @@ class ReviewWindow:
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
             "n": self._no_games_key, "g": self.toggle_report, "w": self._write_key,
             "e": self._edit_key, "z": self.toggle_compact,
-            "j": self._merge_key, "i": self._enrich_key,
+            "j": self._merge_key, "i": self._enrich_key, "t": self._system_key,
         }
         for key, action in keys.items():
             for variant in (key, key.upper()):
@@ -2764,6 +2771,31 @@ class ReviewWindow:
             return
         source, self._merge_source = self._merge_source, None
         self.merge_platforms(source, folder)
+
+    def _system_key(self) -> None:
+        """t in the overview: which system the highlighted platform holds, by hand."""
+        from workbench_db import assign_system
+
+        if not self._overview_keys_work() or self._batch is not None:
+            return
+        folder = self.overview_panel.selected()
+        if folder is None:
+            return
+        self._merge_source = None
+        row = self.overview_panel.rows[folder]
+        now = getattr(row, "system", None) or tr("system.none")
+        ok, name = self.ask("question", tr("system.title"), tr("system.prompt", platform=folder, now=now),
+                            (("dialog.ok", True), ("settings.cancel", False)), True,
+                            text=row.system if getattr(row, "system_by_hand", False) else "")
+        if not ok or name is None:
+            return
+        new_row, message = assign_system(self.collection_root, folder, name, self.config_loader())
+        if new_row is None:
+            messagebox.showinfo(tr("system.title"), message, parent=self.root)
+            return
+        self.overview_panel.rows[folder] = new_row
+        self.overview_panel._fill()
+        self.status.set(message)
 
     def _rename_key(self) -> None:
         """F2 or Rename... in the overview: asks for the new name, then for the go-ahead, and renames."""
