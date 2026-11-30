@@ -203,6 +203,7 @@ Meist liegen die Spiele nach Plattformen getrennt in einem gemeinsamen Ordner, e
 | | `F12` | alle gescannten Plattformen bereinigen, nach einer einzigen Frage (siehe unten) |
 | `Zusammenführen...` | `j` | die markierte Plattform in eine andere zusammenführen: `j` auf der Quelle, dann `j` auf dem Ziel; `Esc` bricht ab (siehe unten) |
 | `Umbenennen...` | `F2` | die markierte Plattform samt Ordner umbenennen (siehe unten) |
+| | `t` | festlegen, welches System die markierte Plattform enthält (siehe unten) |
 | `Ergänzen...` | `i` | Spielinformationen und Medien aus den `gamelist.xml` eines anderen `roms`-Ordners ergänzen (siehe unten) |
 | `Leere ausblenden` | `h` | Schalter (roter Punkt): Ordner ohne Spieldatei ausblenden, etwa `bios` oder einen Ordner nur mit `info.txt`; Beipack-Dateien zählen nicht als Spieldatei; die Wahl bleibt gespeichert |
 | `Ordner...` | `f` | einen anderen `roms`-Ordner wählen |
@@ -249,6 +250,14 @@ Ein Schritt, für den es nichts zu tun gibt, ist ausgegraut; die übrigen sind a
 - Ist eine Datei der Plattform gerade geöffnet, lässt sich der Ordner nicht umbenennen; dann ändert sich nichts.
 
 ES-DE und RetroPie erkennen ein System am Ordnernamen: `snes` ist für sie das Super Nintendo, `Super Nintendo` kennen sie nicht. Umbenennen lohnt sich also vor allem, um einen Ordner auf den Namen zu bringen, den das Frontend erwartet, etwa `SNES` → `snes` oder `megadrive` → `genesis`.
+
+**Das System hinter dem Ordnernamen.** Die Übersicht erkennt am Ordnernamen, welches System eine Plattform enthält. Maßstab sind die Ordnernamen von Batocera, die auch Knulli verwendet. Andere Namen werden auf diese Standard-Namen zurückgeführt: die Großbuchstaben der Anbernic- und Miyoo-Firmware (`FC` → `nes`, `SFC` → `snes`, `MD` → `megadrive`, `PS` → `psx`), andere Frontends (`genesis` → `megadrive`, `sms` → `mastersystem`) und MinUI-Namen mit dem Kürzel in Klammern (`Super Nintendo (SFC)` → `snes`). Groß- und Kleinschreibung zählen nicht. Weicht der Ordnername vom Standard-Namen ab, steht dieser nach einem Pfeil hinter dem Ordner, im Terminal grau: `SFC  → snes`. Hersteller, Erscheinungsjahr und Sortierung richten sich nach dem erkannten System, so steht auch `SFC` bei Nintendo im Jahr 1990.
+
+- Hacks und Varianten wie `snesh`, `gbh` oder `megadrive-japan` sind eigene Systeme; sie werden nicht dem Hauptsystem zugeordnet.
+- `PICO` bedeutet bei Anbernic und Miyoo PICO-8, bei EmulationStation Segas Pico. Den Ausschlag gibt die Mehrheit der übrigen Ordner: Heißen sie überwiegend wie bei der Stock-Firmware (`FC`, `SFC`, `MD` …), gilt PICO-8.
+- `amiga` gilt als `amiga500`, `msx` als `msx1`.
+- `t` fragt, welches System die markierte Plattform enthält, etwa für einen Ordner wie `Meine Spiele`. Es gilt jeder bekannte Name, `SFC` ebenso wie `snes`; ein leeres Feld lässt das System wieder am Ordnernamen erkennen. Die Zuordnung bleibt in der Datenbank gespeichert, auch wenn du den Ordner mit `F2` umbenennst.
+- Ordner werden dabei weder umbenannt noch verschoben.
 
 **Plattformen zusammenführen.** Liegt dieselbe Plattform in zwei Ordnern, etwa `A2600` und `atari2600` oder `famicom` und `nes`, führt `j` sie zusammen: `j` (oder `Zusammenführen...`) auf der Plattform, die aufgelöst wird, dann `j` auf dem Ziel; `Esc` bricht ab. Beide müssen gescannt sein und den Stand `aktuell` haben. Eine Frage nennt vorher alles, was geschieht; rückgängig machen lässt es sich nicht.
 

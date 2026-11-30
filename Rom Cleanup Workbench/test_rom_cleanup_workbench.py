@@ -1292,7 +1292,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         if os.name == "nt":
             self.assertTrue(folder.stat().st_file_attributes & 0x2)
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 8)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 9)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -1852,7 +1852,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 8)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 9)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -9651,7 +9651,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 8)
+        self.assertEqual(version, 9)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9670,7 +9670,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 8)
+        self.assertEqual(version, 9)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -10085,6 +10085,155 @@ class ManufacturerTests(unittest.TestCase):
         self.addCleanup(translations.set_language, "en")
         self.assertEqual(manufacturer_label("scummvm"), "Engines und Portierungen")
         self.assertEqual(manufacturer_label("psx"), "Sony")  # a name stays a name
+
+
+class PlatformCatalogTests(unittest.TestCase):
+    """The platform catalog: every system under its Batocera name, with its name in each backend."""
+
+    def test_every_standard_has_maker_and_year(self):
+        from workbench_platforms import CATALOG, GROUPS, MANUFACTURERS, YEARS
+
+        for standard in CATALOG:
+            self.assertIn(standard, MANUFACTURERS, standard)
+            if MANUFACTURERS[standard] not in GROUPS:
+                self.assertIn(standard, YEARS, standard)
+
+    def test_stock_and_other_names_are_recognized(self):
+        from workbench_platforms import system_of
+
+        self.assertEqual(system_of("FC"), "nes")
+        self.assertEqual(system_of("SFC"), "snes")
+        self.assertEqual(system_of("sfc"), "snes")  # case does not matter
+        self.assertEqual(system_of("genesis"), "megadrive")
+        self.assertEqual(system_of("PS"), "psx")
+        self.assertEqual(system_of("WS"), "wswan")
+        self.assertEqual(system_of("Super Nintendo (SFC)"), "snes")  # MinUI: the tag in brackets
+        self.assertEqual(system_of("amiga"), "amiga500")
+        self.assertEqual(system_of("snes"), "snes")
+
+    def test_variants_stay_systems_of_their_own(self):
+        from workbench_platforms import system_of
+
+        self.assertEqual(system_of("snesh"), "snesh")
+        self.assertEqual(system_of("megadrive-japan"), "megadrive-japan")
+        self.assertIsNone(system_of("bios"))
+        self.assertIsNone(system_of("my games"))
+
+    def test_pico_follows_the_family_of_the_collection(self):
+        from workbench_platforms import family_of, system_of
+
+        stock = ["FC", "SFC", "MD", "GB", "PICO", "bios"]
+        es = ["nes", "snes", "megadrive", "pico"]
+        self.assertEqual((family_of(stock), family_of(es)), ("stock", "es"))
+        self.assertEqual(system_of("PICO", family_of(stock)), "pico8")
+        self.assertEqual(system_of("pico", family_of(es)), "pico")
+
+    def test_names_in_the_backends(self):
+        from workbench_platforms import ANBERNIC_ANDROID, ANBERNIC_LINUX, BATOCERA, target_name
+
+        self.assertEqual(target_name("snes", ANBERNIC_LINUX), "SFC")
+        self.assertEqual(target_name("ngpc", ANBERNIC_LINUX), "NGP")  # one stock folder for both
+        self.assertEqual(target_name("megadrive", ANBERNIC_ANDROID), "genesis")
+        self.assertEqual(target_name("snes", BATOCERA), "snes")
+        self.assertIsNone(target_name("ps2", ANBERNIC_LINUX))  # the stock firmware does not know it
+        self.assertEqual(target_name("snesh", BATOCERA), "snesh")  # a variant keeps its name
+        self.assertIsNone(target_name("snesh", ANBERNIC_LINUX))
+
+    def test_maker_and_year_of_stock_names(self):
+        from types import SimpleNamespace
+
+        from workbench_platforms import group_rows, manufacturer, release_year
+
+        self.assertEqual((manufacturer("SFC"), release_year("SFC")), ("Nintendo", 1990))
+        self.assertEqual(manufacturer("Super Nintendo (SFC)"), "Nintendo")
+        rows = [SimpleNamespace(folder="PICO", system="pico8"), SimpleNamespace(folder="FC", system="nes")]
+        self.assertEqual([label for label, _rows in group_rows(rows)], ["Fantasy consoles", "Nintendo"])
+
+
+class SystemOfPlatformTests(OverviewWindowBase):
+    """Stage 1 of the backends: the overview knows which system a folder holds; t assigns one by hand."""
+
+    def setUp(self):
+        super().setUp()
+        (self.roms / "SFC").mkdir()
+        (self.roms / "my games").mkdir()
+        self.write("SFC", "Game (USA).sfc", b"g")
+        self.write("nes", "Title (USA).nes", b"u")
+        self.write("my games", "Odd (USA).bin", b"o")
+
+    def rows(self):
+        import workbench_db
+
+        return {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+
+    def test_the_overview_rows_carry_the_system(self):
+        rows = self.rows()
+        self.assertEqual((rows["SFC"].system, rows["SFC"].shown_system), ("snes", "snes"))
+        self.assertEqual((rows["nes"].system, rows["nes"].shown_system), ("nes", None))  # same name: not shown
+        self.assertIsNone(rows["my games"].system)
+
+    def test_a_system_assigned_by_hand_stays(self):
+        import workbench_db
+
+        row, message = workbench_db.assign_system(self.roms, "my games", "SFC", self.config)
+        self.assertEqual((row.system, row.system_by_hand), ("snes", True))
+        self.assertEqual(message, "my games holds snes, assigned by hand.")
+        self.assertEqual(self.rows()["my games"].system, "snes")
+        row, message = workbench_db.assign_system(self.roms, "my games", "", self.config)  # by the name again
+        self.assertIsNone(row.system)
+        self.assertEqual(message, "my games: the system is recognized by the folder's name again (not known).")
+        self.assertEqual(workbench_db.assign_system(self.roms, "nes", "nintendo cube", self.config),
+                         (None, "nintendo cube is no known system."))
+
+    def test_a_renamed_folder_keeps_its_system(self):
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        workbench_db.assign_system(self.roms, "my games", "gba", self.config)
+        workbench_db.run_rename(workbench_db.rename_plan(self.roms, "my games", "handheld"))
+        self.assertEqual(self.rows()["handheld"].system, "gba")
+
+    def test_t_in_the_window_assigns_and_shows_the_system(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        self.assertEqual(panel.tree.item("SFC", "text"), "SFC  \u2192 snes")
+        self.assertEqual(panel.tree.item("nes", "text"), "nes")
+        panel.tree.selection_set("my games")
+        with mock.patch.object(window, "ask", return_value=(True, "megadrive")) as ask:
+            window._system_key()
+        self.assertIn("Which system does my games hold? Now: not known.", ask.call_args.args[2])
+        self.assertEqual(panel.tree.item("my games", "text"), "my games  \u2192 megadrive")
+        self.assertEqual(window.status.get(), "my games holds megadrive, assigned by hand.")
+        with mock.patch.object(window, "ask", return_value=(True, "xyz")), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window._system_key()
+        self.assertEqual(info.call_args.args[1], "xyz is no known system.")
+
+
+class SystemOfPlatformTerminalTests(OverviewTerminalBase):
+
+    async def test_t_in_the_terminal_assigns_and_shows_the_system(self):
+        from textual.widgets import Input
+
+        (self.roms / "FC").mkdir()
+        (self.roms / "FC" / "Other (USA).nes").write_bytes(b"o")
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            self.assertEqual(self.overview_rows(app)["FC"][0], "FC  \u2192 nes")
+            table = app.screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("snes"))
+            await pilot.press("t")
+            await pilot.pause()
+            field = app.screen.query_one("#question-input", Input)
+            self.assertEqual(field.value, "")
+            field.value = "sfc"  # any known spelling
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertEqual(self.overview_rows(app)["snes"][0], "snes")  # snes holds snes: nothing shown
+            self.assertEqual(str(app.screen.query_one("#overview-status").render()),
+                             "snes holds snes, assigned by hand.")
 
 
 class DuplicateMediaTests(OverviewWindowBase):

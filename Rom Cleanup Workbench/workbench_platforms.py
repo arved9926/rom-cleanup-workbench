@@ -23,6 +23,9 @@ and unknown names have none.
 """
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
+
 # Groups that are no manufacturer: shown through translations.tr(key).
 ARCADE = "maker.arcade"  # emulators for the boards of many makers (MAME, FinalBurn)
 FANTASY = "maker.fantasy"  # fantasy consoles: virtual machines with made-up limits (PICO-8, TIC-80)
@@ -38,8 +41,8 @@ _MAKERS = {
     "Bandai": ("wonderswan", "wonderswancolor", "wswan", "wswanc", "playdia"),
     "Capcom": ("capcom", "cps1", "cps2", "cps3", "cps"),
     "Coleco": ("coleco", "colecovision"),
-    "Commodore": ("amiga", "amiga600", "amiga1200", "amigacd32", "cd32", "amigacdtv", "cdtv", "c64", "c128",
-                  "c16", "plus4", "vic20", "pet"),
+    "Commodore": ("amiga", "amiga500", "amiga600", "amiga1200", "amigacd32", "cd32", "amigacdtv", "cdtv", "c64", "c128",
+                  "c16", "plus4", "vic20", "c20", "pet"),
     "Fairchild": ("channelf",),
     "Fujitsu": ("fmtowns", "fmtownsux", "fm7"),
     "GCE": ("vectrex",),
@@ -69,7 +72,7 @@ _MAKERS = {
     "Watara": ("supervision",),
     "Welback": ("megaduck",),
     ARCADE: ("arcade", "mame", "mame-advmame", "mame-libretro", "mame-mame4all", "mame2003", "mame2010", "fba",
-             "fbneo", "finalburn", "daphne", "laserdisc", "alg"),
+             "fbneo", "finalburn", "hbmame", "daphne", "laserdisc", "alg"),
     FANTASY: ("pico-8", "pico8", "tic-80", "tic80", "lowresnx", "uzebox", "wasm4", "arduboy"),
     PC: ("pc", "dos", "windows", "win3x"),
     ENGINES: ("doom", "prboom", "wolf", "wolf3d", "quake", "openbor", "scummvm", "easyrpg", "solarus", "stratagus",
@@ -83,7 +86,10 @@ assert len(MANUFACTURERS) == sum(len(folders) for folders in _MAKERS.values()), 
 def manufacturer(folder: str) -> str | None:
     """The manufacturer (or group key, see GROUPS) of a platform folder; None for unknown names and folders
     without games. Upper and lower case do not matter."""
-    return MANUFACTURERS.get(folder.strip().casefold())
+    name = folder.strip().casefold()
+    if name not in MANUFACTURERS:
+        name = system_of(folder) or name  # a stock or MinUI name: FC, Super Nintendo (SFC)
+    return MANUFACTURERS.get(name)
 
 
 def manufacturer_label(folder: str) -> str | None:
@@ -104,14 +110,14 @@ _YEARS = {
     1977: ("atari2600", "a2600", "pet"),
     1978: ("astrocde", "astrocade", "odyssey2", "oddyse", "videopac"),
     1979: ("atari800", "a800", "intellivision"),
-    1980: ("vic20", "gameandwatch", "gw"),
+    1980: ("vic20", "c20", "gameandwatch", "gw"),
     1981: ("ti99", "ti994a", "zx81", "pc88"),
     1982: ("atari5200", "a5200", "coleco", "colecovision", "c64", "vectrex", "x1", "zxspectrum", "spectrum", "pc98",
            "fm7"),
     1983: ("nes", "nesh", "famicom", "sg-1000", "sg1000", "sc-3000", "sc3000", "msx", "msx1", "videopac2",
            "videopacplus"),
     1984: ("c16", "plus4", "amstradcpc"),
-    1985: ("markiii", "amiga", "atarist", "c128", "msx2"),
+    1985: ("markiii", "amiga", "amiga500", "atarist", "c128", "msx2"),
     1986: ("atari7800", "a7800", "mastersystem", "sms", "fds"),
     1987: ("atarixegs", "xegs", "pcengine", "tg16", "turbografx", "turbografx16", "x68000"),
     1988: ("megadrive", "genesis", "genh", "megadrive-japan", "megadrivemsu", "msumd", "pcenginecd", "pce-cd",
@@ -145,7 +151,176 @@ assert len(YEARS) == sum(len(folders) for folders in _YEARS.values()), "a folder
 
 def release_year(folder: str) -> int | None:
     """The year the platform's system first came out; None for software and unknown names."""
-    return YEARS.get(folder.strip().casefold())
+    name = folder.strip().casefold()
+    if name not in YEARS:
+        name = system_of(folder) or name
+    return YEARS.get(name)
+
+
+# The platform catalog -------------------------------------------------------------------------------
+#
+# Every system once, under its Batocera folder name (the standard, also that of Knulli, RetroBat and
+# REG-Linux), with the folder name other backends expect and the further spellings met when reading a
+# collection. Columns: standard; Anbernic stock Linux (upper case, as on the RG35XX Pro image); Anbernic
+# Android (ES-DE names, as the common folder packs use them); further names. "" in a backend column: that
+# backend does not know the system. Hacks and variants (snesh, megadrive-japan ...) are systems of their
+# own: they are not in here and keep their own name.
+BATOCERA = "batocera"
+ANBERNIC_LINUX = "anbernic_linux"
+ANBERNIC_ANDROID = "anbernic_android"
+BACKENDS = (BATOCERA, ANBERNIC_LINUX, ANBERNIC_ANDROID)
+
+_CATALOG = """
+nes            FC          nes              famicom fc
+fds            FDS         fds
+snes           SFC         snes             sfc superfamicom supernintendo
+n64            N64         n64              nintendo64
+gb             GB          gb               gameboy
+gbc            GBC         gbc              gameboycolor
+gba            GBA         gba              gameboyadvance
+nds            NDS         nds
+3ds            -           n3ds             n3ds
+virtualboy     VB          virtualboy       vb
+gameandwatch   GW          gameandwatch     gw
+pokemini       POKE        pokemini         pokemonmini poke
+mastersystem   SMS         mastersystem     sms
+megadrive      MD          genesis          md genesis
+segacd         MDCD        segacd           megacd mdcd
+sega32x        SEGA32X     sega32x          32x
+gamegear       GG          gamegear         gg
+sg1000         -           sg-1000          sg-1000
+saturn         SATURN      saturn
+dreamcast      DREAMCAST   dreamcast        dc
+psx            PS          psx              ps1 ps playstation
+ps2            -           ps2
+psp            PSP         psp
+pcengine       PCE         pcengine         pce tg16 turbografx turbografx16
+pcenginecd     PCECD       pcenginecd       pcecd tg16cd turbografxcd pce-cd
+supergrafx     PCE         supergrafx       sgfx
+neogeo         NEOGEO      neogeo           neo-geo
+neogeocd       NEOCD       neogeocd         neocd
+ngp            NGP         ngp              neogeopocket
+ngpc           NGP         ngpc             neogeopocketcolor
+wswan          WS          wonderswan       wonderswan ws
+wswanc         WS          wonderswancolor  wonderswancolor
+mame           MAME        mame
+fbneo          FBNEO       fbneo            fba finalburn
+cps1           CPS1        cps1
+cps2           CPS2        cps2
+cps3           CPS3        cps3
+naomi          NAOMI       naomi
+atomiswave     ATOMISWAVE  atomiswave
+pgm2           PGM2        -
+hbmame         HBMAME      -
+atari2600      A2600       atari2600        a2600 2600
+atari5200      A5200       atari5200        a5200 5200
+atari7800      A7800       atari7800        a7800 7800
+atari800       A800        atari800         a800
+lynx           LYNX        atarilynx        atarilynx
+jaguar         -           atarijaguar      atarijaguar
+atarist        ATARIST     atarist
+amiga500       AMIGA       amiga            amiga
+c64            C64         c64              commodore64
+c20            VIC20       vic20            vic20
+msx1           MSX         msx              msx
+dos            DOS         dos              pc
+pico8          PICO        pico8            pico-8
+colecovision   -           colecovision     coleco
+intellivision  -           intellivision    intv
+openbor        OPENBOR     openbor
+scummvm        SCUMMVM     scummvm
+easyrpg        EASYRPG     easyrpg
+ports          PORTS       ports
+"""
+# Names that stand for two systems, depending on the family of the collection: in the stock firmware of
+# Anbernic and Miyoo PICO is PICO-8, in EmulationStation and its kin pico is Sega's Pico.
+_TWO_MEANINGS = {"pico": {"stock": "pico8", "es": "pico"}}
+
+
+@dataclass(frozen=True)
+class System:
+    """One system of the catalog: its standard (Batocera) folder name and its name in each backend;
+    None where a backend does not know it."""
+
+    standard: str
+    names: dict
+    aliases: tuple = ()
+
+    def name_in(self, backend: str) -> str | None:
+        return self.standard if backend == BATOCERA else self.names.get(backend)
+
+
+def _read_catalog() -> dict[str, System]:
+    systems = {}
+    for line in _CATALOG.strip().splitlines():
+        standard, linux, android, *aliases = line.split()
+        names = {ANBERNIC_LINUX: None if linux == "-" else linux, ANBERNIC_ANDROID: None if android == "-" else android}
+        systems[standard] = System(standard, names, tuple(aliases))
+    return systems
+
+
+CATALOG = _read_catalog()
+
+
+def _known_names() -> dict[str, str]:
+    """Every name met when reading → its standard name; a name may not stand for two systems."""
+    known: dict[str, str] = {}
+    for system in CATALOG.values():
+        for name in (system.standard, *system.names.values(), *system.aliases):
+            if not name:
+                continue
+            name = name.casefold()
+            if known.get(name, system.standard) != system.standard:
+                continue  # a shared stock folder (PCE, NGP, WS): read as the first system that names it
+            known.setdefault(name, system.standard)
+    return known
+
+
+_KNOWN = _known_names()
+# Names only the stock firmware uses: they decide which family a collection belongs to.
+_STOCK_ONLY = {system.names[ANBERNIC_LINUX].casefold() for system in CATALOG.values()
+               if system.names[ANBERNIC_LINUX]} - {system.standard for system in CATALOG.values()} - {
+    (system.names[ANBERNIC_ANDROID] or "").casefold() for system in CATALOG.values()}
+
+
+def family_of(folders) -> str:
+    """"stock" if the collection mostly uses the upper-case names of the stock firmware (FC, SFC, MD ...),
+    else "es" (EmulationStation, Batocera, ES-DE and their kin)."""
+    stock = sum(1 for folder in folders if folder.strip().casefold() in _STOCK_ONLY)
+    standard = sum(1 for folder in folders if folder.strip().casefold() in CATALOG)
+    return "stock" if stock > standard else "es"
+
+
+def system_of(folder: str, family: str = "es") -> str | None:
+    """The standard name of the system a platform folder holds: its own name if that is the standard or a
+    variant, the standard name for a known other spelling, through a tag in brackets (MinUI's "Super
+    Nintendo (SFC)"); None for folders not known. Upper and lower case do not matter."""
+    name = folder.strip().casefold()
+    if name in _TWO_MEANINGS:
+        return _TWO_MEANINGS[name].get(family, _TWO_MEANINGS[name]["es"])
+    if name in _KNOWN:
+        return _KNOWN[name]
+    if name in MANUFACTURERS:
+        return name  # a variant or a system the catalog leaves out: a system of its own
+    tag = re.search(r"\(([^()]+)\)\s*$", name)
+    if tag and tag.group(1).strip() != name:
+        return system_of(tag.group(1), "stock")
+    return None
+
+
+def target_name(system: str, backend: str) -> str | None:
+    """The folder name a backend expects for a system; None if it does not know it. Systems outside the
+    catalog keep their name in Batocera and are unknown elsewhere."""
+    if system in CATALOG:
+        return CATALOG[system].name_in(backend)
+    return system if backend == BATOCERA else None
+
+
+def all_systems() -> list[str]:
+    """Every system a platform can be assigned to by hand, by name."""
+    own = {folder for folder in MANUFACTURERS if folder not in _KNOWN}  # variants and the rest
+    pairs = {value for meanings in _TWO_MEANINGS.values() for value in meanings.values()}
+    return sorted(set(CATALOG) | own | pairs, key=str.casefold)
 
 
 OTHER = "maker.other"  # the group of folders without a known manufacturer, shown last
@@ -157,14 +332,17 @@ def group_rows(rows, by_year: bool = False, descending: bool = False) -> list[tu
     by_year: oldest system first instead (newest with descending), undated ones after them by name."""
     from translations import tr
 
+    def key(row) -> str:
+        return getattr(row, "system", None) or row.folder
+
     groups: dict[str, list] = {}
     for row in rows:
-        groups.setdefault(manufacturer_label(row.folder) or tr(OTHER), []).append(row)
+        groups.setdefault(manufacturer_label(key(row)) or tr(OTHER), []).append(row)
     if by_year:
         for label, members in groups.items():
-            dated = sorted((row for row in members if release_year(row.folder) is not None),
-                           key=lambda row: (release_year(row.folder), row.folder.casefold()), reverse=descending)
-            undated = [row for row in members if release_year(row.folder) is None]  # already by name
+            dated = sorted((row for row in members if release_year(key(row)) is not None),
+                           key=lambda row: (release_year(key(row)), row.folder.casefold()), reverse=descending)
+            undated = [row for row in members if release_year(key(row)) is None]  # already by name
             groups[label] = dated + undated
     other = tr(OTHER)
     return sorted(groups.items(), key=lambda item: (item[0] == other, item[0].casefold()))

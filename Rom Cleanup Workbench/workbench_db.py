@@ -41,8 +41,9 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 8  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
-# 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games)
+SCHEMA_VERSION = 9  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+# 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
+# 9: platforms.system
 _HIDDEN_ATTRIBUTE = 0x2  # FILE_ATTRIBUTE_HIDDEN
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
@@ -60,7 +61,8 @@ CREATE TABLE IF NOT EXISTS platforms (
     config_json TEXT,
     no_games INTEGER NOT NULL DEFAULT 0,
     removed INTEGER,
-    info_points INTEGER  -- the metadata points of all games together, for the overview (see METADATA_WEIGHTS)
+    info_points INTEGER,  -- the metadata points of all games together, for the overview (see METADATA_WEIGHTS)
+    system TEXT  -- the system assigned by hand (a standard name of workbench_platforms); NULL: recognized
 );
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -224,6 +226,12 @@ class Collection:
                     self._db.execute("ALTER TABLE platforms ADD COLUMN info_points INTEGER")
                 self._db.execute("UPDATE platforms SET summary_key = NULL")
                 self._db.execute("UPDATE schema_info SET version = 8")
+        if version < 9:  # the system assigned by hand; a table created above has it already
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(platforms)")}
+            with self._db:
+                if "system" not in columns:
+                    self._db.execute("ALTER TABLE platforms ADD COLUMN system TEXT")
+                self._db.execute("UPDATE schema_info SET version = 9")
 
     def close(self) -> None:
         self._db.close()
@@ -1003,6 +1011,18 @@ class Collection:
     def own_config(self, folder: str) -> dict | None:
         row = self._db.execute("SELECT config_json FROM platforms WHERE folder = ?", (folder,)).fetchone()
         return json.loads(row[0]) if row and row[0] is not None else None
+
+    def assigned_system(self, folder: str) -> str | None:
+        """The system assigned to a platform folder by hand; None: recognized by its name."""
+        row = self._db.execute("SELECT system FROM platforms WHERE folder = ?", (folder,)).fetchone()
+        return row[0] if row else None
+
+    def assign_system(self, folder: str, system: str | None) -> None:
+        """Remembers which system a platform folder holds; None: recognize it by its name again."""
+        platform_id = self._platform_id(folder, create=system is not None)
+        if platform_id is not None:
+            with self._db:
+                self._db.execute("UPDATE platforms SET system = ? WHERE id = ?", (system, platform_id))
 
     def is_no_games(self, folder: str) -> bool:
         row = self._db.execute("SELECT no_games FROM platforms WHERE folder = ?", (folder,)).fetchone()
@@ -1871,6 +1891,15 @@ class OverviewRow:
     gamelist_problems: int | None = None  # what the last gamelist.xml import did not take over; None: none read
     removed: int | None = None  # games of which nothing remains
     info_points: int | None = None  # the metadata points of all games together
+    system: str | None = None  # the system the folder holds (standard name); None: not known
+    system_by_hand: bool = False  # assigned by hand rather than recognized by the folder's name
+
+    @property
+    def shown_system(self) -> str | None:
+        """The system to show after the folder's name: only where it differs from that name."""
+        if self.system is None or self.system == self.folder.strip().casefold():
+            return None
+        return self.system
 
     @property
     def complete(self) -> int | None:
@@ -1916,12 +1945,40 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
         # On a NAS with 170 platforms one after the other took over 5 s, and the window froze meanwhile.
         with ThreadPoolExecutor(max_workers=8) as pool:
             stamps = list(pool.map(lambda directory: (_stamps(directory), _gamelist_stamp(directory)), folders))
-        return [_overview_row(collection, directory, config, *stamp) for directory, stamp in zip(folders, stamps)]
+        family = family_of(directory.name for directory in folders)
+        return [_overview_row(collection, directory, config, *stamp, family=family)
+                for directory, stamp in zip(folders, stamps)]
+
+
+def family_of(names) -> str:
+    from workbench_platforms import family_of as family
+
+    return family(names)
+
+
+def _set_system(collection: "Collection", row: OverviewRow, family: str | None) -> OverviewRow:
+    """Gives the row the system its folder holds: as assigned by hand, else recognized by its name within
+    the family of the collection (stock firmware or EmulationStation). Folders without games have none."""
+    from workbench_platforms import system_of
+
+    if row.has_games:
+        assigned = collection.assigned_system(row.folder)
+        if family is None:
+            family = family_of(directory.name for directory in collection.platform_folders())
+        row.system_by_hand = assigned is not None
+        row.system = assigned or system_of(row.folder, family)
+    return row
 
 
 def _overview_row(collection: "Collection", directory: Path, config: Config, stamps: dict | None = None,
-                  gamelist_stamp=_UNREAD) -> OverviewRow:
-    """One platform's row; numbers computed with other settings are computed again (no scan)."""
+                  gamelist_stamp=_UNREAD, family: str | None = None) -> OverviewRow:
+    """One platform's row; numbers computed with other settings are computed again (no scan). family: that
+    of the collection's folder names (see workbench_platforms.family_of), found out if not given."""
+    return _set_system(collection, _numbers_row(collection, directory, config, stamps, gamelist_stamp), family)
+
+
+def _numbers_row(collection: "Collection", directory: Path, config: Config, stamps: dict | None,
+                 gamelist_stamp) -> OverviewRow:
     name = directory.name
     if collection.is_no_games(name):
         return OverviewRow(name, NO_GAMES, has_own_config=collection.own_config(name) is not None, has_games=False)
@@ -2703,6 +2760,27 @@ def write_gamelist(directory: Path, when: datetime | None = None) -> tuple[int, 
                                          hashlib.sha256(text.encode("utf-8")).hexdigest(), len(entries), lines)
         collection.set_gamelist_source(name, _source_of(directory, path))
     return len(entries), backup
+
+
+def assign_system(root: Path, folder: str, name: str, config: Config) -> tuple[OverviewRow | None, str]:
+    """Key t in the overview: the system a platform folder holds, by hand. name: a standard name or any
+    known spelling (SFC, genesis); empty: recognize it by the folder's name again. Returns the platform's
+    new row (None if nothing changed) and what to tell."""
+    from translations import tr
+    from workbench_platforms import system_of
+
+    name = name.strip()
+    with Collection(root) as collection:
+        if collection.is_no_games(folder):
+            return None, tr("system.no_games", platform=folder)
+        system = system_of(name) if name else None
+        if name and system is None:
+            return None, tr("system.unknown", name=name)
+        collection.assign_system(folder, system)
+        row = _overview_row(collection, Path(root) / folder, config)
+    if system is None:
+        return row, tr("system.recognized", platform=folder, system=row.system or tr("system.none"))
+    return row, tr("system.assigned", platform=folder, system=system)
 
 
 def platform_row(root: Path, folder: str, config: Config) -> OverviewRow:
