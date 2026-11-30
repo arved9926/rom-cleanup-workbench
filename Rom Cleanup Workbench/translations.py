@@ -159,6 +159,11 @@ _EN = {
     "cleanup.gamelists_written": "gamelist.xml written anew: {count}.",
     "cleanup.media_deleted": "{count} unused media file(s) deleted.",
     "cleanup_all.progress": "Cleaning up {platform} ({number} of {count}): {done} of {total} files",
+    "cleanup_all.progress_gamelist": "Cleaning up {platform} ({number} of {count}): writing the gamelist.xml",
+    "cleanup_all.progress_media": "Cleaning up {platform} ({number} of {count}): looking for unused and duplicate media",
+    "cleanup.progress_roms": "Cleaning up {platform}: {done} of {total} files",
+    "cleanup.progress_gamelist": "Cleaning up {platform}: writing the gamelist.xml",
+    "cleanup.progress_media": "Cleaning up {platform}: looking for unused and duplicate media",
     "keys.cleanup_all": "clean up all scanned platforms",
     "confirm.save_files": (
         "Kept as status or save files: {count} file(s). "
@@ -660,6 +665,11 @@ _DE = {
     "cleanup.gamelists_written": "gamelist.xml neu geschrieben: {count}.",
     "cleanup.media_deleted": "{count} nicht verwendete Mediendatei(en) gelöscht.",
     "cleanup_all.progress": "Bereinige {platform} ({number} von {count}): {done} von {total} Dateien",
+    "cleanup_all.progress_gamelist": "Bereinige {platform} ({number} von {count}): schreibe die gamelist.xml",
+    "cleanup_all.progress_media": "Bereinige {platform} ({number} von {count}): suche unbenutzte und doppelte Medien",
+    "cleanup.progress_roms": "Bereinige {platform}: {done} von {total} Dateien",
+    "cleanup.progress_gamelist": "Bereinige {platform}: schreibe die gamelist.xml",
+    "cleanup.progress_media": "Bereinige {platform}: suche unbenutzte und doppelte Medien",
     "keys.cleanup_all": "alle gescannten Plattformen bereinigen",
     "confirm.save_files": (
         "Als Status- oder Spielstanddatei behalten: {count} Datei(en). "
@@ -1159,6 +1169,11 @@ _IT = {
     "cleanup.gamelists_written": "gamelist.xml riscritti: {count}.",
     "cleanup.media_deleted": "{count} file multimediali inutilizzati eliminati.",
     "cleanup_all.progress": "Pulizia di {platform} ({number} di {count}): {done} di {total} file",
+    "cleanup_all.progress_gamelist": "Pulizia di {platform} ({number} di {count}): scrivo il gamelist.xml",
+    "cleanup_all.progress_media": "Pulizia di {platform} ({number} di {count}): cerco file multimediali inutilizzati e doppi",
+    "cleanup.progress_roms": "Pulizia di {platform}: {done} di {total} file",
+    "cleanup.progress_gamelist": "Pulizia di {platform}: scrivo il gamelist.xml",
+    "cleanup.progress_media": "Pulizia di {platform}: cerco file multimediali inutilizzati e doppi",
     "keys.cleanup_all": "pulisci tutte le piattaforme scansionate",
     "confirm.save_files": (
         "Mantenuti come file di stato o salvataggio: {count} file. "
@@ -1658,6 +1673,11 @@ _ES = {
     "cleanup.gamelists_written": "gamelist.xml escritos de nuevo: {count}.",
     "cleanup.media_deleted": "{count} archivo(s) multimedia sin uso eliminados.",
     "cleanup_all.progress": "Limpiando {platform} ({number} de {count}): {done} de {total} archivos",
+    "cleanup_all.progress_gamelist": "Limpiando {platform} ({number} de {count}): escribiendo el gamelist.xml",
+    "cleanup_all.progress_media": "Limpiando {platform} ({number} de {count}): buscando multimedia sin uso y duplicados",
+    "cleanup.progress_roms": "Limpiando {platform}: {done} de {total} archivos",
+    "cleanup.progress_gamelist": "Limpiando {platform}: escribiendo el gamelist.xml",
+    "cleanup.progress_media": "Limpiando {platform}: buscando multimedia sin uso y duplicados",
     "keys.cleanup_all": "limpiar todas las plataformas escaneadas",
     "confirm.save_files": (
         "Conservados como archivos de estado o partida guardada: {count} archivo(s). "
@@ -2155,6 +2175,11 @@ _FR = {
     "cleanup.gamelists_written": "gamelist.xml réécrits : {count}.",
     "cleanup.media_deleted": "{count} fichier(s) multimédia(s) inutilisé(s) supprimé(s).",
     "cleanup_all.progress": "Nettoyage de {platform} ({number} sur {count}) : {done} sur {total} fichiers",
+    "cleanup_all.progress_gamelist": "Nettoyage de {platform} ({number} sur {count}) : écriture du gamelist.xml",
+    "cleanup_all.progress_media": "Nettoyage de {platform} ({number} sur {count}) : recherche des fichiers multimédias inutilisés et en double",
+    "cleanup.progress_roms": "Nettoyage de {platform} : {done} sur {total} fichiers",
+    "cleanup.progress_gamelist": "Nettoyage de {platform} : écriture du gamelist.xml",
+    "cleanup.progress_media": "Nettoyage de {platform} : recherche des fichiers multimédias inutilisés et en double",
     "keys.cleanup_all": "nettoyer toutes les plateformes scannées",
     "confirm.save_files": (
         "Conservés comme fichiers d'état ou de sauvegarde : {count} fichier(s). "
@@ -2654,6 +2679,11 @@ _JA = {
     "cleanup.gamelists_written": "gamelist.xml を書き直しました: {count} 件。",
     "cleanup.media_deleted": "使われていないメディアファイル {count} 件を削除しました。",
     "cleanup_all.progress": "{platform} をクリーンアップ中 ({count} 中 {number}): {total} 中 {done} ファイル",
+    "cleanup_all.progress_gamelist": "{platform} をクリーンアップ中 ({count} 中 {number}): gamelist.xml を書き込み中",
+    "cleanup_all.progress_media": "{platform} をクリーンアップ中 ({count} 中 {number}): 未使用・重複メディアを検索中",
+    "cleanup.progress_roms": "{platform} をクリーンアップ中: {total} 中 {done} ファイル",
+    "cleanup.progress_gamelist": "{platform} をクリーンアップ中: gamelist.xml を書き込み中",
+    "cleanup.progress_media": "{platform} をクリーンアップ中: 未使用・重複メディアを検索中",
     "keys.cleanup_all": "スキャン済みのすべてのプラットフォームをクリーンアップ",
     "confirm.save_files": (
         "ステータスファイルまたはセーブデータとして保持: {count} ファイル。"
