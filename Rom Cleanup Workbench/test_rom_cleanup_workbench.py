@@ -2510,6 +2510,64 @@ class ManualMovesTests(PlatformFromDatabaseBase):
         self.assertEqual(self.open().moves("nes"), {})
 
 
+    def kept_by_hand(self, review):
+        return {entry.path.name: (entry in result.keep) for result in review.results
+                for entry in result.keep + result.marked if entry.kept_by_hand}
+
+    def test_a_file_kept_by_hand_stays_kept_after_proceed_and_a_new_scan(self):
+        self.two_files()
+        self.write("nes", "Title (Europe).nes", b"eur")
+        review = self.review()
+        result = review.results[0]
+        japan = next(entry for entry in result.marked if entry.path.name == "Title (Japan).nes")
+        review.promote(result, japan)
+        review.delete()  # Europe goes, Japan stays
+        self.assertFalse((self.roms / "nes" / "Title (Europe).nes").exists())
+        self.assertTrue(japan.kept_by_hand)
+        self.assertEqual(self.open().moves("nes")["Title (Japan).nes"][2], "kept")
+        for again in (self.review(), rf.Review(self.open_platform(rescan=True), self.config,
+                                               collection_root=self.roms, directory=self.roms / "nes")):
+            self.assertEqual(self.kept_by_hand(again), {"Title (Japan).nes": True})
+            self.assertEqual(again.moved_count(), 0)  # carried out: no pending change, no question
+            self.assertFalse(again.has_work())
+            entry = next(entry for result in again.results for entry in result.keep if entry.kept_by_hand)
+            self.assertEqual(entry.notes[0].kind, "kept_by_hand")
+        self.assertFalse(self.review().is_visible(self.review().results[0]))  # nothing to do: not in "To delete"
+
+    def test_x_ends_a_keep_by_hand_and_k_brings_it_back(self):
+        self.two_files()
+        review = self.review()
+        result = review.results[0]
+        review.promote(result, result.marked[0])
+        review.delete()
+        review = self.review()
+        result = review.results[0]
+        japan = next(entry for entry in result.keep if entry.path.name == "Title (Japan).nes")
+        review.demote(result, japan)
+        again = self.review()
+        self.assertEqual(self.kept_by_hand(again), {})  # back to the rules: marked again
+        self.assertEqual([entry.path.name for entry in again.results[0].marked], ["Title (Japan).nes"])
+        review.promote(result, japan)
+        self.assertEqual(self.kept_by_hand(self.review()), {"Title (Japan).nes": True})
+        self.assertEqual(self.review().moved_count(), 0)
+
+    def test_a_file_kept_by_hand_keeps_its_place_when_renamed_or_forgets_it_when_changed(self):
+        self.two_files()
+        review = self.review()
+        result = review.results[0]
+        review.promote(result, result.marked[0])
+        review.delete()
+        with self.open() as collection:
+            collection.rename_file("nes", "Title (Japan).nes", "Title (Japan) (Rev 1).nes")
+        self.assertIn("Title (Japan) (Rev 1).nes", self.open().moves("nes"))
+        with self.open() as collection:
+            collection.rename_file("nes", "Title (Japan) (Rev 1).nes", "Title (Japan).nes")
+        path = self.roms / "nes" / "Title (Japan).nes"
+        path.write_bytes(b"other")  # another file under the same name
+        self.open_platform(rescan=True)
+        self.assertEqual(self.kept_by_hand(self.review()), {})
+
+
 class ConfirmedSavesInDatabaseTests(PlatformFromDatabaseBase):
     """Step 7: confirmed status or save files of a collection live in its database."""
 
