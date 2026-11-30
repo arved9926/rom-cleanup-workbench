@@ -1676,6 +1676,12 @@ class WorkbenchApp(App):
     #overview-table { height: 1fr; }
     #overview-buttons { height: 1; margin-top: 1; }
     #overview-buttons > Button, #overview-buttons > Checkbox { margin-right: 2; }
+    /* compact buttons have no frame: a lighter surface of their own shows where each begins and ends */
+    #overview-buttons > Button, #edit-buttons > Button { background: #3a3a3a; color: #ffffff; padding: 0 1;
+                                                         width: auto; min-width: 6; }
+    #overview-buttons > Button:hover, #edit-buttons > Button:hover { background: #4a4a4a; }
+    #overview-buttons > Button:focus, #edit-buttons > Button:focus { background: #0a4a8a; text-style: bold; }
+    #overview-buttons > Button:disabled, #edit-buttons > Button:disabled { background: #2a2a2a; color: #777777; }
     #overview-full, #overview-hide { background: #000000; color: #ffffff; }
     #overview-full > .toggle--button, #overview-hide > .toggle--button { color: #222222; background: #222222; }
     #overview-full.-on > .toggle--button, #overview-hide.-on > .toggle--button { color: #e5383b; background: #222222; }
@@ -1739,8 +1745,10 @@ class WorkbenchApp(App):
     .-colors16 #filter > .input--selection, .-colors16 #folder-path > .input--selection,
     .-colors16 SettingsScreen Input > .input--selection { background: #0000aa; color: #ffffff; }
     .-colors16 #question-buttons > Button, .-colors16 #folder-head > Button,
+    .-colors16 #overview-buttons > Button, .-colors16 #edit-buttons > Button,
     .-colors16 SettingsScreen Button { background: #aaaaaa; color: #000000; }
     .-colors16 #question-buttons > Button:focus, .-colors16 #folder-head > Button:focus,
+    .-colors16 #overview-buttons > Button:focus, .-colors16 #edit-buttons > Button:focus,
     .-colors16 SettingsScreen Button:focus { background: #0000aa; color: #ffffff; }
     .-colors16 #views > RadioButton, .-colors16 #languages > RadioButton,
     .-colors16 #prefer > RadioButton { background: #000000; color: #aaaaaa; }
