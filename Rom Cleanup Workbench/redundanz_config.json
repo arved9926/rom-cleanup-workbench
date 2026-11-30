@@ -9,5 +9,6 @@
   },
   "delete_tags": [],
   "part_tags": ["Disc", "Disk", "CD", "Side", "Seite", "Part", "Teil", "Track"],
-  "prefer_zip": false
+  "prefer_zip": false,
+  "prefer_played": false
 }
