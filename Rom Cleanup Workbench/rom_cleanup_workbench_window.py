@@ -355,10 +355,17 @@ class SettingsPanel:
         left = ttk.Frame(frame)
         left.grid(row=2, column=0, sticky="nsew", padx=(0, 16))
         left.columnconfigure(2, weight=1)
-        left.rowconfigure(3, weight=1)  # the list keeps its size; free space stays below
+        left.rowconfigure(5, weight=1)  # the list keeps its size; free space stays below
+        # The delete keywords (delete_tags) first: they mark a file before the region priority decides.
+        tags_label = ttk.Label(left, text=tr("settings.delete_keywords"))
+        tags_label.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+        tags_label.bind("<Configure>", lambda event: tags_label.configure(wraplength=max(event.width, 1)))
+        self.tags = tk.StringVar(frame, ", ".join(self.values["delete_tags"]))
+        tags_entry = ttk.Entry(left, textvariable=self.tags)
+        tags_entry.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 28))
         # Wraps like the labels on the right: the text names the keywords after none and is long.
         regions_label = ttk.Label(left, text=tr("settings.regions"))
-        regions_label.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+        regions_label.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 8))
         regions_label.bind("<Configure>", lambda event: regions_label.configure(wraplength=max(event.width, 1)))
         self.regions_label = regions_label
         self.regions = tk.Listbox(
@@ -366,25 +373,25 @@ class SettingsPanel:
             background=_DARK_GRAY, foreground=_WHITE, selectbackground=_SELECTED, selectforeground=_WHITE,
             highlightthickness=1, highlightbackground=_GRAY, highlightcolor=_LINE_COLOR, borderwidth=0,
         )
-        self.regions.grid(row=1, column=0, sticky="nw")
+        self.regions.grid(row=3, column=0, sticky="nw")
         for region in self.values["region_priority"]:
             self.regions.insert("end", region)
         self.regions.bind("<Delete>", lambda _event: self.remove())
         buttons = ttk.Frame(left)
-        buttons.grid(row=1, column=1, sticky="n", padx=(8, 0))
+        buttons.grid(row=3, column=1, sticky="n", padx=(8, 0))
         for key, command in (("settings.up", lambda: self.move(-1)), ("settings.down", lambda: self.move(1)),
                              ("settings.remove", self.remove)):
             ttk.Button(buttons, text=tr(key), command=command).pack(fill="x", pady=(0, 4))
         self.new_region = tk.StringVar(frame)
         new_entry = ttk.Entry(left, textvariable=self.new_region, width=24)
-        new_entry.grid(row=2, column=0, sticky="nw", pady=(12, 0))
+        new_entry.grid(row=4, column=0, sticky="nw", pady=(12, 0))
         new_entry.bind("<Return>", lambda _event: self.add())
-        ttk.Button(left, text=tr("settings.add"), command=self.add).grid(row=2, column=1, sticky="nw", padx=(8, 0), pady=(12, 0))
+        ttk.Button(left, text=tr("settings.add"), command=self.add).grid(row=4, column=1, sticky="nw", padx=(8, 0), pady=(12, 0))
 
         right = ttk.Frame(frame)
         right.grid(row=2, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(8, weight=1)
+        right.rowconfigure(9, weight=1)  # free space below everything, so that nothing drifts apart
         ttk.Label(right, text=tr("settings.language")).grid(row=0, column=0, sticky="w", pady=(0, 8))
         name = LANGUAGE_NAMES.get(self.values["language"], LANGUAGE_NAMES[current_language()])
         self.language = tk.StringVar(frame, name)
@@ -395,34 +402,27 @@ class SettingsPanel:
         hint = ttk.Label(right, text=tr("settings.language_hint"))
         hint.grid(row=2, column=0, sticky="ew", pady=(8, 28))
         hint.bind("<Configure>", lambda event: hint.configure(wraplength=max(event.width, 1)))
-        tags_label = ttk.Label(right, text=tr("settings.delete_keywords"))
-        tags_label.grid(row=3, column=0, sticky="ew", pady=(0, 8))
-        tags_label.bind("<Configure>", lambda event: tags_label.configure(wraplength=max(event.width, 1)))
-        # The delete keywords (delete_tags): extra info that marks a file for deletion by default.
-        self.tags = tk.StringVar(frame, ", ".join(self.values["delete_tags"]))
-        tags_entry = ttk.Entry(right, textvariable=self.tags)
-        tags_entry.grid(row=4, column=0, sticky="ew")
         # prefer_zip: which of the two remains when a game exists as a plain file and as a ZIP file.
         prefer_label = ttk.Label(right, text=tr("settings.prefer"))
-        prefer_label.grid(row=5, column=0, sticky="ew", pady=(28, 8))
+        prefer_label.grid(row=3, column=0, sticky="ew", pady=(0, 8))
         prefer_label.bind("<Configure>", lambda event: prefer_label.configure(wraplength=max(event.width, 1)))
         self.prefer_zip = tk.BooleanVar(frame, bool(self.values["prefer_zip"]))
         self.prefer_buttons = [
             ttk.Radiobutton(right, text=tr(key), variable=self.prefer_zip, value=value)
             for key, value in (("settings.prefer_plain", False), ("settings.prefer_zip", True))
         ]
-        for row, button in enumerate(self.prefer_buttons, start=6):
+        for row, button in enumerate(self.prefer_buttons, start=4):
             button.grid(row=row, column=0, sticky="w", pady=(0, 6))
-        # prefer_played: favorites and played games (gamelist.xml) only noted, or kept.
+        # prefer_played: do favorites and played games (gamelist.xml) override the priority, or only get a note?
         played_label = ttk.Label(right, text=tr("settings.played"))
-        played_label.grid(row=8, column=0, sticky="ew", pady=(28, 8))
+        played_label.grid(row=6, column=0, sticky="ew", pady=(22, 8))
         played_label.bind("<Configure>", lambda event: played_label.configure(wraplength=max(event.width, 1)))
         self.prefer_played = tk.BooleanVar(frame, bool(self.values["prefer_played"]))
         self.played_buttons = [
             ttk.Radiobutton(right, text=tr(key), variable=self.prefer_played, value=value)
-            for key, value in (("settings.played_note", False), ("settings.played_keep", True))
+            for key, value in (("settings.played_keep", True), ("settings.played_note", False))
         ]
-        for row, button in enumerate(self.played_buttons, start=9):
+        for row, button in enumerate(self.played_buttons, start=7):
             button.grid(row=row, column=0, sticky="w", pady=(0, 6))
 
         # Where text is typed, the window's keys must not fire: An "x" in a region name marks nothing.
