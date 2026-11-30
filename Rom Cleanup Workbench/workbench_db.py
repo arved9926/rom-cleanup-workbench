@@ -30,7 +30,7 @@ from pathlib import Path, PurePosixPath
 
 from rom_cleanup_workbench import (
     Config, FileFacts, GroupResult, ZipMember, _is_hidden, decide, known_checksums, read_facts, rom_files, rom_files_with_stat,
-    scan_facts,
+    scan_facts, settle_kept_by_hand,
 )
 
 # The state of a platform in the overview.
@@ -371,6 +371,9 @@ class Collection:
             for table in ("game_info", "media"):
                 self._db.execute(f"UPDATE {table} SET rom = ? WHERE platform_id = ? AND rom = ?",
                                  (new, platform_id, old))
+            # A file kept by hand stays kept under its new name.
+            self._db.execute("UPDATE manual_moves SET name = ?, mtime_ns = COALESCE(?, mtime_ns) "
+                             "WHERE platform_id = ? AND name = ?", (new, mtime_ns, platform_id, old))
             self._db.execute("UPDATE platforms SET summary_key = NULL WHERE id = ?", (platform_id,))
 
     # Confirmed status or save files ------------------------------------------------------------
@@ -407,10 +410,22 @@ class Collection:
             "SELECT name, size, mtime_ns, decision FROM manual_moves WHERE platform_id = ?", (platform_id,))}
 
     def clear_moves(self, folder: str) -> None:
+        """Forgets the pending k and x; a file kept by hand since a cleanup ("kept") stays kept."""
         platform_id = self._platform_id(folder, create=False)
         if platform_id is not None:
             with self._db:
-                self._db.execute("DELETE FROM manual_moves WHERE platform_id = ?", (platform_id,))
+                self._db.execute("DELETE FROM manual_moves WHERE platform_id = ? AND decision != 'kept'",
+                                 (platform_id,))
+
+    def settle_moves(self, folder: str) -> None:
+        """After a cleanup: the files kept by hand stay kept ("kept"); the x are carried out."""
+        platform_id = self._platform_id(folder, create=False)
+        if platform_id is not None:
+            with self._db:
+                self._db.execute("UPDATE manual_moves SET decision = 'kept' WHERE platform_id = ? AND decision = 'keep'",
+                                 (platform_id,))
+                self._db.execute("DELETE FROM manual_moves WHERE platform_id = ? AND decision = 'delete'",
+                                 (platform_id,))
 
     # What the gamelist.xml says ----------------------------------------------------------------
 
@@ -1017,7 +1032,7 @@ def scan_platform(collection: "Collection", directory: Path, progress=None, full
     else:
         facts, read = quick_scan_facts(directory, old, progress)
     collection.save_facts(name, facts)
-    collection.clear_moves(name)  # a new scan starts from the rules again
+    collection.clear_moves(name)  # a new scan starts from the rules again, except for files kept by hand
     names = [item.name for item in facts]
     import_gamelist(collection, directory, names, force=full)
     update_media(collection, directory, names)
@@ -1174,6 +1189,11 @@ def _apply_moves(collection: "Collection", name: str, facts: list[FileFacts], re
                 collection.save_move(name, entry.path.name, None, None, None)
             elif decision == "keep" and entry in result.marked:
                 review.promote(result, entry)
+            elif decision == "kept":  # kept by hand and carried out by a cleanup: stays kept
+                if entry in result.marked:
+                    review.promote(result, entry)
+                    entry.moved = False
+                settle_kept_by_hand(entry)
             elif decision == "delete" and entry in result.keep:
                 review.demote(result, entry)
     for gone in moves:  # files that are no longer there
@@ -1187,7 +1207,10 @@ def record_move(root: Path, directory: Path, entry, kept: bool) -> None:
         size, mtime = stat.st_size, stat.st_mtime_ns
     except OSError:
         size, mtime = None, None
-    decision = ("keep" if kept else "delete") if entry.moved else None
+    if entry.moved:
+        decision = "keep" if kept else "delete"
+    else:  # back where it was: a file kept by hand since a cleanup is kept again
+        decision = "kept" if kept and entry.kept_by_hand else None
     with Collection(root) as collection:
         collection.save_move(Path(directory).name, entry.path.name, size, mtime, decision)
 
@@ -1222,7 +1245,11 @@ def record_changes(root: Path, directory: Path, deleted: list[str], renamed: lis
                 pass
             except OSError as error:
                 errors.append(f"{path}: {error}")
-        collection.clear_moves(name)  # Proceed has carried out the changes by hand
+        collection.settle_moves(name)  # Proceed has carried out the changes by hand; k stays
+        with collection._db:
+            platform_id = collection._platform_id(name)
+            collection._db.executemany("DELETE FROM manual_moves WHERE platform_id = ? AND name = ?",
+                                       [(platform_id, gone_name) for gone_name in deleted])
         collection.remove_files(name, deleted)
         for old, new in renamed:
             try:

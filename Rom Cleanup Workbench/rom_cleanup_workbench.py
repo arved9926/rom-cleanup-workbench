@@ -93,6 +93,13 @@ _ZIP_DEFECT_ERRORS = (zipfile.BadZipFile, EOFError, zlib.error)
 _ZIP_READ_ERRORS = (RuntimeError, NotImplementedError, OSError)
 
 
+def settle_kept_by_hand(entry) -> None:
+    """A file kept by hand that stays kept: no longer a pending change, but named as such."""
+    entry.kept_by_hand = True
+    if not _has_note(entry.notes, "kept_by_hand"):
+        entry.notes.insert(0, Note("kept_by_hand"))
+
+
 class Note(str):
     """A note as shown, in the current language; kind is the same in every language.
 
@@ -548,6 +555,8 @@ class Entry:
     zip_defective: bool = False
     notes: list[str] = field(default_factory=list)
     moved: bool = False  # Moved by hand during the review, against the program's decision.
+    # Kept by hand (k) in a collection and carried out by a cleanup: it stays kept, until x.
+    kept_by_hand: bool = False
     # The tags bracket by bracket, for the priority list (Config.rank); None: each tag on its own.
     tag_groups: list[list[str]] | None = None
     _sha256: str | None = None
@@ -1347,12 +1356,15 @@ class Review:
         """Brings the state up to date without reading the folder again.
 
         Files that could not be deleted stay marked. A kept file no longer counts as changed
-        by hand: The deletion has carried out that decision.
+        by hand: The deletion has carried out that decision. In a collection a file kept by hand
+        stays kept from now on (the database remembers it), until x.
         """
         remaining = []
         for result in self.results:
             result.marked = [entry for entry in result.marked if entry.path.exists()]
             for entry in result.keep:
+                if entry.moved and self.collection_root is not None:
+                    settle_kept_by_hand(entry)
                 entry.moved = False
             if result.keep or result.marked:
                 result.title = game_title((result.keep or result.marked)[0], result.keep + result.marked)
