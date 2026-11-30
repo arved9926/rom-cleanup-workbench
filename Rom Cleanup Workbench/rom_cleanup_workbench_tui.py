@@ -1391,6 +1391,9 @@ class SettingsScreen(Screen):
                          markup=False)
         with Horizontal(id="settings-columns"):
             with Vertical(id="settings-left"):
+                # The delete keywords first: they mark a file before the region priority decides.
+                yield Static(tr("settings.delete_keywords"), id="tags-label", markup=False)
+                yield Input(", ".join(self.values["delete_tags"]), id="tags")
                 yield Static(tr("settings.regions"), id="regions-label", markup=False)
                 with Horizontal(id="regions-row"):
                     yield RegionList(id="regions")
@@ -1408,8 +1411,6 @@ class SettingsScreen(Screen):
                         button = RadioButton(name, value=code == self.language, id=f"language-{code}")
                         yield _plain_radio(button) if getattr(self.app, "ascii", False) else button
                 yield Static(tr("settings.language_hint"), id="language-hint", markup=False)
-                yield Static(tr("settings.delete_keywords"), id="tags-label", markup=False)
-                yield Input(", ".join(self.values["delete_tags"]), id="tags")
                 # prefer_zip: which of the two remains when a game exists as a plain file and as a ZIP.
                 yield Static(tr("settings.prefer"), id="prefer-label", markup=False)
                 with RadioSet(id="prefer"):
@@ -1417,11 +1418,11 @@ class SettingsScreen(Screen):
                     for key, value in (("settings.prefer_plain", False), ("settings.prefer_zip", True)):
                         button = RadioButton(tr(key), value=value == prefer_zip, id=f"prefer-{str(value).lower()}")
                         yield _plain_radio(button) if getattr(self.app, "ascii", False) else button
-                # prefer_played: favorites and played games (gamelist.xml) only noted, or kept.
+                # prefer_played: do favorites and played games (gamelist.xml) override the priority?
                 yield Static(tr("settings.played"), id="played-label", markup=False)
                 with RadioSet(id="played"):
                     prefer_played = bool(self.values["prefer_played"])
-                    for key, value in (("settings.played_note", False), ("settings.played_keep", True)):
+                    for key, value in (("settings.played_keep", True), ("settings.played_note", False)):
                         button = RadioButton(tr(key), value=value == prefer_played,
                                              id=f"played-{str(value).lower()}")
                         yield _plain_radio(button) if getattr(self.app, "ascii", False) else button
@@ -1668,6 +1669,7 @@ class WorkbenchApp(App):
     #languages > RadioButton.-on > .toggle--button, #played > RadioButton.-on > .toggle--button { color: #e5383b; background: #222222; }
     #language-hint { margin: 1 0 1 0; color: #aaaaaa; }
     #tags-label { margin-bottom: 1; }
+    #tags { margin-bottom: 1; }
     #overview-head { height: 1; }
     #overview-keys { height: auto; margin-bottom: 1; text-align: right; }
     #overview-title { width: auto; text-style: bold; padding: 0 2 0 0; color: #3fb950; }
