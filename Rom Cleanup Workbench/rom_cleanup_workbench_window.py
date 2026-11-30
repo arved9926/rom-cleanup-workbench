@@ -73,6 +73,36 @@ _MIN_FONT_SIZE = 8
 _MAX_FONT_SIZE = 32
 _MIN_WIDTH = 800  # Below this, the rows above and below the list overlap.
 _MIN_HEIGHT = 400
+
+
+def _hidden_taskbar_top() -> int | None:
+    """Where a Windows taskbar that hides itself at the bottom edge begins when it shows (screen
+    coordinates); None for any other taskbar or system. A maximized window then reaches the screen's
+    bottom edge, and the taskbar slides over the lowest row."""
+    try:
+        class _AppBarData(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint32), ("hWnd", ctypes.c_void_p), ("uCallbackMessage", ctypes.c_uint),
+                        ("uEdge", ctypes.c_uint), ("rc", ctypes.c_long * 4), ("lParam", ctypes.c_ssize_t)]
+
+        data = _AppBarData()
+        data.cbSize = ctypes.sizeof(data)
+        shell = ctypes.windll.shell32
+        if not shell.SHAppBarMessage(4, ctypes.byref(data)) & 1:  # ABM_GETSTATE: ABS_AUTOHIDE
+            return None
+        if not shell.SHAppBarMessage(5, ctypes.byref(data)) or data.uEdge != 3:  # ABM_GETTASKBARPOS, bottom
+            return None
+        # The taskbar answers in pixels of the screen; a window without DPI awareness (as Tk's) counts
+        # in scaled ones: at 175 %, 2160 pixels are 1234.
+        user = ctypes.windll.user32
+        screen = user.GetDC(None)
+        try:
+            pixels = ctypes.windll.gdi32.GetDeviceCaps(screen, 117)  # DESKTOPVERTRES
+        finally:
+            user.ReleaseDC(None, screen)
+        scaled = user.GetSystemMetrics(1)  # SM_CYSCREEN
+        return round(data.rc[1] * scaled / pixels) if pixels > 0 else int(data.rc[1])
+    except (AttributeError, OSError):
+        return None
 _FILTER_MIN_CHARS = 16
 _LONG_QUESTION_LINES = 12  # from this many lines on, a question's text scrolls
 _DELETE_REDRAW_S = 0.05
@@ -1420,6 +1450,22 @@ class ReviewWindow:
         style.configure("Vertical.TScrollbar", background=_GRAY, troughcolor=_BLACK, arrowcolor=_WHITE, bordercolor=_BLACK)
         style.map("Vertical.TScrollbar", background=[("active", _LIGHT_GRAY)])
 
+    def _leave_room_for_taskbar(self, event=None) -> None:
+        if event is not None and event.widget is not self.root:
+            return
+        room = 0
+        try:
+            zoomed = self.root.state() == "zoomed"
+        except tk.TclError:
+            return
+        if zoomed:
+            top = _hidden_taskbar_top()
+            if top is not None:
+                room = max(0, self.root.winfo_rooty() + self.root.winfo_height() - top)
+        if room != self._taskbar_room:
+            self._taskbar_room = room
+            self.bottom_row.configure(padding=(8, 8, 8, 8 + room))
+
     def _use_dark_title_bar(self, toplevel=None) -> None:
         """Switches the Windows title bar to dark; if it stays light, no harm is done."""
         toplevel = toplevel or self.root
@@ -1475,6 +1521,9 @@ class ReviewWindow:
         # The status has a row of its own, so that it does not push out the buttons.
         bottom = ttk.Frame(self.root, padding=8)
         bottom.pack(side="bottom", fill="x")
+        self._taskbar_room = 0
+        # Maximized under a taskbar that hides itself: room below the buttons, or the taskbar covers them.
+        self.root.bind("<Configure>", self._leave_room_for_taskbar, add="+")
         self.status_label = ttk.Label(self.root, textvariable=self.status, style=_HIGHLIGHT_STYLE, padding=8)
         self.status_label.pack(side="bottom", fill="x")
         self.status_label.bind("<Configure>", lambda event: self.status_label.configure(wraplength=event.width - 16))
