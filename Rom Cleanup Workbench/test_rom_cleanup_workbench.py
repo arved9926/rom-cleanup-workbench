@@ -1907,6 +1907,21 @@ class OverviewWindowTests(OverviewWindowBase):
 
         return load_last_collection(self.roms.parent / "settings.json")
 
+    def test_closing_remembers_the_roms_folder_in_use(self):
+        import workbench_db
+
+        self.fill()
+        workbench_db.scan_all(self.roms)
+        window = self.make_window(None)
+        window.open_folder(self.roms)
+        self.wait(window)
+        window.open_platform("nes")
+        self.wait(window)
+        (self.roms.parent / "settings.json").unlink(missing_ok=True)  # whatever was remembered before
+        with mock.patch.object(window.root, "destroy"):
+            window.close()
+        self.assertEqual(self.tui_state(), self.roms)  # the collection, not the platform
+
     def test_escape_closes_a_folder_on_its_own(self):
         self.fill()
         window = self.make_window(self.roms / "nes")
@@ -2432,19 +2447,24 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertTrue(app.overview_open())
             self.assertEqual(app.collection_root, self.roms)
 
-    async def test_a_platform_of_a_known_collection_opened_on_its_own_returns_to_its_overview(self):
+    async def test_a_start_without_a_folder_opens_the_overview_not_the_platform_last_open(self):
         import workbench_db
 
         workbench_db.scan_all(self.roms)  # the roms folder has its database
-        self.tui.save_last_collection(self.settings, self.roms / "nes")
+        self.tui.save_last_collection(self.settings, self.roms / "nes")  # remembered by an older version
         app = self.app(None)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-            self.assertFalse(app.overview_open())
+            self.assertTrue(app.overview_open())
             self.assertEqual(app.collection_root, self.roms)
+        app = self.app(self.roms / "nes")  # named at the start: the platform opens, the collection is remembered
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            self.assertFalse(app.overview_open())
             await pilot.press("escape")
             await self.settle(app, pilot)
             self.assertTrue(app.overview_open())
+        self.assertEqual(self.tui.load_last_collection(self.settings), self.roms)
 
     async def test_a_platform_folder_on_its_own_opens_as_before(self):
         app = self.app(self.roms / "nes")
