@@ -10030,6 +10030,31 @@ class UnusedMediaTests(OverviewWindowBase):
                                     False, choices=[("one", True), ("two", False)]), (True, [True, False]))
 
 
+class ManufacturerTests(unittest.TestCase):
+    """Who made a platform, for the collection overview."""
+
+    def test_folders_and_their_variants(self):
+        from workbench_platforms import manufacturer
+
+        self.assertEqual(manufacturer("snes"), "Nintendo")
+        self.assertEqual(manufacturer("SNESH"), "Nintendo")  # case does not matter
+        self.assertEqual(manufacturer("megadrive-japan"), "Sega")
+        self.assertEqual(manufacturer("msx2+"), "Microsoft / ASCII (MSX)")
+        self.assertEqual(manufacturer("cps2"), "Capcom")
+        self.assertIsNone(manufacturer("bios"))  # no games
+        self.assertIsNone(manufacturer("unknownbox"))
+
+    def test_groups_speak_the_language(self):
+        from workbench_platforms import manufacturer, manufacturer_label
+
+        self.assertEqual(manufacturer("mame"), "maker.arcade")
+        self.assertEqual(manufacturer_label("mame"), "Arcade (various makers)")
+        translations.set_language("de")
+        self.addCleanup(translations.set_language, "en")
+        self.assertEqual(manufacturer_label("scummvm"), "Engines und Portierungen")
+        self.assertEqual(manufacturer_label("psx"), "Sony")  # a name stays a name
+
+
 class DuplicateMediaTests(OverviewWindowBase):
     """Clean up, third step: of several media of a game in one category, the one in downloaded_images stays."""
 
