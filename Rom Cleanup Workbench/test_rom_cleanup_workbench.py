@@ -7198,7 +7198,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([str(button.label) for button in screen.query(RadioButton)],
                              ["English", "Deutsch", "Italiano", "Español", "Français", "日本語",
                               "Normale Datei behalten", "ZIP-Datei behalten",
-                              "Ja, Favoriten und gespielte Spiele bevorzugt behalten",
+                              "Ja, bevorzugt behalten",
                               "Nein, nur ein Hinweis in der Liste"])
             self.assertEqual(self.text(screen, "#prefer-label"),
                              "Gleiches Spiel als normale Datei und als ZIP-Datei:")
