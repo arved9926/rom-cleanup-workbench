@@ -4943,6 +4943,19 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertEqual(lefts[-1], window.search_entry)
         self.assertEqual(lefts[0].cget("text"), "Filter file names:")
 
+    def test_maximized_under_a_hiding_taskbar_the_bottom_row_keeps_clear_of_it(self):
+        import rom_cleanup_workbench_window as module
+
+        window = self.open_window()
+        window.root.update()
+        bottom = window.root.winfo_rooty() + window.root.winfo_height()
+        with mock.patch.object(module, "_hidden_taskbar_top", return_value=bottom - 48),                 mock.patch.object(window.root, "state", return_value="zoomed"):
+            window._leave_room_for_taskbar()
+        self.assertEqual([int(str(value)) for value in window.bottom_row.cget("padding")], [8, 8, 8, 56])
+        with mock.patch.object(window.root, "state", return_value="normal"):
+            window._leave_room_for_taskbar()  # not maximized: the usual room again
+        self.assertEqual([int(str(value)) for value in window.bottom_row.cget("padding")], [8, 8, 8, 8])
+
     def test_minimum_width_grows_with_the_font_so_the_filter_stays_usable(self):
         window = self.open_window()
         before = window.root.minsize()[0]
