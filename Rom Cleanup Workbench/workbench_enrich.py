@@ -234,7 +234,7 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
     content_sizes: set[int] = set()  # sizes of the donor contents read: only ours of these sizes are hashed
     for number, entry in enumerate(entries, 1):
         if report:
-            report(directory.name, number, len(entries))
+            report(directory.name, number, len(entries), "reading")
         path = donor / entry.rom
         if "/" in entry.rom or entry.rom not in donor_roms:
             continue
@@ -261,12 +261,34 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
         by_name.setdefault(PurePosixPath(entry.rom).name.casefold(), entry)
         by_game.setdefault(_game_and_regions(entry.rom, config), []).append(entry)
 
+    # Our plain files of these sizes whose checksum the scan did not need: read now (with progress,
+    # CD images are large) and kept in the database, so that the next run does not read them again.
+    unknown = [item for item in ours if not item.is_zip and item.size in content_sizes and not item.sha256]
+    computed: dict[str, str] = {}
+    for number, item in enumerate(unknown, 1):
+        if report:
+            report(directory.name, number, len(unknown), "comparing")
+        path = directory / item.name
+        try:
+            before = path.stat()
+        except OSError:
+            continue
+        digest = _sha256(path)
+        if digest is None:
+            continue
+        item.sha256 = digest
+        if (before.st_size, before.st_mtime_ns) == (item.size, item.mtime_ns):
+            computed[item.name] = digest  # the file the scan saw, unchanged: worth keeping
+    if computed:
+        with Collection(root) as collection:
+            collection.update_checksums(directory.name, computed)
+
     used = set()
     for item in ours:
         match, step = None, None
         contents = [member.sha256 for member in item.members or [] if member.size in content_sizes]
-        if not item.is_zip and item.size in content_sizes:
-            contents.append(item.sha256 or _sha256(directory / item.name))
+        if not item.is_zip and item.size in content_sizes and item.sha256:
+            contents.append(item.sha256)
         match = next((by_content[digest] for digest in contents if digest and digest in by_content), None)
         step = 1 if match is not None else None
         if match is None:
@@ -325,7 +347,8 @@ def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory:
 def enrich_plan(root: Path, donor: Path, config, progress=None) -> EnrichPlan:
     """The dry run: reads the donor and decides what would be filled; changes nothing.
 
-    progress(platform, done, total) reports the donor entries of each platform.
+    progress(platform, done, total, phase) reports per platform the donor entries read (phase
+    "reading") and then our files whose content is compared for the first time ("comparing").
     """
     root, donor = Path(root), Path(donor)
     pairs, unpaired = pair_platforms(root, donor)

@@ -2474,8 +2474,8 @@ class WorkbenchApp(App):
 
             self.ask("question", title, plan.message(), then=answered)
 
-        self._in_background(screen, lambda report: enrich_plan(root, donor, config, lambda platform, done, total: report(
-            tr("enrich.reading", platform=platform, done=done, total=total), done, total)), planned)
+        self._in_background(screen, lambda report: enrich_plan(root, donor, config, lambda platform, done, total, phase: report(
+            tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned)
 
     def _enrich_finished(self, screen: OverviewScreen, outcome) -> None:
         from workbench_db import writable_entries, write_gamelist
