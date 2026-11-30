@@ -646,24 +646,26 @@ class EditPanel:
 class OverviewPanel:
     """The collection: one row per platform folder, in place of the file list. The start page."""
 
-    _NUMERIC = ("files", "games", "marked", "removed", "info", "gamelist_problems")
+    _NUMERIC = ("files", "games", "marked", "removed", "complete", "orphaned")
     _COLUMNS = (*_NUMERIC, "last_scan", "state")
+    # A line above the headings names what two columns share.
+    _GROUPS = (("overview.delete", ("marked", "removed")), ("overview.metadata", ("complete", "orphaned")))
 
     def __init__(self, window: "ReviewWindow", rows):
         self.window = window
         self.rows = {row.folder: row for row in rows}
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(1, weight=1)
+        frame.rowconfigure(2, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.full = tk.BooleanVar(frame, False)
         self.buttons = []
-        for key, command in (("overview.scan_all", window.scan_all),
+        # Packed from the right: on screen Open, Scan, Scan all, Merge, Rename, Enrich.
+        for key, command in (("overview.enrich", window._enrich_key), ("overview.rename", window._rename_key),
+                             ("overview.merge", window._merge_key), ("overview.scan_all", window.scan_all),
                              ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
-                             ("overview.open", self.open), ("overview.rename", window._rename_key),
-                             ("overview.merge", window._merge_key),
-                             ("overview.enrich", window._enrich_key)):
+                             ("overview.open", self.open)):
             button = ttk.Button(heading, text=tr(key), command=command)
             button.pack(side="right", padx=(8, 0))
             self.buttons.append(button)
@@ -687,10 +689,14 @@ class OverviewPanel:
                 self.tree.heading(column, command=lambda column=column: self.sort_by(column))
             self.tree.column(column, width=110 if numeric else 200, anchor="e" if numeric else "w",
                              stretch=not numeric)
-        self.tree.grid(row=1, column=0, sticky="nsew")
+        self.tree.grid(row=2, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
-        scrollbar.grid(row=1, column=1, sticky="ns")
+        scrollbar.grid(row=2, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=scrollbar.set)
+        self.groups = tk.Canvas(frame, height=1, highlightthickness=0, borderwidth=0, background=_DARK_GRAY)
+        self.groups.grid(row=1, column=0, sticky="ew")
+        for event in ("<Configure>", "<B1-Motion>", "<ButtonRelease-1>"):  # a column dragged wider, say
+            self.tree.bind(event, lambda _event: self._draw_groups(), add="+")
 
         self._fit_columns(rows)
         self.tree.tag_configure("total", font=window.bold_font)
@@ -764,12 +770,15 @@ class OverviewPanel:
 
     @staticmethod
     def _values(row) -> tuple:
-        return (*(_count(getattr(row, name)) for name in OverviewPanel._NUMERIC),
+        return (*(_number(name, getattr(row, name)) for name in OverviewPanel._NUMERIC),
                 _when(row.last_scan), tr(f"overview.state.{row.state}"))
 
-    def _update_total(self) -> list[int]:
-        totals = [sum(getattr(row, name) or 0 for row in self.visible()) for name in self._NUMERIC]
-        self.tree.item(self._TOTAL, values=(*(_count(value) for value in totals), "", ""))
+    def _update_total(self) -> list:
+        from workbench_db import overview_totals
+
+        totals = overview_totals(self.visible(), self._NUMERIC)
+        self.tree.item(self._TOTAL, values=(*(_number(name, value) for name, value in zip(self._NUMERIC, totals)),
+                                            "", ""))
         return totals
 
     def set_row(self, row) -> None:
@@ -787,14 +796,44 @@ class OverviewPanel:
         texts = {column: [tr(f"overview.{column}")] for column in self._COLUMNS}
         texts["#0"] = [tr("overview.platform"), tr("overview.total")] + [row.folder for row in rows]
         texts["files"].append(_count(999999))
-        for column in ("games", "marked", "removed", "info", "gamelist_problems"):
+        for column in ("games", "marked", "removed", "orphaned"):
             texts[column].append(_count(99999))
+        texts["complete"].append(_percent(100))
         texts["last_scan"].append("2026-11-24 13:15")
         texts["state"] += [tr(f"overview.state.{state}") for state in ("not_scanned", "current", "changed",
                                                                         "no_games")]
-        for column, values in texts.items():
-            width = max(font.measure(text) for text in values) + 32
+        widths = {column: max(font.measure(text) for text in values) + 32 for column, values in texts.items()}
+        heading = tkfont.nametofont("TkHeadingFont")
+        for key, (first, second) in self._GROUPS:  # the shared heading fits above its two columns
+            missing = heading.measure(tr(key)) + 32 - widths[first] - widths[second]
+            if missing > 0:
+                widths[first] += missing // 2
+                widths[second] += missing - missing // 2
+        for column, width in widths.items():
             self.tree.column(column, width=width, minwidth=width, stretch=column == "#0")
+        self.tree.after_idle(self._draw_groups)
+
+    def _draw_groups(self) -> None:
+        """The line above the headings: Delete above its two columns, Metadata above its two."""
+        if not self.groups.winfo_exists():
+            return
+        canvas = self.groups
+        canvas.delete("all")
+        font = tkfont.nametofont("TkHeadingFont")
+        height = font.metrics("linespace") + 6
+        canvas.configure(height=height)
+        edges, x = {}, 0
+        for column in ("#0", *self._COLUMNS):
+            width = int(self.tree.column(column, "width"))
+            edges[column] = (x, x + width)
+            x += width
+        children = self.tree.get_children()
+        box = self.tree.bbox(children[0], "files") if children else ""
+        offset = box[0] - edges["files"][0] if box else 0  # the tree's own border, if any
+        for key, columns in self._GROUPS:
+            left, right = edges[columns[0]][0] + offset, edges[columns[-1]][1] + offset
+            canvas.create_text((left + right) / 2, height / 2 - 1, text=tr(key), fill=_WHITE, font=font)
+            canvas.create_line(left + 6, height - 2, right - 6, height - 2, fill=_LINE_COLOR)
 
     def selected(self) -> str | None:
         selection = self.tree.selection() if self.tree.get_children() else ()
@@ -846,6 +885,15 @@ class OverviewPanel:
 
 def _count(value) -> str:
     return "–" if value is None else f"{value:,}".replace(",", "\u202f")
+
+
+def _percent(value) -> str:
+    return "–" if value is None else f"{value}\u202f%"
+
+
+def _number(column: str, value) -> str:
+    """A cell of the overview: Metadata complete in percent, the others as a count."""
+    return _percent(value) if column == "complete" else _count(value)
 
 
 def _when(moment: str | None) -> str:

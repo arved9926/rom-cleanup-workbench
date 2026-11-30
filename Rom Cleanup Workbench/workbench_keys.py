@@ -30,12 +30,14 @@ ALL_KEYS = "F1 / ?"
 
 def short_keys(context: str) -> list[tuple[str, str]]:
     """The few keys of the short line: (key, what it does)."""
-    if context == OVERVIEW:
+    if context == OVERVIEW:  # F12 after the help, at the end of the line
         keys = [("Enter", "keys.short.open"), ("r", "keys.short.scan"), ("a", "keys.short.scan_all")]
+        after = [("F12", "keys.short.cleanup_all")]
     else:
         keys = [("x", "keys.short.delete"), ("k", "keys.short.keep"), ("Enter", "keys.short.game_info"),
                 ("F12", "keys.run_cleanup")]
-    return [(key, tr(text)) for key, text in keys] + [(ALL_KEYS, tr("keys.short.all"))]
+        after = []
+    return [(key, tr(text)) for key, text in [*keys, (ALL_KEYS, "keys.short.all"), *after]]
 
 
 def key_sections(context: str, window: bool, collection: bool, ascii: bool = False) -> list[tuple[str, list]]:
