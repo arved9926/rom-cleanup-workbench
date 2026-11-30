@@ -2989,7 +2989,8 @@ class ReviewWindow:
         dot.create_oval(2, 2, 20, 20, fill=colors.get(kind, _GREEN), outline="")
         dot.grid(row=0, column=0, sticky="nw", padx=(0, 12), pady=(4, 0))
         ttk.Label(frame, text=title, font=self.bold_font).grid(row=0, column=1, sticky="w")
-        if message.count("\n") >= _LONG_QUESTION_LINES:
+        # A long text, or one above check boxes, scrolls: the check boxes and buttons below must stay visible.
+        if message.count("\n") >= _LONG_QUESTION_LINES or (choices and message.count("\n") >= 4):
             # A long text (the dry run of enriching, say) scrolls, so that the buttons stay visible below it.
             box = ttk.Frame(frame)
             box.grid(row=1, column=1, sticky="nsew", pady=(12, 24))
