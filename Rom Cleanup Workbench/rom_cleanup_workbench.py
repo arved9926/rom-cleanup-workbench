@@ -850,15 +850,6 @@ def save_file_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
-def _suspected_entries(results: list[GroupResult]) -> list[Entry]:
-    return [
-        entry
-        for result in results
-        for entry in result.keep
-        if _has_note(entry.notes, "save_suspected")
-    ]
-
-
 def has_suspected_save_file(result: GroupResult) -> bool:
     """Such games stay visible in every view, even without a marked file."""
     return any(_has_note(entry.notes, "save_suspected") for entry in result.keep + result.marked)
@@ -1251,16 +1242,6 @@ def rename_plan(results: list[GroupResult]) -> tuple[list[tuple[Entry, Path]], l
     return renames, skipped
 
 
-def _total_size(paths: list[Path]) -> int:
-    total = 0
-    for path in paths:
-        try:
-            total += path.stat().st_size
-        except OSError:
-            pass
-    return total
-
-
 def matches_search(result: GroupResult, pattern: str) -> bool:
     """True if a file name of the game contains the pattern; an empty pattern matches everything.
 
@@ -1297,88 +1278,9 @@ class Review:
             source=self.source or tr("review.defaults"),
         )
 
-    def delete(self, progress=None) -> tuple[int, list[str]]:
-        """Deletes the marked files, then removes the number in front of the kept names (rename_plan)."""
-        renames, _skipped = rename_plan(self.results)
-        to_delete = marked_paths(self.results)
-        heirs = None
-        if self.collection_root is not None:
-            from workbench_db import media_heirs  # who may take over the media, before anything changes
-
-            heirs = media_heirs(self.results, [path.name for path in to_delete])
-        deleted, errors = delete_files(to_delete, progress)
-        # Decided before the renames: a kept file may take over the name of a deleted one.
-        gone = [path.name for path in to_delete if not path.exists()]
-        self.deleted_count = deleted
-        self._forget_deleted_files()
-        self.renamed = self.media_deleted = self.media_renamed = 0
-        done_renames = []
-        for entry, target in renames:
-            if target.exists():  # a marked file of that name could not be deleted
-                errors.append(tr("error.rename_exists", name=entry.path.name, new=target.name))
-                continue
-            try:
-                entry.path.rename(target)
-            except OSError as error:
-                errors.append(f"{entry.path.name}: {error}")
-                continue
-            done_renames.append((entry.path.name, target.name))
-            entry.path = target
-            entry.game = _FILE_NUMBER_RE.sub("", entry.game, count=1)
-            self.renamed += 1
-        for result in self.results:
-            result.title = game_title((result.keep or result.marked)[0], result.keep + result.marked)
-        if self.collection_root is not None and self.directory is not None:
-            from workbench_db import record_changes  # only for a collection
-
-            # The media of deleted ROMs go with them; media named like a renamed ROM are renamed too.
-            self.media_deleted, self.media_renamed, media_errors = record_changes(
-                self.collection_root, self.directory, gone, done_renames, self.results, self.config, heirs)
-            errors.extend(media_errors)
-        return deleted, errors
-
-    def done_message(self, deleted: int) -> str:
-        """After Proceed: how many files were deleted and renamed."""
-        text = tr("terminal.deleted", count=deleted)
-        if getattr(self, "renamed", 0):
-            text += "\n" + tr("terminal.renamed", count=self.renamed)
-        if getattr(self, "media_deleted", 0):
-            text += "\n" + tr("terminal.media_deleted", count=self.media_deleted)
-        if getattr(self, "media_renamed", 0):
-            text += "\n" + tr("terminal.media_renamed", count=self.media_renamed)
-        return text
-
     def has_work(self) -> bool:
         """Something for Proceed: marked files or names to shorten."""
         return any(result.marked for result in self.results) or bool(rename_plan(self.results)[0])
-
-    def _forget_deleted_files(self) -> None:
-        """Brings the state up to date without reading the folder again.
-
-        Files that could not be deleted stay marked. A kept file no longer counts as changed
-        by hand: The deletion has carried out that decision. In a collection a file kept by hand
-        stays kept from now on (the database remembers it), until x.
-        """
-        remaining = []
-        for result in self.results:
-            result.marked = [entry for entry in result.marked if entry.path.exists()]
-            for entry in result.keep:
-                if entry.moved and self.collection_root is not None:
-                    settle_kept_by_hand(entry)
-                entry.moved = False
-            if result.keep or result.marked:
-                result.title = game_title((result.keep or result.marked)[0], result.keep + result.marked)
-                result.problems = find_problems(result.keep, result.marked)
-                remaining.append(result)
-        self.results = remaining
-
-    def save_file_keys(self) -> dict[str, int]:
-        """The suspected status or save files that are not confirmed yet, with their size."""
-        return {
-            save_file_key(entry.path): entry.size()
-            for entry in _suspected_entries(self.results)
-            if entry.size() is not None
-        }
 
     def confirmed_saves(self, settings_path: Path) -> dict[str, int]:
         """The confirmed status or save files: from the database of a collection, else the settings file."""
@@ -1390,17 +1292,6 @@ class Review:
         from workbench_db import confirmed_saves_of
 
         return confirmed_saves_of(self.collection_root, self.directory, confirmed)
-
-    def remember_save_files(self, settings_path: Path, files: dict[str, int]) -> None:
-        """Keeps confirmed files where confirmed_saves reads them; may raise OSError."""
-        if self.collection_root is None or self.directory is None:
-            from workbench_state import add_confirmed_saves
-
-            add_confirmed_saves(settings_path, files)
-            return
-        from workbench_db import add_confirmed_saves_to
-
-        add_confirmed_saves_to(self.collection_root, self.directory, files)
 
     def confirm_save_files(self, confirmed: dict[str, int]) -> None:
         """Treats remembered files as legitimate, as long as their size has not changed.
@@ -1497,71 +1388,6 @@ class Review:
             problems=problems, moved=self.moved_count(),
         )
 
-    def confirm_message(self, show_all: bool = False, pattern: str = "", only_removed: bool = False) -> str:
-        """Before deleting, names everything the window may not be showing right now."""
-        paths = marked_paths(self.results)
-        renames, skipped = rename_plan(self.results)
-        example = f"{renames[0][0].path.name} \u2192 {renames[0][1].name}" if renames else ""
-        if paths:
-            lines = [
-                tr("confirm.question", count=len(paths), size=f"{_total_size(paths) / 1024 / 1024:.1f}"),
-                # "Recycle Bin" is the Windows name; other systems call it the trash.
-                tr("confirm.no_recycle_bin" if os.name == "nt" else "confirm.no_trash"),
-            ]
-            if renames:
-                lines.append(tr("confirm.rename", count=len(renames), example=example))
-            if self.collection_root is not None and self.directory is not None:
-                from workbench_db import media_to_delete  # only for a collection
-
-                media = media_to_delete(self.collection_root, self.directory, [path.name for path in paths],
-                                        self.results)
-                if media:
-                    lines.append(tr("confirm.media", count=len(media)))
-        else:
-            lines = [tr("confirm.rename_only", count=len(renames), example=example)]
-        if skipped:
-            lines.append(tr("confirm.rename_skipped", count=len(skipped)))
-        # Games of which nothing remains are named below anyway, also when "To delete" leaves them out.
-        hidden = [result for result in self.results
-                  if not self.is_visible(result, show_all, pattern, only_removed) and not removes_whole_game(result)]
-        hidden_count = len(marked_paths(hidden))
-        if hidden_count:
-            lines.append(tr("confirm.hidden_filtered", count=hidden_count))
-        if self.moved_count():
-            lines.append(tr("confirm.moved", count=self.moved_count()))
-        suspected = len(self.save_file_keys())
-        if suspected:
-            lines.append(tr("confirm.save_files", count=suspected))
-        # Games of which nothing remains: those the delete keywords ask for apart from the others.
-        removed = [result for result in self.results if removes_whole_game(result)]
-        requested = [result.title for result in removed if all(_goes_as_requested(e) for e in result.marked)]
-        emptied = [result.title for result in removed if not all(_goes_as_requested(e) for e in result.marked)]
-        for key, games in (("confirm.emptied", emptied), ("confirm.emptied_requested", requested)):
-            if games:
-                shown = ", ".join(games[:5])
-                if len(games) > 5:
-                    shown = tr("confirm.emptied_more", games=shown, count=len(games) - 5)
-                lines.append(tr(key, count=len(games), games=shown))
-        return "\n\n".join(lines)
-
-
-def delete_files(paths: list[Path], progress=None) -> tuple[int, list[str]]:
-    """Deletes the files; progress(done, total) reports the state after each file, failed ones included."""
-    deleted = 0
-    errors = []
-    if progress:
-        progress(0, len(paths))
-    for done, path in enumerate(paths, 1):
-        try:
-            path.unlink()
-            deleted += 1
-        except OSError as error:
-            errors.append(f"{path.name}: {error}")
-        if progress:
-            progress(done, len(paths))
-    return deleted, errors
-
-
 def build_parser() -> argparse.ArgumentParser:
     # The options stay in English: The language is only known once --config has been read.
     parser = argparse.ArgumentParser(
@@ -1584,7 +1410,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--all", action="store_true", help="with --report-only: also show games without marked files")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--report-only", action="store_true", help="without window: only print the report in the terminal")
-    mode.add_argument("--yes", action="store_true", help="without window: delete marked files without asking")
+    mode.add_argument("--yes", action="store_true",
+                      help="without window: update the golden copy of the game repository without asking (the "
+                           "collection is only read)")
     mode.add_argument("--scan-all", action="store_true",
                       help="without window: scan every platform folder of the collection into the database of its "
                            "game repository (give the game repository or the roms folder)")
@@ -1619,7 +1447,7 @@ def _use_terminal_version(args: argparse.Namespace) -> bool:
 
 
 def _run_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParser, analyze) -> int:
-    """Runs only with --report-only or --yes, for example for scripts."""
+    """Runs only with --report-only, for example for scripts: the report, nothing is changed."""
     if args.directory is None:
         parser.error(tr("terminal.need_directory"))
     try:
@@ -1639,15 +1467,43 @@ def _run_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParser, 
         print(tr("terminal.no_duplicates"))
         return 0
     print(tr("terminal.summary", games=len(review.results), files=len(paths)))
-    if args.report_only:
-        print(tr("terminal.nothing_deleted"))
-        return 0
+    print(tr("terminal.nothing_deleted"))
+    return 0
 
-    deleted, errors = review.delete()
-    print(review.done_message(deleted))
-    for error in errors:
-        print(tr("terminal.error", error=error), file=sys.stderr)
-    return 1 if errors else 0
+
+def _golden_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParser, load_config) -> int:
+    """--yes: the golden copy of the game repository brought up to date, without a question."""
+    from workbench_db import collection_root
+    from workbench_golden import golden_plan, run_golden
+
+    if args.directory is None:
+        parser.error(tr("terminal.need_directory"))
+    from workbench_db import is_collection, originals_of
+
+    folder = args.directory
+    if folder.is_dir() and collection_root(folder) is None and originals_of(folder) is None \
+            and not is_collection(folder):
+        print(tr("golden.only_repository"), file=sys.stderr)  # a folder on its own
+        return 1
+    roms = collection_root(folder) or _collection_in_terminal(folder)
+    if roms is None:
+        return 1
+    try:
+        plan = golden_plan(roms, load_config())
+    except (OSError, ValueError, TypeError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if plan.problem:
+        print(plan.problem, file=sys.stderr)
+        return 1
+    for line in plan.left_alone():
+        print(line)
+    if not plan.has_work():
+        print(tr("golden.nothing"))
+        return 0
+    outcome = run_golden(plan)
+    print(outcome.message(plan))
+    return 1 if outcome.errors else 0
 
 
 def _collection_in_terminal(folder: Path) -> Path | None:
@@ -1771,7 +1627,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.write_gamelists:
         return _write_gamelists_in_terminal(args, parser)
 
-    if args.report_only or args.yes:
+    if args.yes:
+        return _golden_in_terminal(args, parser, load_config)
+    if args.report_only:
         return _run_in_terminal(args, parser, analyze)
 
     # The settings change the file the analysis reads; without one they create redundanz_config.json.

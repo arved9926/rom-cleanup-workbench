@@ -1,0 +1,438 @@
+# Rom Cleanup Workbench
+# Copyright (C) 2026 M. Kärcher
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+# even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this program.
+# If not, see <https://www.gnu.org/licenses/>.
+
+"""The golden copy: everything the cleanup keeps, copied into the folder "Golden Copy" of the game repository.
+
+The collection is only read. Cleaning up no longer deletes there: what the rules mark is simply not
+copied, and a kept "057 Robocop (USA).nes" arrives as "Robocop (USA).nes". The golden copy has the
+form of Knulli and Batocera: the platform folders under their standard names (genesis -> megadrive;
+folders of one system go into one, a file of the same name and other content gets "[folder]"), a
+fresh gamelist.xml from the database with one medium per game and category, and the media in the
+platform folder (media from outside it, ES-DE's say, in images, videos and manuals). Folders without a
+known system keep their name; folders marked "no games" (bios) are copied whole.
+
+Every file the program writes there is listed in the database (golden_files). Updating copies what is
+new or changed, leaves what is current, and deletes in the golden copy only what it listed itself and
+no longer wants; files it did not write are never touched. Platforms that changed since their last
+scan, or were never scanned, are left as their golden copy is. A dry run names the numbers and the
+space needed; there must be room for them.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+
+GOLDEN_FOLDER = "Golden Copy"
+GAMELIST = "gamelist"  # the source of a gamelist.xml the golden copy writes itself
+
+# The state of a platform's golden copy in the overview.
+GOLDEN_MISSING = "missing"
+GOLDEN_CURRENT = "current"
+GOLDEN_OUTDATED = "outdated"
+
+
+@dataclass
+class Job:
+    """One file of the golden copy: copied from source, or written from text (a gamelist.xml)."""
+
+    path: str  # relative to the golden copy, with "/"
+    folder: str  # the platform folder of the collection it belongs to
+    source: Path | None = None
+    text: str | None = None
+
+    def size(self) -> int:
+        if self.text is not None:
+            return len(self.text.encode("utf-8"))
+        try:
+            return self.source.stat().st_size
+        except OSError:
+            return 0
+
+
+@dataclass
+class GoldenPlan:
+    root: Path  # the roms folder (the collection)
+    golden: Path  # the Golden Copy folder
+    jobs: list = field(default_factory=list)  # [Job]: new or changed, to write
+    deletions: list = field(default_factory=list)  # [relative path]: listed by us, no longer wanted
+    current: int = 0  # files that are up to date
+    platforms: list = field(default_factory=list)  # [(platform folder, golden folder)] built now
+    changed: list = field(default_factory=list)  # platform folders changed since their scan: left alone
+    not_scanned: list = field(default_factory=list)  # never scanned: left alone
+    skipped: list = field(default_factory=list)  # [(path, reason)] files that cannot be written
+    keys: dict = field(default_factory=dict)  # platform folder -> golden_key, saved when done
+    needed: int = 0  # bytes to write
+    free: int | None = None  # bytes free on the drive of the golden copy
+    problem: str | None = None
+
+    @property
+    def files(self) -> int:
+        return len(self.jobs)
+
+    def has_work(self) -> bool:
+        return bool(self.jobs or self.deletions)
+
+    def left_alone(self) -> list[str]:
+        from translations import tr
+
+        lines = []
+        if self.changed:
+            lines.append(tr("golden.left_changed", folders=", ".join(self.changed)))
+        if self.not_scanned:
+            lines.append(tr("golden.left_not_scanned", folders=", ".join(self.not_scanned)))
+        return lines
+
+    def message(self) -> str:
+        from translations import tr
+
+        lines = [tr("golden.question", golden=str(self.golden), files=len(self.jobs), size=megabytes(self.needed),
+                    current=self.current, deleted=len(self.deletions))]
+        if self.free is not None:
+            lines.append(tr("golden.space", needed=megabytes(self.needed), free=megabytes(self.free)))
+        shown = [f"{folder} → {target}" if folder != target else folder for folder, target in self.platforms]
+        if shown:
+            lines.append(tr("golden.platforms", platforms=", ".join(shown)))
+        if self.skipped:
+            lines.append(tr("golden.foreign", count=len(self.skipped), example=self.skipped[0][0]))
+        lines += self.left_alone()
+        lines.append(tr("golden.rules"))
+        return "\n\n".join(lines)
+
+
+def megabytes(size: int) -> str:
+    return f"{size / 1024 / 1024:,.0f} MB" if size >= 1024 * 1024 else f"{size / 1024:,.0f} KB"
+
+
+def golden_folder(root: Path) -> Path | None:
+    """The Golden Copy folder of a roms folder's game repository; None without one."""
+    from workbench_db import repository_of
+
+    repository = repository_of(root)
+    return None if repository is None else repository.folder / GOLDEN_FOLDER
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_size, status.st_mtime_ns
+
+
+def _free_space(folder: Path) -> int | None:
+    for candidate in (folder, *folder.parents):
+        if candidate.exists():
+            try:
+                return shutil.disk_usage(candidate).free
+            except OSError:
+                return None
+    return None
+
+
+def _platform_jobs(root: Path, row, results, name: str, taken: dict, jobs: dict) -> dict:
+    """The kept game files of one platform under name, with the planned renames."""
+    from rom_cleanup_workbench import marked_paths, rename_plan
+    from workbench_db import _same_content
+    from workbench_export import _game_files
+
+    directory = root / row.folder
+    marked = {path.relative_to(directory).as_posix().casefold() for path in marked_paths(results)}
+    renames = {entry.path.relative_to(directory).as_posix().casefold(): target.name
+               for entry, target in rename_plan(results)[0]}
+    names = {}
+    for relative in _game_files(directory):
+        if relative.casefold() in marked:
+            continue
+        destination = relative
+        if relative.casefold() in renames:
+            destination = str(PurePosixPath(relative).with_name(renames[relative.casefold()]))
+        owner = taken.get(f"{name}/{destination}".casefold())
+        if owner is not None and owner[0] != row.folder:
+            if _same_content(directory / relative, owner[1]):
+                names[relative] = destination  # the other folder brings the very same file
+                continue
+            path = PurePosixPath(destination)
+            destination = str(path.with_name(f"{path.stem} [{row.folder}]{path.suffix}"))
+        path = f"{name}/{destination}"
+        taken[path.casefold()] = (row.folder, directory / relative)
+        jobs[path] = Job(path, row.folder, source=directory / relative)
+        names[relative] = destination
+    return names
+
+
+def _heirs(root: Path, folder: str, results) -> dict[str, list[str]]:
+    """kept ROM -> the marked ROMs of its game, casefolded: their media fill the categories it lacks
+    (an identical copy that is not kept hands over its picture)."""
+    directory = root / folder
+    heirs = {}
+    for result in results:
+        if result.keep and result.marked:
+            heir = result.keep[0].path.relative_to(directory).as_posix().casefold()
+            heirs[heir] = [entry.path.relative_to(directory).as_posix().casefold() for entry in result.marked]
+    return heirs
+
+
+def _information_jobs(root: Path, collection, folder: str, name: str, names: dict, jobs: dict,
+                      gamelists: dict, heirs: dict | None = None) -> None:
+    """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form."""
+    from workbench_export import _BATOCERA_FOLDERS, _source_of
+
+    renamed = {relative.casefold(): destination for relative, destination in names.items()}
+    info = collection.game_info(folder)
+    by_rom = {rom.removeprefix("./").casefold(): item for rom, item in info.items()}
+    for item in info.values():
+        if item["kind"] not in ("game", "folder"):
+            continue
+        own = item["rom"].removeprefix("./").casefold()
+        rom = renamed.get(own)
+        if rom is None:
+            continue  # not kept (marked), or its file is gone
+        entry = dict(item, rom=rom, media={})
+        media = dict(item.get("media") or {})
+        for marked in (heirs or {}).get(own, []):
+            for category, paths in ((by_rom.get(marked) or {}).get("media") or {}).items():
+                media.setdefault(category, paths)
+        for category, paths in sorted(media.items()):
+            source = next((_source_of(root, folder, path) for path in paths
+                           if _source_of(root, folder, path).is_file()), None)
+            if source is None:
+                continue
+            original = next(path for path in paths if _source_of(root, folder, path) == source)
+            relative = PurePosixPath(original)
+            if Path(original).is_absolute() or ".." in relative.parts:
+                relative = PurePosixPath(_BATOCERA_FOLDERS.get(category, "images"), source.name)
+            path = f"{name}/{relative}"
+            other = jobs.get(path)
+            if other is not None and other.source != source:
+                path = f"{name}/{relative.with_name(f'{relative.stem} [{folder}]{relative.suffix}')}"
+            jobs.setdefault(path, Job(path, folder, source=source))
+            entry["media"].setdefault(category, []).append(path.split("/", 1)[1])
+        gamelists.setdefault(name, []).append((folder, entry))
+
+
+def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> None:
+    """A folder marked "no games" (bios, say): every file, without hidden ones."""
+    directory = root / folder
+    for current, folders, files in os.walk(directory):
+        folders[:] = sorted(name for name in folders if not name.startswith("."))
+        for file in sorted(files):
+            if file.startswith("."):
+                continue
+            relative = (Path(current) / file).relative_to(directory).as_posix()
+            jobs[f"{folder}/{relative}"] = Job(f"{folder}/{relative}", folder, source=Path(current) / file)
+
+
+def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
+    """What updating the golden copy does; reads, writes nothing (but the database's numbers).
+    progress(platform, number, count) counts the platforms."""
+    from translations import tr
+    from workbench_db import (
+        CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, open_platform, overview, with_own_settings,
+    )
+    from workbench_gamelist import build_gamelist
+    from workbench_platforms import BATOCERA, target_name
+
+    root = Path(root)
+    golden = golden_folder(root)
+    if golden is None:
+        plan = GoldenPlan(root, root)
+        plan.problem = tr("repository.missing", roms=root)
+        return plan
+    plan = GoldenPlan(root, golden)
+    if _inside(golden, root) or _inside(root, golden):
+        plan.problem = tr("golden.inside", golden=str(golden), roms=str(root))
+        return plan
+    rows = overview(root, config)
+    jobs: dict[str, Job] = {}
+    taken: dict[str, tuple] = {}
+    gamelists: dict[str, list] = {}
+    built: set[str] = set()
+    # The folder of the standard name first: its files keep their names where two share a golden folder.
+    rows.sort(key=lambda row: (row.folder != row.system, row.folder.casefold()))
+    with Collection(root) as collection:
+        own_files = collection.golden_files()
+    for number, row in enumerate(rows, 1):
+        if progress:
+            progress(row.folder, number, len(rows))
+        if row.state == NO_GAMES:
+            _whole_folder_jobs(root, row.folder, jobs)
+            plan.platforms.append((row.folder, row.folder))
+            built.add(row.folder)
+            continue
+        if not row.has_games:
+            continue  # an empty folder or only side files: nothing to copy
+        if row.state == NOT_SCANNED:
+            plan.not_scanned.append(row.folder)
+            continue
+        if row.state == CHANGED:
+            plan.changed.append(row.folder)
+            continue
+        name = (target_name(row.system, BATOCERA) if row.system else None) or row.folder
+        with Collection(root) as collection:
+            effective = with_own_settings(config, collection.own_config(row.folder))
+        results = open_platform(root, root / row.folder, effective)
+        names = _platform_jobs(root, row, results, name, taken, jobs)
+        with Collection(root) as collection:
+            _information_jobs(root, collection, row.folder, name, names, jobs, gamelists,
+                              _heirs(root, row.folder, results))
+            plan.keys[row.folder] = collection.golden_key(row.folder, effective)
+        plan.platforms.append((row.folder, name))
+        built.add(row.folder)
+    for name, entries in sorted(gamelists.items()):
+        path = f"{name}/gamelist.xml"
+        jobs[path] = Job(path, entries[0][0], text=build_gamelist([entry for _folder, entry in entries], None, name))
+    _compare(plan, jobs, own_files, built)
+    plan.free = _free_space(golden)
+    if plan.free is not None and plan.needed > plan.free:
+        plan.problem = tr("golden.no_space", needed=megabytes(plan.needed), free=megabytes(plan.free))
+    return plan
+
+
+def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set) -> None:
+    """Sorts the wanted files into new or changed (jobs), current, and ours no longer wanted (deletions)."""
+    for path, job in sorted(jobs.items()):
+        target = plan.golden / path
+        on_disk = _stamp(target)
+        listed = own_files.get(path)
+        if on_disk is not None and listed is None:
+            plan.skipped.append((path, "foreign"))  # not written by us: never replaced
+            continue
+        if listed is not None and listed[0] not in built and (plan.root / listed[0]).is_dir():
+            continue  # it belongs to a platform left alone (changed, not scanned): it stays as it is
+        if on_disk is not None and listed is not None and on_disk == (listed[2], listed[3]):
+            if job.text is not None:
+                try:
+                    if target.read_text(encoding="utf-8") == job.text:
+                        plan.current += 1
+                        continue
+                except (OSError, UnicodeDecodeError):
+                    pass
+            elif listed[1] == _source_key(plan.root, job.source) and _same_stamp(job.source, target):
+                plan.current += 1
+                continue
+        plan.jobs.append(job)
+        plan.needed += job.size()
+    for path, (folder, _source, _size, _mtime) in sorted(own_files.items()):
+        if path in jobs:
+            continue
+        if folder in built or not (plan.root / folder).is_dir():
+            plan.deletions.append(path)
+
+
+def _source_key(root: Path, source: Path) -> str:
+    try:
+        return source.relative_to(root).as_posix()
+    except ValueError:
+        return str(source)
+
+
+def _same_stamp(source: Path, target: Path) -> bool:
+    """copy2 keeps the time: the same size and, to two seconds, the same time is the same file."""
+    first, second = _stamp(source), _stamp(target)
+    return first is not None and second is not None and first[0] == second[0] and \
+        abs(first[1] - second[1]) <= 2_000_000_000
+
+
+@dataclass
+class GoldenOutcome:
+    copied: int = 0
+    written: int = 0  # gamelist.xml files
+    deleted: int = 0
+    errors: list = field(default_factory=list)
+
+    def message(self, plan: GoldenPlan) -> str:
+        from translations import tr
+
+        text = tr("golden.done", copied=self.copied, written=self.written, deleted=self.deleted,
+                  golden=str(plan.golden))
+        if self.errors:
+            text += "\n\n" + tr("golden.errors", errors="\n".join(self.errors[:20]))
+        return text
+
+
+def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
+    """Brings the golden copy up to date: real copies, an older file of ours is deleted before it is
+    replaced; deletes only files of ours. A file that fails is named and the others go on.
+    progress(text, done, total) counts the files."""
+    from translations import tr
+    from workbench_db import Collection
+
+    outcome = GoldenOutcome()
+    if plan.problem is not None:
+        return outcome
+    total, done = len(plan.jobs) + len(plan.deletions), 0
+    plan.golden.mkdir(parents=True, exist_ok=True)
+    with Collection(plan.root) as collection:
+        for path in plan.deletions:
+            done += 1
+            if progress:
+                progress(tr("golden.progress", done=done, total=total), done, total)
+            target = plan.golden / path
+            try:
+                if target.is_file():
+                    target.unlink()
+                collection.drop_golden_file(path)
+                outcome.deleted += 1
+                _remove_empty_folders(target.parent, plan.golden)
+            except OSError as error:
+                outcome.errors.append(f"{path}: {error}")
+        for job in plan.jobs:
+            done += 1
+            if progress:
+                progress(tr("golden.progress", done=done, total=total), done, total)
+            target = plan.golden / job.path
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    target.unlink()  # an older copy of ours: replaced, never written into
+                if job.text is not None:
+                    temporary = target.with_name(target.name + ".tmp")
+                    temporary.write_bytes(job.text.encode("utf-8"))
+                    os.replace(temporary, target)
+                    outcome.written += 1
+                    source = GAMELIST
+                else:
+                    shutil.copy2(job.source, target)
+                    outcome.copied += 1
+                    source = _source_key(plan.root, job.source)
+                size, mtime = _stamp(target)
+                collection.set_golden_file(job.path, job.folder, source, size, mtime)
+            except OSError as error:
+                outcome.errors.append(f"{job.path}: {error}")
+        if not outcome.errors:
+            built = datetime.now().isoformat(timespec="seconds")
+            for folder, key in plan.keys.items():
+                collection.save_golden_key(folder, key, built)
+    return outcome
+
+
+def _remove_empty_folders(folder: Path, golden: Path) -> None:
+    while folder != golden and folder.is_relative_to(golden):
+        try:
+            folder.rmdir()  # only an empty one
+        except OSError:
+            return
+        folder = folder.parent
+
+
+def golden_states(root: Path, config, rows) -> dict[str, str]:
+    """platform folder -> missing, current or outdated, for the scanned platforms of the overview."""
+    from workbench_db import Collection, golden_state
+
+    with Collection(root) as collection:
+        states = {row.folder: golden_state(collection, row, config) for row in rows}
+    return {folder: state for folder, state in states.items() if state is not None}

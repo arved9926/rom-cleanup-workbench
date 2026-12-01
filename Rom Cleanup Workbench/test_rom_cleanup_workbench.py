@@ -99,6 +99,12 @@ def drop_repository(repository) -> None:
     workbench_db.forget_repositories()
 
 
+def suspected_save_keys(review) -> dict[str, int]:
+    """The suspected status or save files of a review with their size, as confirmed files are stored."""
+    return {rf.save_file_key(entry.path): entry.size() for result in review.results for entry in result.keep
+            if rf._has_note(entry.notes, "save_suspected") and entry.size() is not None}
+
+
 def rules_config():
     """The configuration the rule tests were written for: the earlier defaults.
 
@@ -886,75 +892,60 @@ class NumberInFrontTests(RedundanzTestCase):
 
 
 class RenameNumberTests(RedundanzTestCase):
-    """Proceed removes the number in front of the kept names: 073 Batman (USA).sfc -> Batman (USA).sfc."""
+    """The golden copy drops the number in front of the kept names: 073 Batman (USA).sfc -> Batman (USA).sfc."""
 
     def review(self):
         return rf.Review(self.scan(), self.config)
 
-    def files(self):
-        return sorted(path.name for path in self.dir.iterdir())
+    def kept(self, review):
+        """The names the kept files get in the golden copy (rename_plan); the folder itself stays as it is."""
+        renames = {entry.path.name: target.name for entry, target in rf.rename_plan(review.results)[0]}
+        return sorted(renames.get(entry.path.name, entry.path.name)
+                      for result in review.results for entry in result.keep)
 
-    def test_proceed_deletes_then_renames_the_numbered_file(self):
+    def test_the_numbered_file_is_marked_and_the_kept_one_loses_its_number(self):
         self.write("073 Batman (USA).sfc", b"rom")
         self.write("Batman (USA).sfc", b"rom")
         review = self.review()
-        message = review.confirm_message()
-        self.assertIn("1 kept file(s) lose the number in front of the name, for example "
-                      "073 Batman (USA).sfc \u2192 Batman (USA).sfc.", message)
-        deleted, errors = review.delete()
-        self.assertEqual((deleted, errors), (1, []))
-        self.assertEqual(self.files(), ["Batman (USA).sfc"])
-        self.assertEqual((self.dir / "Batman (USA).sfc").read_bytes(), b"rom")
-        self.assertEqual(review.done_message(1), "1 file(s) deleted.\n1 file(s) renamed.")
-        self.assertEqual(self.names(review.results[0].keep), ["Batman (USA).sfc"])
+        self.assertEqual(self.names(review.results[0].keep), ["073 Batman (USA).sfc"])  # its copy is marked
+        self.assertEqual(self.kept(review), ["Batman (USA).sfc"])
 
     def test_every_separator_after_the_number_goes(self):
         for name in ("057 - Robocop (USA).md", "058. Contra (USA).nes", "059_Zelda (USA).sfc", "060 Tetris.gb"):
             self.write(name)
-        self.review().delete()
-        self.assertEqual(self.files(), ["Contra (USA).nes", "Robocop (USA).md", "Tetris.gb", "Zelda (USA).sfc"])
+        self.assertEqual(self.kept(self.review()),
+                         ["Contra (USA).nes", "Robocop (USA).md", "Tetris.gb", "Zelda (USA).sfc"])
 
     def test_names_that_are_numbers_stay(self):
         for name in ("1942 (Japan).bin", "4 in 1 Fun Pak (USA).gb", "2Fast (USA).gba"):
             self.write(name)
         review = self.review()
         self.assertFalse(review.has_work())
-        review.delete()
-        self.assertEqual(self.files(), ["1942 (Japan).bin", "2Fast (USA).gba", "4 in 1 Fun Pak (USA).gb"])
+        self.assertEqual(self.kept(review), ["1942 (Japan).bin", "2Fast (USA).gba", "4 in 1 Fun Pak (USA).gb"])
 
-    def test_nothing_marked_still_proceeds_with_the_renames(self):
+    def test_nothing_marked_still_has_the_renames_as_work(self):
         self.write("073 Batman (USA).sfc", b"rom")
         review = self.review()
         self.assertTrue(review.has_work())
-        self.assertTrue(review.confirm_message().startswith(
-            "Nothing is marked. Remove the number in front of the name of 1 file(s), for example "
-            "073 Batman (USA).sfc \u2192 Batman (USA).sfc?"))
-        self.assertEqual(review.delete(), (0, []))
-        self.assertEqual(self.files(), ["Batman (USA).sfc"])
+        self.assertEqual(self.kept(review), ["Batman (USA).sfc"])
 
     def test_games_with_a_cue_file_keep_their_number(self):
         self.write("073 Batman (USA).cue", b'FILE "073 Batman (USA).bin" BINARY')
         self.write("073 Batman (USA).bin", b"b" * 100)
         review = self.review()
         self.assertFalse(review.has_work())
-        self.write("Other (USA).bin", b"o")
-        self.write("Other (Europe).bin", b"o")
-        review = self.review()
-        self.assertIn("2 file(s) keep their number", review.confirm_message())
-        review.delete()
-        self.assertIn("073 Batman (USA).cue", self.files())
-        self.assertIn("073 Batman (USA).bin", self.files())
+        self.assertEqual(len(rf.rename_plan(review.results)[1]), 2)  # skipped: the cue file names them
+        self.assertIn("073 Batman (USA).cue", self.kept(review))
+        self.assertIn("073 Batman (USA).bin", self.kept(review))
 
-    def test_a_name_taken_by_a_kept_file_is_not_overwritten(self):
+    def test_a_name_taken_by_a_kept_file_is_not_taken_twice(self):
         self.write("073 Batman (USA).sfc", b"one")
         self.write("Batman (USA).sfc", b"two")
         review = self.review()
         result = review.results[0]
         review.promote(result, result.marked[0])  # k: both stay
         self.assertFalse(review.has_work())
-        self.assertEqual(review.delete(), (0, []))
-        self.assertEqual(self.files(), ["073 Batman (USA).sfc", "Batman (USA).sfc"])
-        self.assertEqual((self.dir / "Batman (USA).sfc").read_bytes(), b"two")
+        self.assertEqual(self.kept(review), ["073 Batman (USA).sfc", "Batman (USA).sfc"])
 
     def test_a_number_of_the_title_stays(self):
         self.write("1080 Snowboarding (Japan, USA) (En,Ja).n64", b"rom")
@@ -962,8 +953,6 @@ class RenameNumberTests(RedundanzTestCase):
         review = self.review()
         self.assertEqual(sorted(result.title for result in review.results), ["1080 Snowboarding", "720 Degrees"])
         self.assertEqual(rf.rename_plan(review.results), ([], []))
-        review.delete()
-        self.assertEqual(self.files(), ["1080 Snowboarding (Japan, USA) (En,Ja).n64", "720 Degrees (USA).nes"])
 
     def test_an_evident_list_number_is_removed_alone_too(self):
         for name in ("057 Robocop (USA).md", "058 - Contra (USA).nes", "283. Dynamite Bowl (J).nes", "0 Zero (USA).nes"):
@@ -971,42 +960,15 @@ class RenameNumberTests(RedundanzTestCase):
         review = self.review()
         self.assertEqual(sorted(result.title for result in review.results),
                          ["Contra", "Dynamite Bowl", "Robocop", "Zero"])
-        review.delete()
-        self.assertEqual(self.files(), ["Contra (USA).nes", "Dynamite Bowl (J).nes", "Robocop (USA).md",
-                                        "Zero (USA).nes"])
+        self.assertEqual(self.kept(review), ["Contra (USA).nes", "Dynamite Bowl (J).nes", "Robocop (USA).md",
+                                             "Zero (USA).nes"])
 
     def test_two_numbers_for_the_same_name_rename_only_one(self):
         self.write("073 Batman (USA).sfc", b"one")
         self.write("112 Batman (USA).sfc", b"two")
         review = self.review()
-        self.assertIn("1 file(s) keep their number", review.confirm_message())
-        review.delete()
-        self.assertEqual(self.files(), ["112 Batman (USA).sfc", "Batman (USA).sfc"])
-
-    def test_a_file_that_could_not_be_deleted_blocks_the_rename(self):
-        self.write("073 Batman (USA).sfc", b"rom")
-        self.write("Batman (USA).sfc", b"rom")
-        review = self.review()
-        with mock.patch.object(rf.Path, "unlink", side_effect=PermissionError("locked")):
-            deleted, errors = review.delete()
-        self.assertEqual(deleted, 0)
-        self.assertIn("073 Batman (USA).sfc: not renamed, Batman (USA).sfc already exists", errors)
-        self.assertEqual(self.files(), ["073 Batman (USA).sfc", "Batman (USA).sfc"])
-
-    def test_yes_mode_renames_too(self):
-        self.write("073 Batman (USA).sfc", b"rom")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            code = rf.main([str(self.dir), "--yes", "--config", str(self.empty_config())])
-        self.assertEqual(code, 0)
-        self.assertIn("1 file(s) renamed.", output.getvalue())
-        self.assertEqual(self.files(), ["Batman (USA).sfc"])
-
-    def empty_config(self):
-        path = self.dir.parent / f"{self.dir.name}-config.json"
-        path.write_text("{}", encoding="utf-8")
-        self.addCleanup(path.unlink, missing_ok=True)
-        return path
+        self.assertEqual(len(rf.rename_plan(review.results)[1]), 1)
+        self.assertEqual(self.kept(review), ["112 Batman (USA).sfc", "Batman (USA).sfc"])
 
 
 class PriorityNoteTests(RedundanzTestCase):
@@ -1354,7 +1316,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 9)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 10)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -1491,34 +1453,6 @@ class PlatformFromDatabaseTests(PlatformFromDatabaseBase):
         self.assertEqual(len(self.open_platform()[0].marked), 0)  # still the old facts
         self.assertEqual(len(self.open_platform(rescan=True)[0].marked), 1)
         self.assertEqual(self.open().platform("nes").files, 2)
-
-    def test_proceed_records_deletions_and_renames(self):
-        import workbench_db
-
-        self.write("nes", "073 Batman (USA).nes", b"usa")
-        self.write("nes", "Batman (Japan).nes", b"jap")
-        directory = self.roms / "nes"
-        results = self.open_platform()
-        review = rf.Review(results, self.config, collection_root=self.roms, directory=directory)
-        self.assertEqual(review.delete(), (1, []))
-        self.assertEqual([item.name for item in self.open().load_facts("nes")], ["Batman (USA).nes"])
-        row = self.open().platform("nes")
-        self.assertEqual((row.files, row.games, row.marked), (1, 1, 0))
-        self.assertEqual(workbench_db.collection_root(directory), self.roms)
-
-    def test_a_kept_file_may_take_over_the_name_of_a_deleted_one(self):
-        self.write("nes", "141 Title (USA).nes", b"usa")
-        self.write("nes", "Title (USA).nes", b"old")
-        directory = self.roms / "nes"
-        results = self.open_platform()
-        self.assertEqual([entry.path.name for entry in results[0].marked], ["Title (USA).nes"])
-        review = rf.Review(results, self.config, collection_root=self.roms, directory=directory)
-        self.assertEqual(review.delete(), (1, []))
-        self.assertEqual((directory / "Title (USA).nes").read_bytes(), b"usa")
-        facts = self.open().load_facts("nes")
-        self.assertEqual([item.name for item in facts], ["Title (USA).nes"])
-        self.assertEqual(facts[0].size, 3)
-        self.assertEqual(self.open().platform("nes").files, 1)
 
     def test_main_uses_the_database_of_a_collection(self):
         self.write("nes", "Title (USA).nes", b"usa")
@@ -1663,7 +1597,7 @@ class OverviewWindowTests(OverviewWindowBase):
         panel = window.overview_panel
         self.assertIsNotNone(panel)
         self.assertEqual(list(panel.rows), ["nes", "snes"])
-        self.assertEqual(panel.tree.item("nes", "values")[-1], "not scanned")
+        self.assertEqual(panel.tree.item("nes", "values")[-2], "not scanned")
         self.assertTrue((self.repository.database / "rom_cleanup_workbench.sqlite").is_file())
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())
 
@@ -1852,7 +1786,7 @@ class OverviewWindowTests(OverviewWindowBase):
         self.write("nes", "New (USA).nes", b"n")
         window.show_overview()
         tree = window.overview_panel.tree
-        self.assertEqual(tree.item("nes", "values")[-1], "changed")
+        self.assertEqual(tree.item("nes", "values")[-2], "changed")
         self.assertEqual(tree.item("nes", "tags"), ("changed",))
         self.assertEqual(str(tree.tag_configure("changed", "foreground")), "#e3b341")
 
@@ -1869,7 +1803,7 @@ class OverviewWindowTests(OverviewWindowBase):
         panel.tree.selection_set("nes")
         window._no_games_key()
         panel = window.overview_panel
-        self.assertEqual(panel.tree.item("nes", "values")[-1], "no games")
+        self.assertEqual(panel.tree.item("nes", "values")[-2], "no games")
         self.assertEqual(panel.tree.item("nes", "values")[0], "–")  # what the database knew is gone
         with workbench_db.Collection(self.roms) as collection:
             self.assertIsNone(collection.load_facts("nes"))
@@ -1883,7 +1817,7 @@ class OverviewWindowTests(OverviewWindowBase):
         panel.toggle_hide_empty()
         panel.tree.selection_set("nes")
         window._no_games_key()  # and back
-        self.assertEqual(window.overview_panel.tree.item("nes", "values")[-1], "not scanned")
+        self.assertEqual(window.overview_panel.tree.item("nes", "values")[-2], "not scanned")
 
     def test_scan_all_and_opening_skip_a_folder_without_games(self):
         import workbench_db
@@ -1915,7 +1849,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 9)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 10)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -2036,7 +1970,7 @@ class OverviewWindowTests(OverviewWindowBase):
         window.show_overview()
         values = window.overview_panel.tree.item("nes", "values")
         self.assertEqual(values[:4], ("2", "1", "1", "0"))
-        self.assertEqual(values[-1], "current")
+        self.assertEqual(values[-2:], ("current", "missing"))  # scanned; no golden copy yet
         total = window.overview_panel.tree.item(window.overview_panel._TOTAL, "values")
         self.assertEqual(total[0], "2")
 
@@ -2155,7 +2089,7 @@ class ScanAllTests(OverviewWindowBase):
             time.sleep(0.01)
         self.assertIsNone(window._batch)
         self.assertEqual(window.status.get(), "2 platform(s) scanned.")
-        self.assertEqual(window.overview_panel.tree.item("nes", "values")[-1], "current")
+        self.assertEqual(window.overview_panel.tree.item("nes", "values")[-2], "current")
         self.assertFalse(window.overview_panel.cancel_button.winfo_manager())
 
     def test_each_finished_platform_reports_its_numbers_at_once(self):
@@ -2180,7 +2114,7 @@ class ScanAllTests(OverviewWindowBase):
         panel = window.overview_panel
         panel.set_row(workbench_db.OverviewRow("nes", "current", 2, 1, 1, "2026-11-24T20:15:00", removed=0))
         self.assertEqual(panel.tree.item("nes", "values")[:4], ("2", "1", "1", "0"))
-        self.assertEqual(panel.tree.item("nes", "values")[-2:], ("2026-11-24 20:15", "current"))
+        self.assertEqual(panel.tree.item("nes", "values")[-3:-1], ("2026-11-24 20:15", "current"))
         self.assertEqual(panel.tree.item(panel._TOTAL, "values")[:4], ("2", "1", "1", "0"))
         panel.set_row(workbench_db.OverviewRow("snes", "current", 1, 1, 0, "2026-11-24T20:16:00", removed=0))
         self.assertEqual(panel.tree.item(panel._TOTAL, "values")[:4], ("3", "2", "1", "0"))
@@ -2386,25 +2320,30 @@ class OverviewTerminalTests(OverviewTerminalBase):
         self.assertEqual(sorted(path.name for path in (self.roms / "nes").iterdir()),
                          ["Game (USA).sfc", "Title (Japan).nes", "Title (USA).nes"])
 
-    async def test_f12_cleans_up_every_scanned_platform(self):
+    async def test_f12_builds_the_golden_copy_and_leaves_the_collection(self):
         import workbench_db
 
         workbench_db.scan_all(self.roms)
+        before = CollectionSnapshot(self.roms)
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
+            self.assertEqual(self.overview_rows(app)["nes"][-1], "missing")
             await pilot.press("f12")
-            await pilot.pause()
+            await self.settle(app, pilot)
             self.assertTrue(app.question_open())
-            self.assertIn("Clean up 1 platform(s) (nes)", self.text_of(app.screen, "#question-text"))
+            self.assertIn("Update the golden copy in", self.text_of(app.screen, "#question-text"))
             await pilot.press("left", "enter")  # Yes
             await self.settle(app, pilot)
-            self.assertEqual(self.text_of(app.screen, "#question-text"), "1 file(s) deleted.")
+            self.assertIn("Golden copy updated", self.text_of(app.screen, "#question-text"))
             await pilot.press("enter")
             await self.settle(app, pilot)
             self.assertTrue(app.overview_open())
-            self.assertEqual(self.overview_rows(app)["nes"][1:4], ["1", "1", "0"])
-        self.assertEqual(sorted(path.name for path in (self.roms / "nes").iterdir()), ["Title (USA).nes"])
+            self.assertEqual(self.overview_rows(app)["nes"][-1], "current")
+        golden = self.repository.folder / "Golden Copy"
+        self.assertTrue((golden / "nes" / "Title (USA).nes").is_file())
+        self.assertFalse((golden / "nes" / "Title (Japan).nes").exists())
+        assert_collection_unchanged(self, before)
 
     def text_of(self, screen, selector):
         return str(screen.query_one(selector).render())
@@ -2416,7 +2355,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertTrue(app.overview_open())
             rows = self.overview_rows(app)
             self.assertEqual(list(rows), ["nes", "snes", "*line*", "*total*"])
-            self.assertEqual(rows["nes"][-1], "not scanned")
+            self.assertEqual(rows["nes"][-2], "not scanned")
 
     async def test_enter_opens_a_platform_and_o_comes_back(self):
         app = self.app(self.roms)
@@ -2432,7 +2371,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertTrue(app.overview_open())
             rows = self.overview_rows(app)
             self.assertEqual(rows["nes"][1:5], ["2", "1", "1", "0"])
-            self.assertEqual(rows["nes"][-1], "current")
+            self.assertEqual(rows["nes"][-2], "current")
 
     async def test_escape_goes_back_to_the_overview_and_ends_there(self):
         app = self.app(self.roms)
@@ -2511,7 +2450,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
             await self.settle(app, pilot)
             await pilot.press("n")  # nes, the first row
             await pilot.pause()
-            self.assertEqual(self.overview_rows(app)["nes"][-1], "no games")
+            self.assertEqual(self.overview_rows(app)["nes"][-2], "no games")
             await pilot.press("enter")
             await pilot.pause()
             self.assertTrue(app.overview_open())  # not opened
@@ -2538,7 +2477,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertTrue(app.overview_open())
             self.assertIsNone(app._batch)
             rows = self.overview_rows(app)
-            self.assertEqual((rows["nes"][-1], rows["snes"][-1]), ("current", "current"))
+            self.assertEqual((rows["nes"][-2], rows["snes"][-2]), ("current", "current"))
             self.assertEqual(str(app.screen.query_one("#overview-status").render()), "2 platform(s) scanned.")
 
     async def test_a_finished_platform_is_filled_in_with_the_total(self):
@@ -2550,7 +2489,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
             app.screen.set_row(workbench_db.OverviewRow("nes", "current", 2, 1, 1, "2026-11-24T20:15:00", removed=0))
             await pilot.pause()
             rows = self.overview_rows(app)
-            self.assertEqual(rows["nes"][1:], ["2", "1", "1", "0", "–", "–", "2026-11-24 20:15", "current"])
+            self.assertEqual(rows["nes"][1:-1], ["2", "1", "1", "0", "–", "–", "2026-11-24 20:15", "current"])
             self.assertEqual(rows["*total*"][1:5], ["2", "1", "1", "0"])
 
     async def test_the_last_collection_opens_at_the_start(self):
@@ -2634,127 +2573,6 @@ class ManualMovesTests(PlatformFromDatabaseBase):
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000_000))
         self.open().save_facts("nes", rf.scan_facts(self.roms / "nes"))  # facts with the new time
         self.assertEqual(self.moved(self.review()), {})
-
-    def test_a_new_scan_and_proceed_forget_the_moves(self):
-        self.two_files()
-        review = self.review()
-        result = review.results[0]
-        review.promote(result, result.marked[0])
-        self.open_platform(rescan=True)
-        self.assertEqual(self.moved(self.review()), {})
-        review = self.review()
-        result = review.results[0]
-        review.demote(result, result.keep[0])
-        review.delete()
-        self.assertEqual(self.open().moves("nes"), {})
-
-
-    def kept_by_hand(self, review):
-        return {entry.path.name: (entry in result.keep) for result in review.results
-                for entry in result.keep + result.marked if entry.kept_by_hand}
-
-    def test_a_file_kept_by_hand_stays_kept_after_proceed_and_a_new_scan(self):
-        self.two_files()
-        self.write("nes", "Title (Europe).nes", b"eur")
-        review = self.review()
-        result = review.results[0]
-        japan = next(entry for entry in result.marked if entry.path.name == "Title (Japan).nes")
-        review.promote(result, japan)
-        review.delete()  # Europe goes, Japan stays
-        self.assertFalse((self.roms / "nes" / "Title (Europe).nes").exists())
-        self.assertTrue(japan.kept_by_hand)
-        self.assertEqual(self.open().moves("nes")["Title (Japan).nes"][2], "kept")
-        for again in (self.review(), rf.Review(self.open_platform(rescan=True), self.config,
-                                               collection_root=self.roms, directory=self.roms / "nes")):
-            self.assertEqual(self.kept_by_hand(again), {"Title (Japan).nes": True})
-            self.assertEqual(again.moved_count(), 0)  # carried out: no pending change, no question
-            self.assertFalse(again.has_work())
-            entry = next(entry for result in again.results for entry in result.keep if entry.kept_by_hand)
-            self.assertEqual(entry.notes[0].kind, "kept_by_hand")
-        self.assertFalse(self.review().is_visible(self.review().results[0]))  # nothing to do: not in "To delete"
-
-    def test_x_ends_a_keep_by_hand_and_k_brings_it_back(self):
-        self.two_files()
-        review = self.review()
-        result = review.results[0]
-        review.promote(result, result.marked[0])
-        review.delete()
-        review = self.review()
-        result = review.results[0]
-        japan = next(entry for entry in result.keep if entry.path.name == "Title (Japan).nes")
-        review.demote(result, japan)
-        again = self.review()
-        self.assertEqual(self.kept_by_hand(again), {})  # back to the rules: marked again
-        self.assertEqual([entry.path.name for entry in again.results[0].marked], ["Title (Japan).nes"])
-        review.promote(result, japan)
-        self.assertEqual(self.kept_by_hand(self.review()), {"Title (Japan).nes": True})
-        self.assertEqual(self.review().moved_count(), 0)
-
-    def test_a_file_kept_by_hand_keeps_its_place_when_renamed_or_forgets_it_when_changed(self):
-        self.two_files()
-        review = self.review()
-        result = review.results[0]
-        review.promote(result, result.marked[0])
-        review.delete()
-        with self.open() as collection:
-            collection.rename_file("nes", "Title (Japan).nes", "Title (Japan) (Rev 1).nes")
-        self.assertIn("Title (Japan) (Rev 1).nes", self.open().moves("nes"))
-        with self.open() as collection:
-            collection.rename_file("nes", "Title (Japan) (Rev 1).nes", "Title (Japan).nes")
-        path = self.roms / "nes" / "Title (Japan).nes"
-        path.write_bytes(b"other")  # another file under the same name
-        self.open_platform(rescan=True)
-        self.assertEqual(self.kept_by_hand(self.review()), {})
-
-
-class ConfirmedSavesInDatabaseTests(PlatformFromDatabaseBase):
-    """Step 7: confirmed status or save files of a collection live in its database."""
-
-    def save_game(self):
-        self.write_zip("nes", "1941.zip", {"1941.nes": b"r" * 8000})
-        self.write("nes", "1941.cht", b"s" * 100)
-
-    def review(self):
-        return rf.Review(self.open_platform(), self.config, collection_root=self.roms, directory=self.roms / "nes")
-
-    def test_confirmed_files_go_into_the_database(self):
-        import workbench_state
-
-        self.save_game()
-        settings = self.roms.parent / "settings.json"
-        review = self.review()
-        save_files = review.save_file_keys()
-        self.assertEqual(len(save_files), 1)
-        review.remember_save_files(settings, save_files)
-        self.assertFalse(settings.exists())  # nothing in the settings file
-        self.assertEqual(self.open().confirmed("nes"), {"1941.cht": 100})
-        again = self.review()
-        again.confirm_save_files(again.confirmed_saves(settings))
-        self.assertEqual(again.save_file_keys(), {})
-        self.assertEqual(workbench_state.load_confirmed_saves(settings), {})
-
-    def test_older_confirmations_from_the_settings_file_are_taken_over(self):
-        import workbench_state
-
-        self.save_game()
-        settings = self.roms.parent / "settings.json"
-        key = rf.save_file_key(self.roms / "nes" / "1941.cht")
-        other = rf.save_file_key(self.roms / "snes" / "x.cht")
-        workbench_state.add_confirmed_saves(settings, {key: 100, other: 5})
-        review = self.review()
-        review.confirm_save_files(review.confirmed_saves(settings))
-        self.assertEqual(review.save_file_keys(), {})
-        self.assertEqual(self.open().confirmed("nes"), {"1941.cht": 100})  # only its own platform
-
-    def test_a_folder_on_its_own_keeps_the_settings_file(self):
-        import workbench_state
-
-        self.save_game()
-        settings = self.roms.parent / "settings.json"
-        review = rf.Review(rf.scan_directory(self.roms / "nes", self.config), self.config)
-        review.remember_save_files(settings, review.save_file_keys())
-        self.assertEqual(len(workbench_state.load_confirmed_saves(settings)), 1)
-        self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())
 
 
 class OwnPlatformSettingsTests(OverviewWindowBase):
@@ -3245,7 +3063,7 @@ class ReviewTests(RedundanzTestCase):
     def test_confirmed_save_file_is_kept_but_no_longer_shown(self):
         self.write_save_file_game()
         review, [result] = self.review()
-        keys = review.save_file_keys()
+        keys = suspected_save_keys(review)
         self.assertEqual(keys, {rf.save_file_key(self.dir / "Title.cht"): 100})
         review.confirm_save_files(keys)
         self.assertEqual(self.names(result.keep), ["Title (USA).sfc", "Title.cht"])
@@ -3254,7 +3072,7 @@ class ReviewTests(RedundanzTestCase):
         self.assertFalse(review.is_visible(result))
         self.assertTrue(review.is_visible(result, True))
         self.assertTrue(review.nothing_to_do())
-        self.assertEqual(review.save_file_keys(), {})
+        self.assertEqual(suspected_save_keys(review), {})
 
     def test_save_file_with_changed_size_is_suspected_again(self):
         self.write_save_file_game()
@@ -3267,21 +3085,13 @@ class ReviewTests(RedundanzTestCase):
         self.write_save_file_game()
         self.write("Title (Japan).sfc", b"x" * 1000)
         review, [result] = self.review()
-        review.confirm_save_files(review.save_file_keys())
+        review.confirm_save_files(suspected_save_keys(review))
         self.assertEqual(rf.marked_paths(review.results), [self.dir / "Title (Japan).sfc"])
 
     def test_save_file_key_ignores_case_and_relative_paths_on_windows(self):
         key = rf.save_file_key(self.dir / "Title.cht")
         self.assertEqual(key, rf.save_file_key(Path(str(self.dir / "Title.cht"))))
         self.assertTrue(Path(key).is_absolute())
-
-    def test_confirm_message_names_save_files_that_become_legitimate(self):
-        self.write_save_file_game()
-        self.write("Title (Japan).sfc", b"x" * 1000)
-        review, _ = self.review()
-        self.assertIn("Kept as status or save files: 1 file(s)", review.confirm_message())
-        review.confirm_save_files(review.save_file_keys())
-        self.assertNotIn("status or save files", review.confirm_message())
 
     def test_suspected_save_file_is_visible_in_every_view(self):
         self.write("Title (USA).sfc", b"x" * 1000)
@@ -3294,18 +3104,6 @@ class ReviewTests(RedundanzTestCase):
         self.assertIn("Showing: 1 of 1 games", review.status())
         self.assertIn("Problematic: 1", review.status())
         self.assertIn("To delete: 0 file(s)", review.status())
-
-    def test_confirm_message_names_hidden_files_and_lost_games(self):
-        self.write("Clear (USA).bin")
-        self.write("Clear (Japan).bin")
-        self.write("Problem (USA).zip", b"not a zip")
-        self.write("Other (USA).bin")
-        self.write("Other (Japan).bin")
-        review, _ = self.review()
-        message = review.confirm_message(False, "Clear")
-        self.assertIn("3 file(s)", message)
-        self.assertIn("Not shown: 1 file(s)", message)  # Other's; Problem is named below as lost
-        self.assertIn("game(s): Problem", message)
 
     def test_search_finds_text_anywhere_and_ignores_case(self):
         self.write("Super Mario (USA).bin")
@@ -3372,16 +3170,6 @@ class ReviewTests(RedundanzTestCase):
         self.assertTrue(review.is_visible(one, False, "One"))
         self.assertFalse(review.is_visible(one, False, "Two"))
 
-    def test_confirm_message_names_files_hidden_by_the_search(self):
-        self.write("One (USA).bin")
-        self.write("One (Japan).bin")
-        self.write("Two (USA).bin")
-        self.write("Two (Japan).bin")
-        review, _ = self.review()
-        message = review.confirm_message(False, "One")
-        self.assertIn("Permanently delete 2 file(s)", message)
-        self.assertIn("Not shown: 1 file(s) from games hidden by the filter", message)
-
 
 class LanguageTests(RedundanzTestCase):
     @staticmethod
@@ -3446,9 +3234,9 @@ class LanguageTests(RedundanzTestCase):
             decisions[language] = [
                 (self.names(result.keep), self.names(result.marked), len(result.problems)) for result in review.results
             ]
-            review.confirm_save_files(review.save_file_keys())
+            review.confirm_save_files(suspected_save_keys(review))
             self.assertTrue(review.nothing_to_do() is False)
-            self.assertEqual(review.save_file_keys(), {}, language)
+            self.assertEqual(suspected_save_keys(review), {}, language)
         self.assertEqual(len({str(value) for value in decisions.values()}), 1, decisions)
 
     def test_notes_and_problems_are_shown_in_the_chosen_language(self):
@@ -3462,7 +3250,7 @@ class LanguageTests(RedundanzTestCase):
         self.assertIn("Ältere Beta", other.marked[0].notes)
         self.assertIn("Verdacht auf Status- oder Spielstanddatei", save.problems)
         review = rf.Review([save], self.config)
-        review.confirm_save_files(review.save_file_keys())
+        review.confirm_save_files(suspected_save_keys(review))
         self.assertEqual(save.keep[1].notes, ["Status- oder Spielstanddatei, beim Löschen bestätigt"])
         self.assertIn("Angezeigt: 0 von 1 Spielen", review.status())
 
@@ -3771,60 +3559,12 @@ class ReviewWindowTests(RedundanzTestCase):
         window.analyze_now()
         self.assertEqual(self.children_text_of_games(window), ["Two"])
 
-    def test_delete_message_counts_files_hidden_by_the_search(self):
-        self.write_two_games()
-        window = self.open_window()
-        self.search_for(window, "Two")
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=False) as ask:
-            window.confirm_delete()
-        message = ask.call_args.args[1]
-        self.assertIn("Permanently delete 2 file(s)", message)
-        self.assertIn("Not shown: 1 file(s)", message)
-        self.assertTrue((self.dir / "One (Japan).bin").exists())
-
-    def test_deleting_confirms_save_files_and_hides_them_for_good(self):
-        import rom_cleanup_workbench_window
-
-        self.write("Title (USA).sfc", b"x" * 1000)
-        self.write("Title (Japan).sfc", b"x" * 1000)
-        self.write("Title.cht", b"x" * 100)
-        self.write("Other (USA).sfc", b"x" * 1000)
-        self.write("Other.cht", b"x" * 10)
-        window = self.open_window()
-        self.delete_confirmed(window)
-        self.assertEqual(
-            sorted(path.name for path in self.dir.iterdir()),
-            ["Other (USA).sfc", "Other.cht", "Title (USA).sfc", "Title.cht"],
-        )
-        self.assert_nothing_to_do(window)
-        confirmed = rom_cleanup_workbench_window.load_confirmed_saves(window.settings_path)
-        self.assertEqual(
-            confirmed, {rf.save_file_key(self.dir / "Title.cht"): 100, rf.save_file_key(self.dir / "Other.cht"): 10},
-        )
-        window.analyze = lambda _directory, _progress=None: rf.Review(self.scan(), self.config)
-        window.analyze_now()  # Like F5 or a new start: The confirmation lasts.
-        self.assert_nothing_to_do(window)
-
-    def test_ctrl_l_without_marked_files_offers_to_confirm_save_files(self):
-        self.write("Title (USA).sfc", b"x" * 1000)
-        self.write("Title.cht", b"x" * 100)
-        window = self.open_window()
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=False) as ask:
-            window.confirm_delete()
-        self.assertIn("Confirm 1 suspected status or save file(s)", ask.call_args.args[1])
-        self.assertEqual(window.tree.get_children(), ("g0",))
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True):
-            window.confirm_delete()
-        self.assert_nothing_to_do(window)
-        self.assertEqual(len(list(self.dir.iterdir())), 2)
-
     def test_settings_keep_view_and_confirmed_files_side_by_side(self):
         import rom_cleanup_workbench_window
 
         path = self.settings_file()
-        rom_cleanup_workbench_window.add_confirmed_saves(path, {"a": 1})
+        path.write_text(json.dumps({"confirmed_save_files": {"a": 1, "b": 2}}), encoding="utf-8")  # from 0.24
         rom_cleanup_workbench_window.save_scope(path, "all")
-        rom_cleanup_workbench_window.add_confirmed_saves(path, {"b": 2})
         self.assertEqual(rom_cleanup_workbench_window.load_scope(path), "all")
         self.assertEqual(rom_cleanup_workbench_window.load_confirmed_saves(path), {"a": 1, "b": 2})
 
@@ -3839,16 +3579,6 @@ class ReviewWindowTests(RedundanzTestCase):
         ):
             path.write_text(content, encoding="utf-8")
             self.assertEqual(rom_cleanup_workbench_window.load_confirmed_saves(path), expected, content)
-
-    def test_failed_remembering_is_reported_and_deletes_as_usual(self):
-        self.write_save_file_game_for_window()
-        window = self.open_window()
-        with mock.patch("workbench_state.add_confirmed_saves", side_effect=PermissionError("locked")), mock.patch(
-            "rom_cleanup_workbench_window.messagebox.showerror"
-        ) as error:
-            self.delete_confirmed(window)
-        self.assertIn("locked", error.call_args.args[1])
-        self.assertFalse((self.dir / "Title (Japan).sfc").exists())
 
     def write_save_file_game_for_window(self):
         self.write("Title (USA).sfc", b"x" * 1000)
@@ -4250,18 +3980,17 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertEqual(self.keys_tried, 1)
         self.assertEqual(window.review.moved_count(), 0)
 
-    def test_deleting_asks_in_the_window(self):
+    def test_f12_on_a_folder_on_its_own_says_in_the_window_that_it_needs_a_game_repository(self):
         self.no_system_popups()
         self.write("Title (USA).bin")
         self.write("Title (Japan).bin")
         window = self.open_window()
         window.analyze = mock.Mock(side_effect=AssertionError("analyzed again"))
         seen = []
-        self.answer_soon(window, 0, seen)  # Yes, delete.
-        self.answer_soon(window, 0)  # OK to the result; scheduled now, it waits for the second question.
+        self.answer_soon(window, 0, seen)  # OK
         window.confirm_delete()
-        self.assertIn("Permanently delete 1 file(s)", " ".join(seen[0]["texts"]))
-        self.assertEqual([path.name for path in self.dir.iterdir()], ["Title (USA).bin"])
+        self.assertIn("builds the golden copy of a game repository", " ".join(seen[0]["texts"]))
+        self.assertEqual(sorted(path.name for path in self.dir.iterdir()), ["Title (Japan).bin", "Title (USA).bin"])
         self.assertFalse(window._questions)
 
     def test_settings_take_the_place_of_the_list_in_the_main_window(self):
@@ -4582,8 +4311,6 @@ class ReviewWindowTests(RedundanzTestCase):
         titles_of = lambda window: [window.tree.item(row, "text") for row in window.tree.get_children()
                                     if not row.endswith("s")]
         self.assertEqual(titles_of(window), ["Gone"])
-        self.assertIn("Removed completely by delete keywords, as requested: 1 game(s): Gone",
-                      window.review.confirm_message(*window._scope_flags()))
         window._choose_scope(0)
         self.assertEqual(window.scope.get(), "marked")
         self.assertEqual(titles_of(window), ["Clear"])  # Gone has a view of its own
@@ -4657,19 +4384,6 @@ class ReviewWindowTests(RedundanzTestCase):
             path.write_text(content, encoding="utf-8")
             self.assertEqual(rom_cleanup_workbench_window.load_scope(path), "marked", content)
         self.assertEqual(rom_cleanup_workbench_window.load_scope(path.with_name("missing.json")), "marked")
-
-    def test_confirm_message_does_not_count_shown_files_as_hidden(self):
-        self.write("Clear (USA).bin")
-        self.write("Clear (Japan).bin")
-        self.write("Problem (USA).zip", b"not a zip")
-        self.write("Other (USA).bin")
-        self.write("Other (Japan).bin")
-        review = rf.Review(self.scan(), self.config)
-        self.assertNotIn("Not shown", review.confirm_message())
-        self.assertNotIn("Not shown", review.confirm_message(True))
-        message = review.confirm_message(False, "Clear")
-        self.assertIn("Not shown: 1 file(s)", message)  # Other's; Problem is named as removed completely
-        self.assertIn("No file remains for 1 game(s): Problem", message)
 
     def write_three_games(self):
         for game in ("Alpha", "Beta", "Gamma"):
@@ -4813,129 +4527,6 @@ class ReviewWindowTests(RedundanzTestCase):
         window._drop_separators_from_selection()
         self.assertEqual(window.tree.selection(), ())
 
-    def test_declined_confirmation_keeps_window_open(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).bin")
-        window = self.open_window()
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=False):
-            window.confirm_delete()
-        self.assertEqual(len(list(self.dir.iterdir())), 2)
-        self.assertTrue(window.root.winfo_exists())
-
-    def delete_confirmed(self, window):
-        """Deletes as after a yes; fails if the folder is analyzed again."""
-        window.analyze = mock.Mock(side_effect=AssertionError("analyzed again"))
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True), mock.patch(
-            "rom_cleanup_workbench_window.messagebox.showinfo"
-        ) as info, mock.patch.object(window, "start_analysis") as start:
-            window.confirm_delete()
-        start.assert_not_called()
-        return info
-
-    def test_delete_files_reports_progress_also_for_failures(self):
-        self.write("a.bin")
-        reports = []
-        deleted, errors = rf.delete_files(
-            [self.dir / "a.bin", self.dir / "missing.bin"], lambda done, total: reports.append((done, total)),
-        )
-        self.assertEqual((deleted, len(errors)), (1, 1))
-        self.assertEqual(reports, [(0, 2), (1, 2), (2, 2)])
-
-    def test_progress_bar_is_shown_while_deleting_and_hidden_afterwards(self):
-        for game in ("Alpha", "Beta", "Gamma"):
-            self.write(f"{game} (USA).bin")
-            self.write(f"{game} (Japan).bin")
-        window = self.open_window()
-        seen = []
-        real_unlink = Path.unlink
-
-        def unlink(path, *args, **kwargs):
-            window.root.update_idletasks()
-            seen.append((bool(window.progress_bar.place_info()), window.status.get()))  # The test window is hidden.
-            real_unlink(path, *args, **kwargs)
-
-        with mock.patch("pathlib.Path.unlink", unlink), mock.patch(
-            "rom_cleanup_workbench_window.time.monotonic", side_effect=range(0, 1000)
-        ):
-            self.delete_confirmed(window)
-        self.assertEqual(len(seen), 3)
-        self.assertTrue(all(mapped for mapped, _status in seen))
-        self.assertEqual([status for _mapped, status in seen][1:], ["Deleting: 1 of 3 files", "Deleting: 2 of 3 files"])
-        self.assertEqual(float(window.progress_bar.cget("maximum")), 3)
-        self.assertEqual(window.progress_bar.place_info(), {})
-        self.assertEqual(len(list(self.dir.iterdir())), 3)
-
-    def test_progress_bar_is_hidden_even_if_deleting_fails_unexpectedly(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).bin")
-        window = self.open_window()
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True), mock.patch.object(
-            window.review, "delete", side_effect=RuntimeError("boom")
-        ), self.assertRaises(RuntimeError):
-            window.confirm_delete()
-        self.assertEqual(window.progress_bar.place_info(), {})
-
-    def test_confirmation_deletes_and_reports_without_analyzing_again(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).bin")
-        window = self.open_window()
-        info = self.delete_confirmed(window)
-        self.assertEqual(info.call_args.args[1], "1 file(s) deleted.")
-        self.assertEqual([path.name for path in self.dir.iterdir()], ["Title (USA).bin"])
-        self.assertIsNone(window._analysis)
-        self.assert_nothing_to_do(window)
-
-    def test_deleted_files_leave_the_list_and_kept_ones_stay_in_all_files_view(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).bin")
-        window = self.open_window(scope="all")
-        self.delete_confirmed(window)
-        names = [entry.path.name for _, entry in window._files.values()]
-        self.assertEqual(names, ["Title (USA).bin"])
-        self.assertEqual(window.tree.get_children(), ("g0",))
-        self.assertIn("To delete: 0 file(s)", window.status.get())
-
-    def test_game_without_remaining_file_disappears_after_deleting(self):
-        self.write("Gone (USA) (Hack).bin")
-        self.write("Stays (USA).bin")
-        self.write("Stays (Japan).bin")
-        window = self.open_window(scope="all")
-        self.delete_confirmed(window)
-        self.assertEqual([result.title for result in window.review.results], ["Stays"])
-        self.assertIn("Showing: 1 of 1 games", window.status.get())
-
-    def test_problems_are_updated_after_deleting(self):
-        self.write("Title (USA).nes", b"usa")
-        self.write("Title (Japan).sfc", b"jap")
-        window = self.open_window(scope="all")
-        [result] = window.review.results
-        self.assertIn("Different file type than the kept file", result.problems)
-        self.delete_confirmed(window)
-        self.assertEqual(result.problems, [])
-
-    def test_changes_by_hand_are_done_after_deleting(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).bin")
-        window = self.open_window()
-        window.tree.selection_set(self.row_of(window, "Title (Japan).bin"))
-        window.promote_selected()
-        window.tree.selection_set(self.row_of(window, "Title (USA).bin"))
-        window.demote_selected()
-        self.delete_confirmed(window)
-        self.assertEqual([path.name for path in self.dir.iterdir()], ["Title (Japan).bin"])
-        self.assertEqual(window.review.moved_count(), 0)
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno") as ask:
-            window.close()
-        ask.assert_not_called()
-
-    def test_search_stays_active_after_deleting(self):
-        self.write_two_games()
-        window = self.open_window(scope="all")
-        self.search_for(window, "Two")
-        self.delete_confirmed(window)
-        self.assertEqual(window.search.get(), "Two")
-        self.assertEqual(self.children_text_of_games(window), ["Two"])
-
     def assert_nothing_to_do(self, window):
         self.assertEqual(window.tree.get_children(), ())
         self.assertEqual(window.status.get(), "Analysis finished: Nothing to do")
@@ -4978,17 +4569,6 @@ class ReviewWindowTests(RedundanzTestCase):
         window.change_font_size(1)
         self.assertEqual(window.nothing_font.cget("size"), 36)
 
-    def test_nothing_to_do_ignores_keys_and_deletes_nothing(self):
-        self.write("Alpha (USA).bin")
-        window = self.open_window()
-        window.demote_selected()
-        window.promote_selected()
-        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
-            window.confirm_delete()
-        info.assert_called_once()
-        self.assertEqual(window.review.moved_count(), 0)
-        self.assertEqual(len(list(self.dir.iterdir())), 1)
-
     def test_promoting_last_marked_file_keeps_the_list(self):
         self.write("Title (USA).bin")
         self.write("Title (Japan).bin")
@@ -4997,21 +4577,6 @@ class ReviewWindowTests(RedundanzTestCase):
         window.promote_selected()
         self.assertEqual(window.tree.get_children(), ("g0",))
         self.assertIn("To delete: 0", window.status.get())
-
-    def test_failed_delete_is_reported_and_sets_exit_code(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).bin")
-        window = self.open_window()
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True), mock.patch(
-            "rom_cleanup_workbench_window.messagebox.showwarning"
-        ) as warning, mock.patch("pathlib.Path.unlink", side_effect=PermissionError("locked")):
-            window.confirm_delete()
-        self.assertIn("locked", warning.call_args.args[1])
-        self.assertTrue(window.had_errors)
-        self.assertIsNone(window._analysis)
-        self.assertEqual(len(list(self.dir.iterdir())), 2)
-        self.assertEqual(len(window.review.results[0].marked), 1)
-        self.assertIn("To delete: 1 file(s)", window.status.get())
 
     def test_close_after_changes_asks_first(self):
         self.write("Title (USA).bin")
@@ -5023,16 +4588,6 @@ class ReviewWindowTests(RedundanzTestCase):
             window.close()
         ask.assert_called_once()
         self.assertTrue(window.root.winfo_exists())
-        self.assertEqual(len(list(self.dir.iterdir())), 2)
-
-    def test_closing_with_changes_deletes_nothing(self):
-        self.write("Title (USA).bin")
-        self.write("Title (Japan).bin")
-        window = self.open_window()
-        window.tree.selection_set(self.row_of(window, "Title (USA).bin"))
-        window.demote_selected()
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True):
-            window.close()
         self.assertEqual(len(list(self.dir.iterdir())), 2)
 
     def test_window_shows_folder_and_platform(self):
@@ -5392,6 +4947,27 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertIsNone(window.folder_panel)
         self.assertTrue(window.root.winfo_exists())
 
+    def test_nothing_to_do_ignores_keys_and_deletes_nothing(self):
+        self.write("Alpha (USA).bin")
+        window = self.open_window()
+        window.demote_selected()
+        window.promote_selected()
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window.confirm_delete()
+        info.assert_called_once()
+        self.assertEqual(window.review.moved_count(), 0)
+        self.assertEqual(len(list(self.dir.iterdir())), 1)
+
+    def test_closing_with_changes_deletes_nothing(self):
+        self.write("Title (USA).bin")
+        self.write("Title (Japan).bin")
+        window = self.open_window()
+        window.tree.selection_set(self.row_of(window, "Title (USA).bin"))
+        window.demote_selected()
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True):
+            window.close()
+        self.assertEqual(len(list(self.dir.iterdir())), 2)
+
 
 class MainTests(RedundanzTestCase):
     def setUp(self):
@@ -5467,9 +5043,10 @@ class MainTests(RedundanzTestCase):
             code = rf.main([str(self.dir), *args])
         return code, output.getvalue()
 
-    def run_window_main(self, *args, delete=False, demote=None, promote=None, argv=None):
-        """Replaces the window and carries out the requested changes directly."""
+    def run_window_main(self, *args, demote=None, promote=None, argv=None):
+        """Replaces the window and makes the requested changes directly; self.kept: what stays after them."""
         self.window_calls = []
+        self.kept = None
 
         def run(analyze, directory, scope, config_file=None, _config_loader=None):
             self.window_calls.append((directory, scope))
@@ -5484,8 +5061,7 @@ class MainTests(RedundanzTestCase):
                 for entry in list(result.marked):
                     if entry.path.name == promote:
                         review.promote(result, entry)
-            if delete:
-                review.delete()
+            self.kept = sorted(entry.path.name for result in review.results for entry in result.keep)
             return 0
 
         output = io.StringIO()
@@ -5570,10 +5146,13 @@ class MainTests(RedundanzTestCase):
             rf.main([str(self.dir), "--config", str(path)])
         self.assertEqual(priorities, [["Japan", "USA"], ["USA", "Japan"]])
 
-    def test_yes_deletes_without_prompt(self):
+    def test_yes_needs_a_game_repository_and_deletes_nothing(self):
         self.prepare()
-        self.run_main("--yes")
-        self.assertEqual(self.remaining(), ["Title (USA).bin"])
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            code, _output = self.run_main("--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("builds the golden copy of a game repository", error.getvalue())
+        self.assertEqual(len(self.remaining()), 2)
 
     def test_review_option_opens_window_with_the_marked_games(self):
         self.prepare()
@@ -5582,15 +5161,16 @@ class MainTests(RedundanzTestCase):
         self.run_window_main("--review", "all")
         self.assertEqual(self.window_calls, [(self.dir, "marked")])
 
-    def test_window_deletes_according_to_the_changes(self):
+    def test_window_decides_according_to_the_changes(self):
         self.prepare()
-        self.run_window_main(delete=True, demote="Title (USA).bin", promote="Title (Japan).bin")
-        self.assertEqual(self.remaining(), ["Title (Japan).bin"])
+        self.run_window_main(demote="Title (USA).bin", promote="Title (Japan).bin")
+        self.assertEqual(self.kept, ["Title (Japan).bin"])
+        self.assertEqual(len(self.remaining()), 2)
 
-    def test_window_can_delete_file_without_redundancy(self):
+    def test_window_can_mark_a_file_without_redundancy(self):
         self.write("Title (USA).bin")
-        self.run_window_main(delete=True, demote="Title (USA).bin")
-        self.assertEqual(self.remaining(), [])
+        self.run_window_main(demote="Title (USA).bin")
+        self.assertEqual(self.kept, [])
 
     def test_closed_window_deletes_nothing(self):
         self.prepare()
@@ -5616,13 +5196,13 @@ class MainTests(RedundanzTestCase):
 
     def test_priority_option_overrides_config(self):
         self.prepare()
-        self.run_main("--priority", "Japan", "USA", "--yes")
-        self.assertEqual(self.remaining(), ["Title (Japan).bin"])
+        self.run_window_main("--priority", "Japan", "USA")
+        self.assertEqual(self.kept, ["Title (Japan).bin"])
 
     def test_delete_tag_option(self):
         self.write("Title (Beta).bin")
-        self.run_main("--delete-tag", "Beta", "--yes")
-        self.assertEqual(self.remaining(), [])
+        self.run_window_main("--delete-tag", "Beta")
+        self.assertEqual(self.kept, [])
 
     def write_config(self, content):
         temp = tempfile.TemporaryDirectory()
@@ -5634,9 +5214,10 @@ class MainTests(RedundanzTestCase):
     def test_priority_comes_from_config_file(self):
         self.prepare()
         path = self.write_config('{"region_priority": ["Japan", "USA"]}')
-        _, output = self.run_main("--config", str(path), "--yes")
-        self.assertEqual(self.remaining(), ["Title (Japan).bin"])
+        _, output = self.run_main("--config", str(path), "--report-only")
         self.assertIn("Priority: Japan > USA", output)
+        self.run_window_main("--config", str(path))
+        self.assertEqual(self.kept, ["Title (Japan).bin"])
 
     def test_language_from_config_file_applies_to_the_terminal(self):
         self.prepare()
@@ -5664,8 +5245,8 @@ class MainTests(RedundanzTestCase):
     def test_config_file_with_bom_is_accepted(self):
         self.prepare()
         path = self.write_config('﻿{"region_priority": ["Japan", "USA"]}')
-        self.run_main("--config", str(path), "--yes")
-        self.assertEqual(self.remaining(), ["Title (Japan).bin"])
+        self.run_window_main("--config", str(path))
+        self.assertEqual(self.kept, ["Title (Japan).bin"])
 
     def test_faulty_config_file_stops_before_deleting(self):
         self.prepare()
@@ -5681,7 +5262,7 @@ class MainTests(RedundanzTestCase):
             path = self.write_config(content)
             with self.subTest(content), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
-                    self.run_main("--config", str(path), "--yes")
+                    self.run_main("--config", str(path), "--report-only")
                 self.assertEqual(len(self.remaining()), 2)
 
 
@@ -5908,7 +5489,8 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
 
         app = self.app_for({"Title (USA).sfc": b"x" * 1000, "Title.cht": b"x" * 100})
         save = app.directory / "Title.cht"
-        workbench_state.add_confirmed_saves(app.settings_path, {rf.save_file_key(save): 100})
+        workbench_state._save_settings(app.settings_path,
+                                       confirmed_save_files={rf.save_file_key(save): 100})  # confirmed with 0.24
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
             self.assertTrue(app.query_one("#nothing").display)
@@ -6468,215 +6050,6 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         await app.workers.wait_for_complete()
         await pilot.pause()
 
-    async def test_proceed_asks_with_the_confirm_message_and_no_deletes_nothing(self):
-        app = self.app_for({"Title (USA).bin": b"a", "Title (Japan).bin": b"b"})
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            await pilot.press("f12")
-            await pilot.pause()
-            self.assertIn("kind-warning", app.screen.classes)
-            self.assertEqual(self.text(app.screen, "#question-text"), app.review.confirm_message(False, ""))
-            self.assertIn("Permanently delete 1 file(s)", self.text(app.screen, "#question-text"))
-            self.assertEqual(str(app.focused.label), "No")
-            await pilot.press("enter")
-            await pilot.pause()
-            self.assertFalse(app.question_open())
-            self.assertEqual(self.names(app), ["Title (Japan).bin", "Title (USA).bin"])
-
-    async def test_yes_deletes_reports_and_the_files_leave_the_list(self):
-        app = self.app_for({"Title (USA).bin": b"a", "Title (Japan).bin": b"b",
-                            "Gone (USA) (Hack).bin": b"c", "Stays (USA).bin": b"d"}, scope="all")
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            self.no_new_analysis(app)
-            await self.proceed(app, pilot, key="f12")
-            self.assertEqual(self.names(app), ["Stays (USA).bin", "Title (USA).bin"])
-            self.assertTrue(app.question_open())
-            self.assertEqual(self.text(app.screen, "#question-title"), "Deleted")
-            self.assertEqual(self.text(app.screen, "#question-text"), "2 file(s) deleted.")
-            await pilot.press("enter")
-            await pilot.pause()
-            self.assertEqual([entry.path.name for _result, entry in app.files.values()],
-                             ["Stays (USA).bin", "Title (USA).bin"])
-            self.assertEqual(self.titles(app), ["Stays", "Title"])  # Gone had no file left
-            self.assertIn("To delete: 0 file(s)", self.text(app, "#status"))
-            self.assertFalse(app.query_one("#progress").display)
-            self.assertFalse(app.had_errors)
-            self.assertIs(app.focused, app.query_one("#games"))
-
-    async def test_changes_by_hand_are_carried_out_and_quitting_then_asks_nothing(self):
-        app = self.app_for({"Title (USA).bin": b"a", "Title (Japan).bin": b"b"})
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            await pilot.press("down", "down", "k", "up", "x")  # keep Japan, then delete USA
-            self.assertEqual(app.review.moved_count(), 2)
-            await self.proceed(app, pilot)
-            await pilot.press("enter")
-            self.assertEqual(self.names(app), ["Title (Japan).bin"])
-            self.assertEqual(app.review.moved_count(), 0)
-            await pilot.press("q")
-            await pilot.pause()
-            self.assertFalse(app.is_running)
-
-    async def test_progress_is_shown_while_deleting_and_the_list_is_locked(self):
-        files = {}
-        for game in ("Alpha", "Beta", "Gamma"):
-            files[f"{game} (USA).bin"] = b"a"
-            files[f"{game} (Japan).bin"] = b"b"
-        app = self.app_for(files)
-        seen = []
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            real_delete = app.review.delete
-
-            keys_pressed = threading.Event()
-
-            def slow_delete(progress=None):
-                def report(done, total):
-                    progress(done, total)
-                    seen.append((done, total))
-                    # The deletion waits for the keys below, however slow the machine is.
-                    keys_pressed.wait(10)
-                return real_delete(report)
-            app.review.delete = slow_delete
-            await pilot.press("f12", "left", "enter")
-            await pilot.pause(0.05)
-            self.assertTrue(app.deleting)
-            self.assertTrue(app.query_one("#progress").display)
-            self.assertTrue(self.text(app, "#status").startswith("Deleting: "))
-            self.assertTrue(app.query_one("#filter").disabled)
-            self.assertTrue(app.query_one("#views").disabled)
-            await pilot.press("x", "3", "slash", "enter", "q")
-            await pilot.pause()
-            self.assertTrue(app.is_running)  # q does not end the program while deleting
-            keys_pressed.set()
-            await app.workers.wait_for_complete()
-            await pilot.pause()
-            self.assertTrue(app.is_running)
-            self.assertFalse(app.deleting)
-            self.assertFalse(app.query_one("#progress").display)
-            self.assertFalse(app.query_one("#filter").disabled)
-            self.assertEqual(app.scope, "marked")
-            self.assertEqual(app.review.moved_count(), 0)
-            self.assertEqual(seen, [(0, 3), (1, 3), (2, 3), (3, 3)])
-            self.assertEqual(self.text(app.screen, "#question-text"), "3 file(s) deleted.")
-            self.assertEqual(len(list(app.directory.iterdir())), 3)
-
-    async def test_failed_delete_is_reported_and_sets_the_exit_code(self):
-        app = self.app_for({"Title (USA).bin": b"a", "Title (Japan).bin": b"b"})
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            with mock.patch("pathlib.Path.unlink", side_effect=PermissionError("locked")):
-                await self.proceed(app, pilot)
-            self.assertIn("kind-warning", app.screen.classes)
-            self.assertIn("locked", self.text(app.screen, "#question-text"))
-            self.assertTrue(app.had_errors)
-            await pilot.press("enter")
-            await pilot.pause()
-            self.assertEqual(len(app.review.results[0].marked), 1)
-            self.assertIn("To delete: 1 file(s)", self.text(app, "#status"))
-        self.assertEqual(len(list(app.directory.iterdir())), 2)
-
-    async def test_unexpected_error_while_deleting_unlocks_the_list(self):
-        app = self.app_for({"Title (USA).bin": b"a", "Title (Japan).bin": b"b"})
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            app.review.delete = mock.Mock(side_effect=RuntimeError("boom"))
-            await self.proceed(app, pilot)
-            self.assertIn("boom", self.text(app.screen, "#question-text"))
-            self.assertFalse(app.deleting)
-            self.assertFalse(app.query_one("#progress").display)
-            self.assertTrue(app.had_errors)
-
-    def test_run_tui_ends_with_exit_code_1_after_a_failed_delete(self):
-        with mock.patch.object(self.tui.WorkbenchApp, "run",
-                               lambda app: setattr(app, "had_errors", True)):
-            self.assertEqual(self.tui.run_tui(None, None), 1)
-        with mock.patch.object(self.tui.WorkbenchApp, "run", lambda app: None):
-            self.assertEqual(self.tui.run_tui(None, None), 0)
-
-    async def test_save_files_are_confirmed_after_deleting_and_stay_confirmed(self):
-        import workbench_state
-
-        app = self.app_for({"Title (USA).sfc": b"x" * 1000, "Title (Japan).sfc": b"x" * 1000,
-                            "Title.cht": b"x" * 100, "Other (USA).sfc": b"x" * 1000, "Other.cht": b"x" * 10},
-                           scope="marked")
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            await self.proceed(app, pilot)
-            await pilot.press("enter")
-            await pilot.pause()
-            self.assertEqual(self.names(app), ["Other (USA).sfc", "Other.cht", "Title (USA).sfc", "Title.cht"])
-            self.assertTrue(app.query_one("#nothing").display)
-            self.assertEqual(workbench_state.load_confirmed_saves(app.settings_path), {
-                rf.save_file_key(app.directory / "Title.cht"): 100,
-                rf.save_file_key(app.directory / "Other.cht"): 10,
-            })
-        again = self.tui.WorkbenchApp(app.analyze, app.directory, "marked", settings_path=app.settings_path)
-        async with again.run_test() as pilot:
-            await self.analyzed(again, pilot)
-            self.assertTrue(again.query_one("#nothing").display)
-
-    async def test_failed_remembering_is_reported_and_deletes_as_usual(self):
-        app = self.app_for({"Title (USA).sfc": b"x" * 1000, "Title (Japan).sfc": b"x" * 1000,
-                            "Title.cht": b"x" * 100})
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            with mock.patch("workbench_state.add_confirmed_saves", side_effect=PermissionError("locked")):
-                await self.proceed(app, pilot)
-            self.assertEqual(self.text(app.screen, "#question-title"), translations.tr("window.saves_not_remembered"))
-            self.assertIn("locked", self.text(app.screen, "#question-text"))
-            await pilot.press("enter")  # then the result
-            await pilot.pause()
-            self.assertEqual(self.text(app.screen, "#question-text"), "1 file(s) deleted.")
-            self.assertFalse((app.directory / "Title (Japan).sfc").exists())
-
-    async def test_without_marked_files_proceed_offers_to_confirm_save_files(self):
-        app = self.app_for({"Title (USA).sfc": b"x" * 1000, "Title.cht": b"x" * 100}, scope="marked")
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            await pilot.press("f12")
-            await pilot.pause()
-            self.assertIn("Confirm 1 suspected status or save file(s)", self.text(app.screen, "#question-text"))
-            await pilot.press("enter")  # No
-            await pilot.pause()
-            self.assertEqual(self.titles(app), ["Title"])
-            await pilot.press("f12", "left", "enter")
-            await pilot.pause()
-            self.assertTrue(app.query_one("#nothing").display)
-            self.assertEqual(len(list(app.directory.iterdir())), 2)
-
-    async def test_nothing_to_delete_is_a_message_and_deletes_nothing(self):
-        app = self.app_for({"Alpha (USA).bin": b"a"})
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            await pilot.press("f12")
-            await pilot.pause()
-            self.assertEqual(self.text(app.screen, "#question-title"), "Nothing to delete")
-            self.assertEqual(self.buttons(app), ["OK"])
-            await pilot.press("enter")
-            await pilot.pause()
-        self.assertEqual(len(list(app.directory.iterdir())), 1)
-
-    async def test_filter_stays_after_deleting_and_the_message_names_hidden_files(self):
-        app = self.app_for(self.FILTER_GAMES, scope="all")
-        async with app.run_test() as pilot:
-            await self.analyzed(app, pilot)
-            await self.filter_for(app, pilot, *"two")
-            await pilot.press("f12")
-            await pilot.pause()
-            self.assertIn("Not shown: 1 file(s)", self.text(app.screen, "#question-text"))
-            await pilot.press("left", "enter")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
-            await pilot.press("enter")
-            await pilot.pause()
-            self.assertEqual(app.query_one("#filter").value, "two")
-            self.assertEqual(self.titles(app), ["Two"])
-            self.assertEqual(self.names(app), ["One (USA).bin", "Two (USA).bin"])
-
-    # Step 10: folder choice --------------------------------------------------------------------
-
     def other_folder(self, files=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -6991,12 +6364,11 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         app = self.app_for({"Title (USA).bin": b"a", "Title (Japan).bin": b"b"})
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
-            await self.burst(app, pilot, "f12", "left", "enter")
+            await self.burst(app, pilot, "f12", "enter")  # the message about the game repository, then OK
             await app.workers.wait_for_complete()
             await pilot.pause()
-            self.assertEqual(self.names(app), ["Title (USA).bin"])  # Yes was chosen
-            await self.burst(app, pilot, "enter", "x")  # OK, then the list again
             self.assertFalse(app.question_open())
+            self.assertEqual(self.names(app), ["Title (Japan).bin", "Title (USA).bin"])  # nothing deleted
 
     async def test_keys_typed_ahead_after_o_stay_in_the_folder_choice(self):
         app = self.app_for(self.TWO_GAMES)
@@ -7559,19 +6931,6 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             self.tui.run_tui(None, None, None, None, True)
         self.assertEqual(seen, [(True, True), (False, True), (True, False)])
 
-    def test_delete_question_names_the_trash_of_the_system(self):
-        folder = self.demo_folder({"Title (USA).bin": b"a", "Title (Japan).bin": b"b"})
-        config = rules_config()
-        review = rf.Review(rf.scan_directory(folder, config), config)
-        with mock.patch.object(rf.os, "name", "nt"):
-            self.assertIn("Recycle Bin", review.confirm_message())
-        with mock.patch.object(rf.os, "name", "posix"):
-            self.assertIn("do not go to the trash", review.confirm_message())
-            translations.set_language("es")
-            self.assertIn("papelera.", review.confirm_message())
-
-    # r and F5: analyze again (the help row named r, but it was missing until step 14) -----------
-
     async def test_r_and_f5_read_the_folder_again(self):
         app = self.app_for(self.TWO_GAMES)
         async with app.run_test() as pilot:
@@ -7795,6 +7154,12 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one("#filter").value, "x")
         self.assertEqual(len(list(app.directory.iterdir())), 4)
 
+    def test_run_tui_ends_with_exit_code_1_after_an_error(self):
+        with mock.patch.object(self.tui.WorkbenchApp, "run",
+                               lambda app: setattr(app, "had_errors", True)):
+            self.assertEqual(self.tui.run_tui(None, None), 1)
+        with mock.patch.object(self.tui.WorkbenchApp, "run", lambda app: None):
+            self.assertEqual(self.tui.run_tui(None, None), 0)
 
 class GamelistTests(OverviewWindowBase):
     """The gamelist.xml of a platform: checked, then taken over into the database (input, not master)."""
@@ -8370,304 +7735,6 @@ class GameViewTerminalTests(OverviewTerminalBase):
             self.assertEqual([column.key.value for column in table.ordered_columns], ["file", "size", "note"])
 
 
-class MediaFollowTests(OverviewWindowBase):
-    """Stage 4: the media of deleted ROMs go with them; media named after a renamed ROM are renamed."""
-
-    def setUp(self):
-        super().setUp()
-        nes = self.roms / "nes"
-        (nes / "images").mkdir()
-        for name in ("Game (USA).nes", "Game (Europe).nes"):
-            self.write("nes", name, name.encode())
-        for name in ("Game (USA)-image.png", "Game (Europe)-image.png", "Game (Europe)-video.mp4", "shared.png"):
-            self.write("nes", "images/" + name, b"m")
-        (nes / "gamelist.xml").write_text(
-            "<gameList><game><path>./Game (USA).nes</path><name>G</name><box>./images/shared.png</box></game>"
-            "<game><path>./Game (Europe).nes</path><name>G</name><box>./images/shared.png</box></game></gameList>",
-            encoding="utf-8")
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-
-    def test_media_of_deleted_roms_are_deleted_shared_ones_stay(self):
-        review = self.analyze(self.roms / "nes")
-        self.assertEqual([entry.path.name for result in review.results for entry in result.marked],
-                         ["Game (Europe).nes"])
-        message = review.confirm_message(True)
-        self.assertIn("1 media file(s)", message)  # the image; the video passes to Game (USA), which has none
-        deleted, errors = review.delete()
-        self.assertEqual((deleted, errors, review.media_deleted), (1, [], 1))
-        images = sorted(path.name for path in (self.roms / "nes" / "images").iterdir())
-        self.assertEqual(images, ["Game (Europe)-video.mp4", "Game (USA)-image.png", "shared.png"])
-        self.assertIn("1 media file(s) deleted", review.done_message(deleted))
-        import workbench_db
-
-        info = workbench_db.load_game_info(self.roms / "nes")
-        self.assertNotIn("Game (Europe).nes", info)
-        self.assertEqual(info["Game (USA).nes"]["media"]["box"], ["images/shared.png"])
-        self.assertEqual(info["Game (USA).nes"]["media"]["video"], ["images/Game (Europe)-video.mp4"])
-        self.assertEqual(workbench_db.gamelist_report(self.roms / "nes")["equivalent"],
-                         [("Game (USA).nes", "images/Game (Europe)-video.mp4")])
-
-    def test_media_named_after_a_renamed_rom_are_renamed(self):
-        nes = self.roms / "nes"
-        for name in ("01 - Alpha (USA).nes", "02 - Beta (USA).nes"):
-            self.write("nes", name, name.encode())
-        self.write("nes", "images/01 - Alpha (USA)-image.png", b"m")
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-        review = self.analyze(nes)
-        review.delete()
-        self.assertTrue((nes / "Alpha (USA).nes").exists())
-        self.assertTrue((nes / "images" / "Alpha (USA)-image.png").exists())
-        self.assertFalse((nes / "images" / "01 - Alpha (USA)-image.png").exists())
-        self.assertEqual(review.media_renamed, 1)
-        info = workbench_db.load_game_info(nes)
-        self.assertEqual(info["Alpha (USA).nes"]["media"]["image"], ["images/Alpha (USA)-image.png"])
-
-
-class CleanupAllTests(OverviewWindowBase):
-    """F12 in the overview: the cleanup of every scanned platform."""
-
-    def setUp(self):
-        super().setUp()
-        self.write("nes", "Title (USA).nes", b"usa")
-        self.write("nes", "Title (Japan).nes", b"jap")
-        self.write("snes", "057 Game (USA).sfc", b"g")
-        self.write("snes", "Game (Japan).sfc", b"j")
-        (self.roms / "gb").mkdir(exist_ok=True)
-        self.write("gb", "Clear (USA).gb", b"c")
-
-    def scan(self):
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-
-    def test_every_scanned_platform_is_cleaned_up(self):
-        import workbench_db
-
-        self.scan()
-        plan = workbench_db.cleanup_plan(self.roms, self.config)
-        self.assertEqual([directory.name for directory, _review in plan.platforms], ["nes", "snes"])
-        message = plan.message()
-        self.assertIn("Clean up 2 platform(s) (nes, snes) and permanently delete 2 file(s)", message)
-        self.assertIn("1 kept file(s) lose the number in front of the name.", message)
-        outcome = workbench_db.run_cleanup(plan)
-        self.assertEqual((outcome.deleted, outcome.renamed, outcome.errors), (2, 1, []))
-        self.assertEqual(sorted(path.name for path in (self.roms / "nes").iterdir()), ["Title (USA).nes"])
-        self.assertEqual(sorted(path.name for path in (self.roms / "snes").iterdir()), ["Game (USA).sfc"])
-        self.assertEqual(outcome.message(), "2 file(s) deleted.\n1 file(s) renamed.")
-        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
-        self.assertEqual((rows["nes"].marked, rows["nes"].state), (0, "current"))
-        self.assertEqual((rows["snes"].marked, rows["snes"].state), (0, "current"))
-        self.assertEqual(workbench_db.cleanup_plan(self.roms, self.config).platforms, [])
-
-    def test_changed_and_unscanned_platforms_are_left_alone(self):
-        import workbench_db
-
-        self.scan()
-        self.write("nes", "Title (Europe).nes", b"eur")  # changed since the scan
-        (self.roms / "new").mkdir()
-        self.write("new", "Other (USA).nes", b"o")
-        self.write("new", "Other (Japan).nes", b"p")
-        plan = workbench_db.cleanup_plan(self.roms, self.config)
-        self.assertEqual([directory.name for directory, _review in plan.platforms], ["snes"])
-        self.assertEqual((plan.changed, plan.not_scanned), (["nes"], ["new"]))
-        message = plan.message()
-        self.assertIn("Left alone, changed since the last scan (scan them first): nes", message)
-        self.assertIn("Left alone, never scanned: new", message)
-        workbench_db.run_cleanup(plan)
-        self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
-        self.assertTrue((self.roms / "new" / "Other (Japan).nes").exists())
-
-    def test_changes_by_hand_and_problems_count(self):
-        import workbench_db
-
-        self.write("snes", "Game (Europe).nes", b"e")  # a problem: another file type may get lost
-        self.scan()
-        results = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
-        review = rf.Review(results, self.config, collection_root=self.roms, directory=self.roms / "nes")
-        review.promote(results[0], results[0].marked[0])  # keep the Japanese file as well (k)
-        plan = workbench_db.cleanup_plan(self.roms, self.config)
-        self.assertEqual([directory.name for directory, _review in plan.platforms], ["snes"])
-        self.assertIn("1 problematic game(s) are among them.", plan.message())
-        workbench_db.run_cleanup(plan)
-        self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
-
-    def test_gamelists_that_name_deleted_files_are_written_anew(self):
-        import workbench_db
-
-        (self.roms / "nes" / "gamelist.xml").write_text(
-            "<gameList><game><path>./Title (Japan).nes</path><name>T</name></game>"
-            "<game><path>./Title (USA).nes</path><name>T</name></game></gameList>", encoding="utf-8")
-        self.scan()
-        plan = workbench_db.cleanup_plan(self.roms, self.config)
-        self.assertEqual([possible for _text, possible in plan.choices()], [True, True, False])
-        self.assertIn("1 platform(s)", plan.choices()[1][0])
-        outcome = workbench_db.run_cleanup(plan, media=False)
-        self.assertEqual(outcome.gamelists, 1)
-        self.assertNotIn("Title (Japan)", (self.roms / "nes" / "gamelist.xml").read_text(encoding="utf-8"))
-        self.assertIn("gamelist.xml written anew: 1.", outcome.message())
-
-    def test_the_progress_runs_once_over_all_platforms_and_names_each_step(self):
-        import workbench_db
-
-        (self.roms / "nes" / "gamelist.xml").write_text(
-            "<gameList><game><path>./Title (Japan).nes</path><name>T</name></game></gameList>", encoding="utf-8")
-        self.scan()
-        seen = []
-        workbench_db.run_cleanup(workbench_db.cleanup_plan(self.roms, self.config),
-                                 lambda *state: seen.append(workbench_db.cleanup_progress(*state)))
-        values = [value for _text, value, _maximum in seen]
-        self.assertEqual(values, sorted(values))  # never back to the start with the next platform
-        self.assertEqual({maximum for _text, _value, maximum in seen}, {len(values) and seen[0][2]})
-        texts = [text for text, _value, _maximum in seen]
-        self.assertTrue(any("writing the gamelist.xml" in text for text in texts))
-        self.assertTrue(any("looking for unused and duplicate media" in text for text in texts))
-        self.assertEqual(workbench_db.cleanup_progress("psx", 1, 1, "media"),
-                         ("Cleaning up psx: looking for unused and duplicate media", 70, 100))
-
-    def test_only_the_chosen_steps_run(self):
-        import workbench_db
-
-        (self.roms / "nes" / "gamelist.xml").write_text(
-            "<gameList><game><path>./Title (Japan).nes</path><name>T</name></game></gameList>", encoding="utf-8")
-        self.scan()
-        before = (self.roms / "nes" / "gamelist.xml").read_text(encoding="utf-8")
-        outcome = workbench_db.run_cleanup(workbench_db.cleanup_plan(self.roms, self.config), gamelists=False)
-        self.assertEqual(outcome.gamelists, 0)
-        self.assertEqual((self.roms / "nes" / "gamelist.xml").read_text(encoding="utf-8"), before)
-        self.assertFalse((self.roms / "nes" / "Title (Japan).nes").exists())
-        self.scan()
-        plan = workbench_db.cleanup_plan(self.roms, self.config)
-        self.assertFalse(plan.platforms)  # no ROMs any more, but the gamelist.xml names a deleted one
-        self.assertTrue(plan.has_work())
-        self.assertIn("No scanned platform has ROM files to delete or rename.", plan.message())
-        outcome = workbench_db.run_cleanup(plan, roms=False, media=False)
-        self.assertEqual((outcome.deleted, outcome.gamelists), (0, 1))
-
-    def test_f12_in_the_overview_asks_once_and_cleans_up(self):
-        self.scan()
-        window = self.make_window(self.roms)
-        window.open_folder(self.roms)
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askchoices",
-                        return_value=(False, [True, False, False])) as ask:
-            window.confirm_delete()
-            self.finish(window)
-        self.assertIn("Clean up 2 platform(s)", ask.call_args.args[1])
-        self.assertTrue((self.roms / "nes" / "Title (Japan).nes").exists())
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askchoices", return_value=(True, [True, True, True])), \
-                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
-            window.confirm_delete()
-            self.finish(window)
-        self.assertEqual(info.call_args.args[1], "2 file(s) deleted.\n1 file(s) renamed.")
-        self.assertFalse((self.roms / "nes" / "Title (Japan).nes").exists())
-        self.assertIsNotNone(window.overview_panel)
-        self.assertEqual(window.overview_panel.tree.item("nes", "values")[2], "0")  # nothing marked any more
-
-    def test_long_work_shows_its_progress_at_the_bottom_and_keeps_the_window_open(self):
-        import threading
-
-        window = self.make_window(self.roms)
-        window.open_folder(self.roms)
-        release, results = threading.Event(), []
-
-        def work(report):
-            report("Step 3 of 10", 3, 10)
-            release.wait(10)
-            return "done"
-
-        window._in_background(work, lambda result, error: results.append((result, error)), writing=True)
-        deadline = time.monotonic() + 5
-        while window.status.get() != "Step 3 of 10" and time.monotonic() < deadline:
-            window.root.update()
-            time.sleep(0.01)
-        self.assertEqual(window.status.get(), "Step 3 of 10")  # the window answers while the work runs
-        self.assertEqual(window.bottom_progress.winfo_manager(), "place")
-        self.assertEqual(str(window.bottom_progress.place_info()["in"]), str(window.status_label))
-        self.assertEqual(float(window.bottom_progress.cget("value")), 3)
-        self.assertFalse(window._overview_keys_work())
-        with mock.patch.object(window.root, "destroy") as destroy:
-            window.close()
-        destroy.assert_not_called()
-        self.assertEqual(window.status.get(), "Please wait: files are being moved or deleted.")
-        release.set()
-        self.finish(window)
-        self.assertEqual(results, [("done", None)])
-        self.assertEqual(window.bottom_progress.winfo_manager(), "")
-        self.assertTrue(window._overview_keys_work())
-
-    def test_a_long_question_scrolls_and_keeps_its_buttons_visible(self):
-        import tkinter
-
-        window = self.make_window(self.roms)
-        window.root.deiconify()
-        window.root.geometry("900x500")
-        window.open_folder(self.roms)
-        message = "\n".join(f"platform {number}: 12 game(s)" for number in range(200))
-        seen = {}
-
-        def look():
-            frame = window._questions[-1][0]
-            widgets = [frame]
-            while widgets:
-                widget = widgets.pop()
-                widgets.extend(widget.winfo_children())
-                if isinstance(widget, tkinter.Text):
-                    seen["text"] = widget.get("1.0", "end-1c")
-                if widget.winfo_class() == "TButton":
-                    seen.setdefault("buttons", []).append(widget.winfo_ismapped()
-                                                          and widget.winfo_rooty() + widget.winfo_height()
-                                                          <= window.root.winfo_rooty() + window.root.winfo_height())
-            window._answer(1)
-
-        window.root.after(300, look)
-        answer = window.ask("question", "Enrich", message, [("dialog.yes", True), ("dialog.no", False)], False)
-        window.root.withdraw()
-        self.assertFalse(answer)
-        self.assertEqual(seen["text"], message)
-        self.assertEqual(seen["buttons"], [True, True])  # both inside the window, not pushed off by the text
-
-    def test_short_work_keeps_the_window_answering_but_takes_no_input(self):
-        import threading
-
-        window = self.make_window(self.roms)
-        window.open_folder(self.roms)
-        release, seen = threading.Event(), {}
-
-        def look():
-            seen["waiting"] = window._waiting
-            seen["focus"] = window.root.focus_get()
-            with mock.patch.object(window.root, "destroy") as destroy:
-                window.close()
-            seen["closed"] = destroy.called
-            release.set()
-
-        def work():
-            release.wait(10)
-            return 42
-
-        window.root.after(100, look)
-        self.assertEqual(window._wait_for(work), 42)  # the window answered meanwhile: look() ran
-        self.assertTrue(seen["waiting"])
-        self.assertIn(seen["focus"], (window._shield, None))  # keys go to the shield, which has no bindings
-        self.assertEqual(window._shield.bindtags(), (str(window._shield),))
-        self.assertFalse(seen["closed"])
-        self.assertFalse(window._waiting)
-        with self.assertRaises(ValueError):
-            window._wait_for(lambda: (_ for _ in ()).throw(ValueError("broken")))
-
-    def test_f12_with_nothing_to_do_says_so(self):
-        window = self.make_window(self.roms)
-        window.open_folder(self.roms)  # nothing scanned yet
-        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
-            window.confirm_delete()
-            self.finish(window)
-        self.assertIn("Nothing to clean up: no scanned platform has ROM files to delete or rename", info.call_args.args[1])
-        self.assertIn("Left alone, never scanned: gb, nes, snes", info.call_args.args[1])
-
-
 class MergePlatformsTests(OverviewWindowBase):
     """j in the overview: merging two platforms, files and database entries."""
 
@@ -9223,7 +8290,6 @@ class EquivalentMediaTests(OverviewWindowBase):
         report = workbench_db.gamelist_report(self.roms / "nes")
         self.assertIn(("Pac-Man (USA).nes", "images/PacMan (USA) (Namco)-image.png"), report["equivalent"])
         self.assertEqual(report["unassigned"], [("image", "images/Unknown (USA)-image.png")])
-        self.assertEqual(workbench_db.unused_media(self.roms / "nes"), [("images/Unknown (USA)-image.png", 1)])
 
     def test_the_identical_copy_hands_its_image_to_the_one_that_stays(self):
         import workbench_db
@@ -9235,11 +8301,15 @@ class EquivalentMediaTests(OverviewWindowBase):
         review = self.analyze(nes)
         result = next(result for result in review.results if result.title.startswith("Bard"))
         self.assertEqual([entry.path.name for entry in result.marked], ["Bard's Tale  The (USA).nes"])
-        self.assertNotIn("media file(s)", review.confirm_message(True))
-        review.delete()
-        self.assertTrue((nes / "images" / "Bard's Tale  The (USA)-image.png").exists())
-        info = workbench_db.load_game_info(nes)
-        self.assertEqual(info["Bard's Tale, The (USA).nes"]["media"]["image"], ["images/Bard's Tale  The (USA)-image.png"])
+        import workbench_golden
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        self.assertTrue((golden / "images" / "Bard's Tale  The (USA)-image.png").is_file())
+        self.assertFalse((golden / "Bard's Tale  The (USA).nes").exists())
+        gamelist = (golden / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<path>./Bard's Tale, The (USA).nes</path>", gamelist.replace("&apos;", "'"))
+        self.assertIn("./images/Bard's Tale  The (USA)-image.png", gamelist.replace("&apos;", "'"))
 
     def test_enrich_counts_and_skips_by_the_name_comparison(self):
         import workbench_db
@@ -9433,26 +8503,6 @@ class WriteGamelistTests(OverviewWindowBase):
             window._write_key()
         self.assertIn("RCW", (self.nes / "gamelist.xml").read_text(encoding="utf-8"))
         self.assertIn("written: 2 games", window.status.get())
-
-    def test_the_cleanup_writes_it_anew_when_chosen(self):
-        (self.nes / "10yard.zip").unlink()  # its entry names a file that is gone
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-        window = self.make_window(self.nes)
-        window.open_folder(self.nes)
-        self.wait(window)
-        import rom_cleanup_workbench_window as wm
-
-        with mock.patch.object(wm.messagebox, "askchoices", return_value=(True, [False, True, False])) as ask, \
-                mock.patch.object(wm.messagebox, "showinfo") as info:
-            window.confirm_delete()  # only the gamelist.xml: the ROMs and the media stay
-        self.assertTrue((self.nes / "1941.zip").exists())
-        self.assertTrue(ask.call_args.args[2][1][1])  # an orphaned entry: the gamelist.xml can be written anew
-        written = (self.nes / "gamelist.xml").read_text(encoding="utf-8")
-        self.assertIn("RCW", written)
-        self.assertNotIn("10yard.zip", written)
-        self.assertIn("gamelist.xml written anew: 1.", info.call_args.args[1])
 
 
 class WriteGamelistTerminalTests(OverviewTerminalBase):
@@ -9765,7 +8815,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 9)
+        self.assertEqual(version, 10)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9783,7 +8833,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 9)
+        self.assertEqual(version, 10)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -10016,145 +9066,6 @@ class GameHeadingTests(unittest.TestCase):
         self.assertEqual(workbench_view.game_heading(result, info), "10yard")
         self.assertEqual(workbench_view.game_heading(mock.Mock(keep=[], marked=[japan], title="10yard"), info),
                          "10yard")  # only the kept file counts
-
-
-
-def _unused_media_platform(nes):
-    """A platform with used and unused media: named after a ROM, linked, unused, outside media folders."""
-    for path in ("images/Title (USA)-image.png", "images/Gone-image.png", "images/linked.png", "videos/old.mp4",
-                 "Game Folder/cover.jpg", "cover.png"):
-        (nes / path).parent.mkdir(parents=True, exist_ok=True)
-        (nes / path).write_bytes(b"m" * 1024)
-    (nes / "gamelist.xml").write_text(
-        "<gameList><game><path>./Title (Japan).nes</path><name>T</name><image>./images/linked.png</image></game>"
-        "</gameList>", encoding="utf-8")
-
-
-class UnusedMediaTests(OverviewWindowBase):
-    """Clean up: media files that no ROM is named like and no gamelist.xml links are deleted on request."""
-
-    def setUp(self):
-        super().setUp()
-        self.fill()
-        _unused_media_platform(self.roms / "nes")
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-
-    def test_only_unused_media_in_media_folders_are_found_and_deleted(self):
-        import workbench_db
-
-        nes = self.roms / "nes"
-        unused = workbench_db.unused_media(nes)
-        self.assertEqual(unused, [("images/Gone-image.png", 1024), ("videos/old.mp4", 1024)])
-        self.assertEqual(workbench_db.tidying_of(nes, False).media, unused)
-        self.assertEqual(workbench_db.delete_unused_media(nes, [path for path, _size in unused]), (2, []))
-        for path in ("images/Title (USA)-image.png", "images/linked.png", "Game Folder/cover.jpg", "cover.png"):
-            self.assertTrue((nes / path).is_file(), path)
-        self.assertFalse((nes / "images" / "Gone-image.png").exists())
-        self.assertEqual(workbench_db.unused_media(nes), [])
-        with workbench_db.Collection(self.roms) as collection:
-            self.assertEqual(collection.media_counts("nes")[1], 1)  # Game Folder/cover.jpg stays
-
-    def test_orphaned_entries_make_the_cleanup_write_the_gamelist_anew(self):
-        import workbench_db
-
-        snes = self.roms / "snes"
-        rom = next(path.name for path in snes.iterdir() if path.is_file())
-        (snes / "gamelist.xml").write_text(
-            "<gameList><game><path>./" + rom + "</path><name>Kept</name></game>"
-            "<game><path>./images/Kept.png</path><name>Kept</name></game></gameList>", encoding="utf-8")
-        workbench_db.scan_all(self.roms)
-        tidying = workbench_db.tidying_of(snes, False)
-        self.assertEqual((tidying.gamelist, tidying.media), (1, []))  # one entry stays, the orphan goes
-        self.assertEqual(workbench_db.tidy(snes, True, True), (1, 0, []))
-        self.assertNotIn("Kept.png", (snes / "gamelist.xml").read_text(encoding="utf-8"))
-        self.assertEqual(workbench_db.tidying_of(snes, False).gamelist, 0)  # nothing to write anew any more
-        self.assertEqual(workbench_db.tidying_of(snes, True).gamelist, 1)  # unless ROMs go
-
-    def test_the_three_steps_with_what_each_would_do(self):
-        import workbench_db
-
-        tidying = workbench_db.tidying_of(self.roms / "nes", False)
-        choices = workbench_db.cleanup_choices(0, 0, [tidying], roms=False)
-        self.assertEqual(choices, [
-            ("Delete ROM files no longer needed: 0 file(s), 0.0 MB", False),
-            ("Write the gamelist.xml anew: 0 entries (the old file is kept as .bak)", False),
-            ("Delete media files no longer needed: 2 file(s), 0.0 MB", True)])
-        choices = workbench_db.cleanup_choices(3, 2 * 1024 * 1024, [workbench_db.tidying_of(self.roms / "nes", True)])
-        self.assertEqual(choices[0], ("Delete ROM files no longer needed: 3 file(s), 2.0 MB", True))
-        self.assertEqual(choices[1], ("Write the gamelist.xml anew: 3 entries (the old file is kept as .bak)", True))
-
-    def test_a_medium_of_a_deleted_game_becomes_unused(self):
-        import workbench_db
-
-        (self.roms / "nes" / "Title (USA).nes").unlink()
-        # Title (Japan) is the same game: the image belongs to it by the name comparison and stays
-        self.assertNotIn(("images/Title (USA)-image.png", 1024), workbench_db.unused_media(self.roms / "nes"))
-        (self.roms / "nes" / "Title (Japan).nes").unlink()
-        self.assertIn(("images/Title (USA)-image.png", 1024), workbench_db.unused_media(self.roms / "nes"))
-
-    def test_nothing_outside_the_media_folders_is_ever_deleted(self):
-        import workbench_db
-
-        nes = self.roms / "nes"
-        self.assertEqual(workbench_db.delete_unused_media(nes, ["cover.png", "Game Folder/cover.jpg", "../x.png"]),
-                         (0, []))
-        self.assertTrue((nes / "cover.png").is_file())
-
-    def test_an_unreadable_gamelist_deletes_nothing(self):
-        import workbench_db
-
-        (self.roms / "nes" / "gamelist.xml").write_text("<gameList><game>", encoding="utf-8")
-        with self.assertRaises(ValueError) as caught:
-            workbench_db.unused_media(self.roms / "nes")
-        self.assertIn("cannot be read", str(caught.exception))
-
-    def test_clean_up_in_the_window_deletes_only_the_media_chosen(self):
-        nes = self.roms / "nes"
-        window = self.make_window(nes)
-        window.open_folder(nes)
-        self.wait(window)
-        marked = [entry.path for result in window.review.results for entry in result.marked]
-        self.assertTrue(marked)
-        import rom_cleanup_workbench_window as wm
-
-        with mock.patch.object(wm.messagebox, "askchoices", return_value=(True, [False, False, True])) as ask, \
-                mock.patch.object(wm.messagebox, "showinfo") as info:
-            window.confirm_delete()
-        title, message, choices = ask.call_args.args
-        self.assertEqual(title, "Clean up nes")
-        self.assertIn("No ROM of the folder is named like them", message)
-        self.assertEqual([possible for _text, possible in choices], [True, True, True])
-        self.assertFalse((nes / "videos" / "old.mp4").exists())
-        self.assertTrue(all(path.exists() for path in marked))  # the ROMs were not chosen
-        self.assertEqual(info.call_args.args[1], "2 unused media file(s) deleted.")
-        with mock.patch.object(wm.messagebox, "askchoices", return_value=(False, [True, True, True])):
-            window.confirm_delete()  # Cancel: nothing happens
-        self.assertTrue(all(path.exists() for path in marked))
-
-    def test_the_question_has_check_boxes(self):
-        nes = self.roms / "nes"
-        window = self.make_window(nes)
-        window.open_folder(nes)
-        self.wait(window)
-        seen = []
-
-        def look_then_cancel():
-            frame = window._questions[-1][0]
-            seen.extend((str(widget.cget("text")), "disabled" in widget.state())
-                        for child in frame.winfo_children() for widget in child.winfo_children()
-                        if widget.winfo_class() == "TCheckbutton")
-            window._answer(1)
-
-        window.root.after(50, look_then_cancel)
-        result = window.ask("warning", "T", "M", (("cleanup.button", True), ("settings.cancel", False)), False,
-                            choices=[("one", True), ("two", False)])
-        self.assertEqual(result, (False, [False, False]))  # Cancel ticks nothing
-        self.assertEqual(seen, [("one", False), ("two", True)])  # a step without work cannot be ticked
-        window.root.after(50, lambda: window._answer(0))
-        self.assertEqual(window.ask("warning", "T", "M", (("cleanup.button", True), ("settings.cancel", False)),
-                                    False, choices=[("one", True), ("two", False)]), (True, [True, False]))
 
 
 class ManufacturerTests(unittest.TestCase):
@@ -10659,111 +9570,6 @@ class ExportTerminalTests(OverviewTerminalBase):
         self.assertTrue((target / "Roms" / "FC" / "Title (USA).nes").is_file())
 
 
-class DuplicateMediaTests(OverviewWindowBase):
-    """Clean up, third step: of several media of a game in one category, the one in downloaded_images stays."""
-
-    def setUp(self):
-        super().setUp()
-        self.write("snes", "Game (USA).sfc", b"g")
-        snes = self.snes = self.roms / "snes"
-        for path in ("downloaded_images/Game (USA)-wheel.png", "wheel/Game (USA).png", "boxart/Game (USA).png",
-                     "downloaded_images/Game (USA)-boxart.png", "logos/Game (USA)-logo.png"):
-            (snes / path).parent.mkdir(parents=True, exist_ok=True)
-            (snes / path).write_bytes(b"p" * 100)
-        (snes / "gamelist.xml").write_text(
-            "<gameList><game><path>./Game (USA).sfc</path><name>Game</name>"
-            "<wheel>./wheel/Game (USA).png</wheel><boxart>./boxart/Game (USA).png</boxart>"
-            "<logo>./downloaded_images/Game (USA)-wheel.png</logo></game></gameList>", encoding="utf-8")
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-
-    def test_the_downloaded_one_stays_and_categories_stay_apart(self):
-        import workbench_db
-
-        duplicates = workbench_db.duplicate_media(self.snes)
-        # boxart: the downloaded one stays; logo: the gamelist names the downloaded wheel, logos/ goes; the wheel
-        # folder's file is the only wheel (the downloaded wheel is linked as logo only): it stays
-        self.assertEqual([path for path, _size in duplicates.files],
-                         ["boxart/Game (USA).png", "logos/Game (USA)-logo.png"])
-        self.assertTrue(duplicates.in_gamelist)
-        tidying = workbench_db.tidying_of(self.snes, False)
-        self.assertEqual(tidying.duplicates, 2)
-        self.assertTrue(tidying.gamelist)  # the gamelist.xml links a duplicate: written anew
-
-    def test_the_cleanup_deletes_them_and_the_gamelist_no_longer_names_them(self):
-        import workbench_db
-
-        written, deleted, errors = workbench_db.tidy(self.snes, False, True)  # media only: the gamelist follows
-        self.assertEqual(errors, [])
-        self.assertTrue(written)
-        self.assertTrue((self.snes / "wheel" / "Game (USA).png").exists())
-        self.assertFalse((self.snes / "logos" / "Game (USA)-logo.png").exists())
-        self.assertFalse((self.snes / "boxart" / "Game (USA).png").exists())
-        self.assertTrue((self.snes / "downloaded_images" / "Game (USA)-wheel.png").exists())
-        self.assertTrue((self.snes / "downloaded_images" / "Game (USA)-boxart.png").exists())
-        text = (self.snes / "gamelist.xml").read_text(encoding="utf-8")
-        self.assertNotIn("./boxart/Game (USA).png", text)
-        self.assertIn("downloaded_images/Game (USA)-boxart.png", text)
-        self.assertEqual(workbench_db.duplicate_media(self.snes).files, [])
-        workbench_db.scan_all(self.roms)  # a scan does not bring them back
-        self.assertEqual(workbench_db.duplicate_media(self.snes).files, [])
-
-    def test_the_first_read_stays_without_a_downloaded_one(self):
-        import workbench_db
-
-        for path in ("downloaded_images/Game (USA)-wheel.png", "downloaded_images/Game (USA)-boxart.png"):
-            (self.snes / path).unlink()
-        (self.snes / "gamelist.xml").write_text(
-            "<gameList><game><path>./Game (USA).sfc</path><name>Game</name>"
-            "<boxart>./boxart/Game (USA).png</boxart></game></gameList>", encoding="utf-8")
-        (self.snes / "covers").mkdir()
-        (self.snes / "covers" / "Game (USA)-boxart.png").write_bytes(b"c")
-        workbench_db.scan_all(self.roms)
-        files = [path for path, _size in workbench_db.duplicate_media(self.snes).files]
-        self.assertEqual(files, ["covers/Game (USA)-boxart.png"])  # the gamelist's link was read first
-
-
-class UnusedMediaTerminalTests(OverviewTerminalBase):
-    """F12 in the overview of the terminal version: the three steps as check boxes."""
-
-    def setUp(self):
-        super().setUp()
-        _unused_media_platform(self.roms / "nes")
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-
-    async def test_f12_in_the_overview_offers_the_media(self):
-        app = self.app(self.roms)
-        async with app.run_test(size=(160, 40)) as pilot:
-            await self.settle(app, pilot)
-            await pilot.press("f12")
-            for _ in range(50):
-                await pilot.pause(0.05)
-                if isinstance(app.screen, self.tui.ChoiceScreen):
-                    break
-            self.assertIsInstance(app.screen, self.tui.ChoiceScreen)
-            self.assertEqual([possible for _text, possible in app.screen.choices][2], True)
-            await pilot.press("escape")  # Cancel
-            await pilot.pause()
-            self.assertTrue((self.roms / "nes" / "images" / "Gone-image.png").exists())
-            await pilot.press("f12")
-            for _ in range(50):
-                await pilot.pause(0.05)
-                if isinstance(app.screen, self.tui.ChoiceScreen):
-                    break
-            app.screen.dismiss((True, [False, False, True]))
-            for _ in range(100):  # until the cleanup in the background is done, database closed
-                await pilot.pause(0.05)
-                if not app.deleting and not (self.roms / "nes" / "images" / "Gone-image.png").exists():
-                    break
-            await pilot.pause(0.2)
-            self.assertFalse(app.deleting)
-            self.assertFalse((self.roms / "nes" / "images" / "Gone-image.png").exists())
-            self.assertTrue((self.roms / "nes" / "images" / "linked.png").exists())
-
-
 SUMMARY_GAMELIST = """<?xml version="1.0"?>
 <gameList>
   <game><path>./Alpha (USA).nes</path><name>Alpha</name><rating>0.9</rating><players>1-2</players>
@@ -11090,8 +9896,11 @@ class KnownWritePathsTests(OverviewWindowBase):
         info = workbench_db.load_game_info(self.roms / "nes")
         self.assertEqual(info["Title (USA).nes"]["developer"], "Someone")
 
-    def test_the_cleanup_deletes_renames_and_writes(self):
+    # Step 2 turned this: cleaning up builds the golden copy.
+
+    def test_the_cleanup_leaves_the_collection_unchanged(self):
         import workbench_db
+        import workbench_golden
 
         self.write("nes", "Title (USA).nes", b"usa")
         self.write("nes", "Title (Japan).nes", b"jap")
@@ -11100,9 +9909,12 @@ class KnownWritePathsTests(OverviewWindowBase):
         self.write("nes", "images/Nobody (USA)-image.png", b"png")
         workbench_db.scan_all(self.roms)
         before = self.snapshot()
-        workbench_db.run_cleanup(workbench_db.cleanup_plan(self.roms, self.config))
-        self.assert_changed(before, "file removed: nes/Title (Japan).nes", "file removed: snes/057 Game (USA).sfc",
-                            "file added: snes/Game (USA).sfc", "file removed: nes/images/Nobody (USA)-image.png")
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        self.assertEqual(outcome.errors, [])
+        assert_collection_unchanged(self, before)
+        golden = self.repository.folder / "Golden Copy"
+        self.assertTrue((golden / "snes" / "Game (USA).sfc").is_file())
+        self.assertFalse((golden / "nes" / "Title (Japan).nes").exists())
 
     def test_merging_moves_and_deletes_folders(self):
         import workbench_db
@@ -11421,3 +10233,161 @@ class GameRepositoryTerminalTests(OverviewTerminalBase):
             self.assertIn("Game repository:", str(app.query_one("#folder").render()))
         self.assertTrue((self.roms.parent / "Game-Repository" / "Database" / "repository.json").is_file())
         assert_collection_unchanged(self, before)
+
+
+class GoldenCopyTests(OverviewWindowBase):
+    """Step 2: cleaning up builds the golden copy; the collection is only read."""
+
+    def setUp(self):
+        super().setUp()
+        import workbench_db
+
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.write("nes", "Title (Japan).nes", b"jap")
+        self.write("nes", "Other (USA).nes", b"other")
+        self.write("snes", "057 Game (USA).sfc", b"g")
+        (self.roms / "nes" / "images").mkdir()
+        self.write("nes", "images/Title (USA)-image.png", b"png")
+        self.write("nes", "images/Title (USA)-thumb.png", b"thumb")
+        self.write("nes", "images/Title (Japan)-image.png", b"jpng")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (USA).nes</path><name>Title</name><desc>The one</desc>"
+            "<image>./images/Title (USA)-image.png</image><thumbnail>./images/Title (USA)-thumb.png</thumbnail></game>"
+            "<game><path>./Title (Japan).nes</path><name>Title J</name>"
+            "<image>./images/Title (Japan)-image.png</image></game></gameList>", encoding="utf-8")
+        (self.roms / "genesis").mkdir()
+        self.write("genesis", "Sonic (USA).gen", b"s")
+        (self.roms / "bios").mkdir()
+        self.write("bios", "scph1001.bin", b"bios")
+        (self.roms / "bios" / "sub").mkdir()
+        self.write("bios", "sub/more.bin", b"more")
+        workbench_db.scan_all(self.roms)
+        with workbench_db.Collection(self.roms) as collection:
+            collection.set_no_games("bios", True)
+        self.golden = self.repository.folder / "Golden Copy"
+
+    def plan(self):
+        import workbench_golden
+
+        return workbench_golden.golden_plan(self.roms, self.config)
+
+    def build(self):
+        import workbench_golden
+
+        plan = self.plan()
+        self.assertIsNone(plan.problem)
+        return plan, workbench_golden.run_golden(plan)
+
+    def files(self):
+        return sorted(path.relative_to(self.golden).as_posix() for path in self.golden.rglob("*") if path.is_file())
+
+    def test_only_what_is_kept_arrives_under_standard_names(self):
+        before = CollectionSnapshot(self.roms)
+        plan = self.plan()
+        self.assertEqual(self.files() if self.golden.exists() else [], [])  # the dry run writes nothing
+        self.assertIn("Update the golden copy in", plan.message())
+        self.assertIn("genesis → megadrive", plan.message())
+        outcome = self.build()[1]
+        self.assertEqual(outcome.errors, [])
+        self.assertEqual(self.files(), [
+            "bios/scph1001.bin", "bios/sub/more.bin", "megadrive/Sonic (USA).gen", "megadrive/gamelist.xml",
+            "nes/Other (USA).nes", "nes/Title (USA).nes", "nes/gamelist.xml", "nes/images/Title (USA)-image.png",
+            "nes/images/Title (USA)-thumb.png", "snes/Game (USA).sfc", "snes/gamelist.xml"])
+        self.assertEqual((self.golden / "snes" / "Game (USA).sfc").read_bytes(), b"g")
+        gamelist = (self.golden / "nes" / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<path>./Title (USA).nes</path>", gamelist)
+        self.assertIn("./images/Title (USA)-thumb.png", gamelist)
+        self.assertNotIn("Title (Japan)", gamelist)
+        self.assertIn("Golden copy updated", outcome.message(plan))
+        assert_collection_unchanged(self, before)
+
+    def test_a_second_run_copies_nothing_and_a_new_mark_removes_exactly_one_file(self):
+        import workbench_db
+
+        self.build()
+        plan = self.plan()
+        self.assertFalse(plan.has_work())
+        self.assertEqual(plan.current, 11)
+        results = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
+        review = rf.Review(results, self.config, collection_root=self.roms, directory=self.roms / "nes")
+        other = next(result for result in results if result.keep[0].path.name == "Other (USA).nes")
+        review.demote(other, other.keep[0])  # x
+        plan = self.plan()
+        self.assertEqual(([job.path for job in plan.jobs], plan.deletions),
+                         (["nes/gamelist.xml"], ["nes/Other (USA).nes"]))  # the gamelist loses its entry
+        outcome = self.build()[1]
+        self.assertEqual(outcome.deleted, 1)
+        self.assertNotIn("nes/Other (USA).nes", self.files())
+        self.assertTrue((self.roms / "nes" / "Other (USA).nes").is_file())
+
+    def test_files_not_written_by_the_program_stay(self):
+        self.golden.mkdir()
+        (self.golden / "notes.txt").write_text("mine", encoding="utf-8")
+        (self.golden / "nes").mkdir()
+        (self.golden / "nes" / "Title (USA).nes").write_bytes(b"my own")
+        plan, outcome = self.build()
+        self.assertEqual([path for path, _reason in plan.skipped], ["nes/Title (USA).nes"])
+        self.assertIn("were not written by the program", plan.message())
+        self.assertEqual((self.golden / "nes" / "Title (USA).nes").read_bytes(), b"my own")
+        self.assertEqual((self.golden / "notes.txt").read_text(encoding="utf-8"), "mine")
+        self.assertFalse(self.plan().deletions)
+
+    def test_without_space_nothing_is_written(self):
+        import workbench_golden
+
+        with mock.patch.object(workbench_golden, "_free_space", return_value=3):
+            plan = self.plan()
+            self.assertIn("Not enough space", plan.problem)
+            outcome = workbench_golden.run_golden(plan)
+        self.assertEqual(outcome.copied, 0)
+        self.assertFalse(self.golden.exists())
+
+    def test_a_changed_platform_keeps_its_golden_copy(self):
+        self.build()
+        self.write("snes", "New (USA).sfc", b"n")  # changed since the scan
+        plan = self.plan()
+        self.assertEqual(plan.changed, ["snes"])
+        self.assertNotIn("snes/Game (USA).sfc", plan.deletions)
+        self.assertIn("changed since the last scan", plan.message())
+
+    def test_the_overview_shows_the_state_of_the_golden_copy(self):
+        import workbench_db
+        import workbench_golden
+
+        def states():
+            return workbench_golden.golden_states(self.roms, self.config, workbench_db.overview(self.roms, self.config))
+
+        self.assertEqual(states(), {"genesis": "missing", "nes": "missing", "snes": "missing"})
+        self.build()
+        self.assertEqual(states(), {"genesis": "current", "nes": "current", "snes": "current"})
+        workbench_db.edit_game(self.roms / "nes", "Title (USA).nes", {"name": "Title", "developer": "Someone"})
+        self.assertEqual(states()["nes"], "outdated")
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual(rows["nes"].golden, "outdated")
+        self.assertIsNone(rows["bios"].golden)
+
+    def test_f12_in_the_window_asks_once_and_builds_from_the_overview_and_from_a_platform(self):
+        import rom_cleanup_workbench_window as wm
+
+        before = CollectionSnapshot(self.roms)
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        self.assertEqual(window.overview_panel.tree.item("nes", "values")[-1], "missing")
+        with mock.patch.object(wm.messagebox, "askyesno", return_value=True) as ask, \
+                mock.patch.object(wm.messagebox, "showinfo") as info:
+            window.confirm_delete()  # F12 in the overview
+            self.finish(window)
+        self.assertIn("Update the golden copy in", ask.call_args.args[1])
+        self.assertIn("Golden copy updated", info.call_args.args[1])
+        self.assertTrue((self.golden / "nes" / "Title (USA).nes").is_file())
+        self.assertEqual(window.overview_panel.tree.item("nes", "values")[-1], "current")
+        window.open_platform("nes")
+        self.wait(window)
+        with mock.patch.object(wm.messagebox, "askyesno", return_value=True) as ask, \
+                mock.patch.object(wm.messagebox, "showinfo") as info:
+            window.confirm_delete()  # F12 in the list: up to date already
+            self.finish(window)
+        ask.assert_not_called()
+        self.assertIn("The golden copy is up to date", info.call_args.args[1])
+        assert_collection_unchanged(self, before)
+

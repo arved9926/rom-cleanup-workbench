@@ -35,7 +35,7 @@ from tkinter import ttk
 from translations import LANGUAGE_NAMES, current_language, tr
 # The settings file, the views, sizes and folders are shared with the terminal version.
 from workbench_state import (  # noqa: F401  (SETTINGS_PATH and the scope names belong to this module's interface)
-    DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SETTINGS_PATH, add_confirmed_saves,
+    DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SETTINGS_PATH,
     format_kb, load_confirmed_saves, load_hide_empty, load_last_collection, load_list_sort, load_overview_sort,
     load_scope, save_hide_empty, save_last_collection, save_list_sort, save_overview_sort, save_scope,
     load_compact, save_compact, folder_line,
@@ -105,7 +105,6 @@ def _hidden_taskbar_top() -> int | None:
         return None
 _FILTER_MIN_CHARS = 16
 _LONG_QUESTION_LINES = 12  # from this many lines on, a question's text scrolls
-_DELETE_REDRAW_S = 0.05
 _CELL_GAP = "  "  # Treeview cells have no padding: Keeps the right-aligned size away from the note.
 _SEARCH_DELAY_MS = 200  # Rebuilding a long list on every keystroke would make typing sluggish.
 
@@ -554,11 +553,6 @@ class KeysPanel:
                     wraplength=max(event.width, 1)))
 
 
-def deleted_files(review) -> int:
-    """How many files the last Proceed deleted (0 before any)."""
-    return getattr(review, "deleted_count", 0)
-
-
 class InfoPanel:
     """The game view (i) or the gamelist report (g) in place of the list: blocks of workbench_view."""
 
@@ -747,7 +741,7 @@ class OverviewPanel:
     """The collection: one row per platform folder, in place of the file list. The start page."""
 
     _NUMERIC = ("files", "games", "marked", "removed", "complete", "orphaned")
-    _COLUMNS = (*_NUMERIC, "last_scan", "state")
+    _COLUMNS = (*_NUMERIC, "last_scan", "state", "golden")
     # A line above the headings names what two columns share.
     _GROUPS = (("overview.delete", ("marked", "removed")), ("overview.metadata", ("complete", "orphaned")))
 
@@ -896,7 +890,7 @@ class OverviewPanel:
         from workbench_db import overview_totals
 
         return (*(_number(name, value) for name, value in zip(self._NUMERIC, overview_totals(rows, self._NUMERIC))),
-                "", "")
+                "", "", "")
 
     @staticmethod
     def _label(row) -> str:
@@ -908,14 +902,15 @@ class OverviewPanel:
     @staticmethod
     def _values(row) -> tuple:
         return (*(_number(name, getattr(row, name)) for name in OverviewPanel._NUMERIC),
-                _when(row.last_scan), tr(f"overview.state.{row.state}"))
+                _when(row.last_scan), tr(f"overview.state.{row.state}"),
+                tr(f"overview.golden.{row.golden}") if getattr(row, "golden", None) else "")
 
     def _update_total(self) -> list:
         from workbench_db import overview_totals
 
         totals = overview_totals(self.visible(), self._NUMERIC)
         self.tree.item(self._TOTAL, values=(*(_number(name, value) for name, value in zip(self._NUMERIC, totals)),
-                                            "", ""))
+                                            "", "", ""))
         return totals
 
     def set_row(self, row) -> None:
@@ -945,6 +940,7 @@ class OverviewPanel:
         texts["last_scan"].append("2026-11-24 13:15")
         texts["state"] += [tr(f"overview.state.{state}") for state in ("not_scanned", "current", "changed",
                                                                         "no_games")]
+        texts["golden"] += [tr(f"overview.golden.{state}") for state in ("missing", "current", "outdated")]
         texts["#0"] += indent
         widths = {column: max(font.measure(text) for text in values) + 32 for column, values in texts.items()}
         heading = tkfont.nametofont("TkHeadingFont")
@@ -2558,98 +2554,17 @@ class ReviewWindow:
         self._move_selected("promote")
 
     def confirm_delete(self) -> None:
+        """F12 and Clean up...: the golden copy of the game repository is brought up to date, after one
+        question; nothing in the collection is deleted. A folder on its own has no golden copy."""
         if self._overview_keys_work() and self._batch is None:
-            self.cleanup_all()  # F12 in the overview: every platform
+            self.build_golden()
             return
-        if self.review is None or self._list_locked():
+        if self.review is None or self._list_locked() or self._busy is not None:
             return
-        tidying = self._tidying()
-        if tidying is None:  # a folder on its own: only the ROMs
-            if not self.review.has_work():
-                self._confirm_save_files_only()
-                return
-            if not messagebox.askyesno(tr("window.delete_title"), self.review.confirm_message(*self._scope_flags()),
-                                       icon="warning", default="no", parent=self.root):
-                return
-            self._clean_up(True, False, False, tidying)
+        if self.collection_root is None:
+            messagebox.showinfo(tr("golden.title"), tr("golden.only_repository"), parent=self.root)
             return
-        if not self.review.has_work() and not tidying.gamelist and not tidying.media:
-            if self.review.save_file_keys():
-                self._confirm_save_files_only()
-            else:
-                messagebox.showinfo(tr("window.nothing_to_delete_title"), tr("cleanup.nothing"), parent=self.root)
-            return
-        from rom_cleanup_workbench import _total_size, marked_paths
-        from workbench_db import cleanup_choices, media_lines
-
-        files = marked_paths(self.review.results)
-        lines = [self.review.confirm_message(*self._scope_flags()) if self.review.has_work() else tr("cleanup.no_roms")]
-        lines += media_lines([tidying])
-        lines.append(tr("cleanup.choose"))
-        choices = cleanup_choices(len(files), _total_size(files), [tidying], roms=self.review.has_work())
-        go, (roms, gamelist, media) = messagebox.askchoices(
-            tr("cleanup.title", platform=Path(self.directory).name), "\n\n".join(lines), choices, parent=self.root)
-        if go and (roms or gamelist or media):
-            self._clean_up(roms, gamelist, media, tidying)
-
-    def _tidying(self):
-        """In a platform of a collection: what the cleanup can do besides the ROMs; None elsewhere."""
-        from workbench_db import collection_root, tidying_of
-
-        directory = self.directory
-        if directory is None or collection_root(Path(directory)) is None:
-            return None
-        review = self.review
-        try:
-            return self._wait_for(lambda: tidying_of(Path(directory), review.has_work()))
-        except (OSError, ValueError):
-            return None
-
-    def _clean_up(self, roms: bool, gamelist: bool, media: bool, tidying) -> None:
-        """The chosen steps: the ROMs, then the gamelist.xml, then the media nothing uses."""
-        from workbench_db import tidy, tidying_lines
-
-        deleted, errors = 0, []
-        did_roms = roms and self.review.has_work()
-        if did_roms:
-            # Taken before deleting: Afterwards they are remembered as legitimate.
-            save_files = self.review.save_file_keys()
-            deleted, errors = self._delete_with_progress()
-            self._remember_save_files(save_files)
-        written = removed = 0
-        if tidying is not None and (gamelist or media):
-            directory = Path(self.directory)
-            stages = queue.Queue()  # the step running now, for the green line (Tk only in this thread)
-
-            def show_stage() -> None:
-                while not stages.empty():
-                    stage = stages.get_nowait()
-                    self.status.set(tr(f"cleanup.progress_{'media' if stage == 'duplicates' else stage}",
-                                       platform=directory.name, done=0, total=0))
-                if self._waiting:
-                    self.root.after(100, show_stage)
-
-            self.root.after(100, show_stage)
-            written, removed, problems = self._wait_for(
-                lambda: tidy(directory, gamelist and bool(tidying.gamelist), media, stages.put))
-            errors = errors + problems
-        lines = tidying_lines(1 if written else 0, removed)
-        if errors:
-            self.had_errors = True
-            messagebox.showwarning(
-                tr("window.partly_deleted_title"),
-                "\n\n".join([tr("window.partly_deleted", count=deleted, errors="\n".join(errors))] + lines),
-                parent=self.root,
-            )
-        else:
-            done = [self.review.done_message(deleted)] if did_roms else []
-            messagebox.showinfo(tr("window.deleted_title"), "\n".join(done + lines), parent=self.root)
-        # The Review object has dropped the deleted files; the folder is not analyzed again.
-        self.show_review(self.review)
-        if written or removed:
-            from workbench_db import platform_label
-
-            self._show_directory(platform_label(self.directory) or None)  # the gray lines count them
+        self.build_golden()
 
     # Long work in the background, with the progress at the bottom -------------------------------
 
@@ -2753,52 +2668,51 @@ class ReviewWindow:
         worker.start()
         self.root.after(100, poll)
 
-    def cleanup_all(self) -> None:
-        """F12 in the overview: the cleanup of every scanned platform, after one question."""
-        from workbench_db import cleanup_plan, cleanup_progress, run_cleanup
+    def build_golden(self) -> None:
+        """Plans the golden copy in the background, asks once, then copies; the collection is only read."""
+        from workbench_golden import golden_plan, run_golden
 
         root = self.collection_root
+        title = tr("golden.title")
         try:
             config = self.config_loader()
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
             return
 
-        def planned(plan, error) -> None:
-            if error is not None:
-                messagebox.showerror(tr("window.analysis_failed_title"), error, parent=self.root)
-                return
-            self.status.set("")
-            if not plan.has_work():
-                message = "\n\n".join([tr("cleanup_all.nothing"), *plan.left_alone()])
-                messagebox.showinfo(tr("cleanup_all.title"), message, parent=self.root)
-                return
-            message = "\n\n".join([plan.message(), tr("cleanup.choose")])
-            go, (roms, gamelists, media) = messagebox.askchoices(tr("cleanup_all.title"), message, plan.choices(),
-                                                                 parent=self.root)
-            if not go or not (roms or gamelists or media):
-                return
-            self._in_background(lambda report: run_cleanup(
-                plan, lambda *state: report(*cleanup_progress(*state)), roms=roms, gamelists=gamelists, media=media),
-                cleaned, writing=True)
-
-        def cleaned(outcome, error) -> None:
-            if error is not None:
-                self.had_errors = True
-                messagebox.showerror(tr("window.partly_deleted_title"), error, parent=self.root)
+        def back() -> None:
+            if self.overview_panel is not None or self.review is None:
                 self.show_overview()
-                return
-            if outcome.errors:
-                self.had_errors = True
-                messagebox.showwarning(tr("window.partly_deleted_title"),
-                                       tr("window.partly_deleted", count=outcome.deleted,
-                                          errors="\n".join(outcome.errors)), parent=self.root)
-            else:
-                messagebox.showinfo(tr("window.deleted_title"), outcome.message(), parent=self.root)
-            self.show_overview()
 
-        self._in_background(lambda report: cleanup_plan(root, config, lambda platform, number, count: report(
-            tr("cleanup_all.planning", platform=platform, number=number, count=count), number, count)), planned)
+        def planned(plan, error) -> None:
+            self.status.set("")
+            if error is not None or plan.problem:
+                messagebox.showerror(title, error or plan.problem, parent=self.root)
+                back()
+                return
+            if not plan.has_work():
+                messagebox.showinfo(title, "\n\n".join([tr("golden.nothing"), *plan.left_alone()]), parent=self.root)
+                back()
+                return
+            if not messagebox.askyesno(title, plan.message(), parent=self.root):
+                back()
+                return
+            self._in_background(lambda report: run_golden(plan, report),
+                                lambda outcome, error: built(plan, outcome, error), writing=True)
+
+        def built(plan, outcome, error) -> None:
+            if error is not None or outcome.errors:
+                self.had_errors = True
+                messagebox.showwarning(title, error or outcome.message(plan), parent=self.root)
+            else:
+                messagebox.showinfo(title, outcome.message(plan), parent=self.root)
+            self.status.set(tr("golden.done", copied=outcome.copied if outcome else 0,
+                               written=outcome.written if outcome else 0, deleted=outcome.deleted if outcome else 0,
+                               golden=str(plan.golden)).split("\n")[0])
+            back()
+
+        self._in_background(lambda report: golden_plan(root, config, lambda platform, number, count: report(
+            tr("golden.planning", platform=platform, number=number, count=count), number, count)), planned)
 
     def _enrich_key(self) -> None:
         """i or Enrich... in the overview: choose the other roms folder, then the dry run asks."""
@@ -3171,53 +3085,6 @@ class ReviewWindow:
             messagebox.showinfo(tr("settings.restart_title"), tr("settings.language_hint"), parent=self.root)
         if rules_changed:
             self.start_analysis()
-
-    def _confirm_save_files_only(self) -> None:
-        """Without marked files, Enter can still confirm the suspected status or save files."""
-        save_files = self.review.save_file_keys()
-        if not save_files:
-            messagebox.showinfo(
-                tr("window.nothing_to_delete_title"), tr("window.nothing_to_delete"), parent=self.root,
-            )
-            return
-        question = tr("window.confirm_saves", count=len(save_files))
-        if messagebox.askyesno(tr("window.confirm_saves_title"), question, default="no", parent=self.root):
-            self._remember_save_files(save_files)
-            self.show_review(self.review)
-
-    def _remember_save_files(self, save_files: dict[str, int]) -> None:
-        if not save_files:
-            return
-        try:
-            self.review.remember_save_files(self.settings_path, save_files)
-        except OSError as error:
-            messagebox.showerror(tr("window.saves_not_remembered"), str(error), parent=self.root)
-
-    def _delete_with_progress(self) -> tuple[int, list[str]]:
-        """Deletes in the main thread and only redraws in between.
-
-        update_idletasks processes no keys or clicks, so nothing can change the marks,
-        start a second deletion or close the window while files are being deleted.
-        """
-        last_redraw = 0.0
-
-        def report(done: int, total: int) -> None:
-            nonlocal last_redraw
-            now = time.monotonic()
-            if done not in (0, total) and now - last_redraw < _DELETE_REDRAW_S:
-                return  # Redrawing after every file would slow down large deletions.
-            last_redraw = now
-            self.status.set(tr("window.deleting_progress", done=done, total=total))
-            self.progress_bar.configure(value=done, maximum=max(total, 1))
-            self.root.update_idletasks()
-
-        self.progress_bar.configure(value=0, maximum=1)
-        self.progress_bar.place(in_=self.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
-        self.progress_bar.lift()
-        try:
-            return self.review.delete(report)
-        finally:
-            self.progress_bar.place_forget()
 
     def close(self) -> None:
         if self._questions:

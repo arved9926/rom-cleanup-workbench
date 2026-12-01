@@ -42,9 +42,9 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 9  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 10  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
-# 9: platforms.system
+# 9: platforms.system; 10: golden_files, golden_platforms (the golden copy)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -135,6 +135,21 @@ CREATE TABLE IF NOT EXISTS gamelist_files (
     problems_json TEXT,
     notes_json TEXT,
     source TEXT
+);
+-- The golden copy's own files (path relative to the Golden Copy folder, with "/"): only these are ever
+-- replaced or deleted there. folder: the platform folder of the collection it came from ("" for none).
+CREATE TABLE IF NOT EXISTS golden_files (
+    path TEXT PRIMARY KEY,
+    folder TEXT NOT NULL,
+    source TEXT NOT NULL,  -- the source file relative to the roms folder, or "gamelist" for a written one
+    size INTEGER,
+    mtime_ns INTEGER
+);
+-- What the golden copy of a platform was built from (golden_key), to show whether it is up to date.
+CREATE TABLE IF NOT EXISTS golden_platforms (
+    folder TEXT PRIMARY KEY,
+    key TEXT NOT NULL,
+    built TEXT NOT NULL
 );
 """
 
@@ -361,6 +376,9 @@ class Collection:
                 if "system" not in columns:
                     self._db.execute("ALTER TABLE platforms ADD COLUMN system TEXT")
                 self._db.execute("UPDATE schema_info SET version = 9")
+        if version < 10:  # the tables of the golden copy were created above
+            with self._db:
+                self._db.execute("UPDATE schema_info SET version = 10")
 
     def close(self) -> None:
         self._db.close()
@@ -965,6 +983,45 @@ class Collection:
                 info[rom]["media"].setdefault(category, []).append(path)
         return info
 
+    # The golden copy ---------------------------------------------------------------------------
+
+    def golden_files(self) -> dict[str, tuple[str, str, int | None, int | None]]:
+        """The golden copy's own files: path -> (platform folder, source, size, mtime_ns)."""
+        return {row[0]: tuple(row[1:]) for row in self._db.execute(
+            "SELECT path, folder, source, size, mtime_ns FROM golden_files")}
+
+    def set_golden_file(self, path: str, folder: str, source: str, size: int | None, mtime_ns: int | None) -> None:
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO golden_files (path, folder, source, size, mtime_ns) "
+                             "VALUES (?, ?, ?, ?, ?)", (path, folder, source, size, mtime_ns))
+
+    def drop_golden_file(self, path: str) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM golden_files WHERE path = ?", (path,))
+
+    def golden_key(self, folder: str, config: Config) -> str:
+        """What a platform's golden copy depends on: the settings, the scanned files, the changes by hand,
+        the game information and media and the system. Another key: the golden copy is out of date."""
+        platform_id = self._platform_id(folder, create=False)
+        digest = hashlib.sha256(config_key(config).encode("utf-8"))
+        digest.update(repr(self.assigned_system(folder)).encode("utf-8"))
+        if platform_id is not None:
+            for query in ("SELECT name, size, mtime_ns FROM files WHERE platform_id = ? ORDER BY name",
+                          "SELECT name, size, mtime_ns, decision FROM manual_moves WHERE platform_id = ? ORDER BY name",
+                          "SELECT * FROM game_info WHERE platform_id = ? ORDER BY rom",
+                          "SELECT rom, category, path FROM media WHERE platform_id = ? ORDER BY rom, category, path"):
+                for row in self._db.execute(query, (platform_id,)):
+                    digest.update(repr(row).encode("utf-8"))
+        return digest.hexdigest()
+
+    def save_golden_key(self, folder: str, key: str, built: str) -> None:
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO golden_platforms (folder, key, built) VALUES (?, ?, ?)",
+                             (folder, key, built))
+
+    def golden_keys(self) -> dict[str, str]:
+        return dict(self._db.execute("SELECT folder, key FROM golden_platforms"))
+
     # Summary for the overview ------------------------------------------------------------------
 
     def save_summary(self, folder: str, games: int, marked: int, removed: int | None = None,
@@ -1513,393 +1570,6 @@ def record_move(root: Path, directory: Path, entry, kept: bool) -> None:
         collection.save_move(Path(directory).name, entry.path.name, size, mtime, decision)
 
 
-def record_changes(root: Path, directory: Path, deleted: list[str], renamed: list[tuple[str, str]],
-                   results: list[GroupResult], config: Config, heirs: dict | None = None) -> tuple[int, int, list[str]]:
-    """After Proceed: deleted and renamed files go into the database, and the overview numbers.
-
-    The media of deleted ROMs are deleted as well, unless a remaining ROM uses them too; media named
-    after a renamed ROM are renamed with it. Returns (media deleted, media renamed, errors).
-    """
-    name = Path(directory).name
-    directory = Path(directory)
-    errors: list[str] = []
-    removed = renamed_media = 0
-    # heirs (media_heirs, taken before deleting): a remaining file of the same game takes over media
-    gone = set(deleted)
-    heirs = {rom: kept for rom, kept in (heirs or {}).items() if rom in gone}
-    with Collection(root) as collection:
-        inherited = collection.inherited_media(name, heirs)
-        if inherited:  # a remaining file of the same game takes over what would otherwise be lost
-            with collection._db:
-                platform_id = collection._platform_id(name)
-                collection._db.executemany(
-                    "INSERT OR IGNORE INTO media (platform_id, rom, category, path, origin) "
-                    "VALUES (?, ?, ?, ?, 'equivalent')", [(platform_id, *item) for item in inherited])
-        for path in collection.media_only_of(name, deleted):
-            try:
-                (directory / path).unlink()
-                removed += 1
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                errors.append(f"{path}: {error}")
-        collection.settle_moves(name)  # Proceed has carried out the changes by hand; k stays
-        with collection._db:
-            platform_id = collection._platform_id(name)
-            collection._db.executemany("DELETE FROM manual_moves WHERE platform_id = ? AND name = ?",
-                                       [(platform_id, gone_name) for gone_name in deleted])
-        collection.remove_files(name, deleted)
-        for old, new in renamed:
-            try:
-                mtime = (directory / new).stat().st_mtime_ns
-            except OSError:
-                mtime = None
-            count, problems = collection.rename_media(name, directory, old, new)
-            renamed_media += count
-            errors.extend(problems)
-            collection.rename_file(name, old, new, mtime)
-        collection.save_summary(name, *summary_of(results, collection.metadata_points(name)),
-                                key=summary_key(collection, name, config))
-    return removed, renamed_media, errors
-
-
-# Folders that hold only media: the category folders (images, videos, marquees, wheel ...) and these.
-# A medium elsewhere, such as in a game's own folder, is never deleted as unused.
-MEDIA_FOLDERS = frozenset({"media", "downloaded_images", "downloaded_media", "artwork", "boxart", "covers"})
-
-
-def _in_media_folder(path: str) -> bool:
-    """A medium inside the platform folder whose folders are all media folders (not the platform folder itself)."""
-    from workbench_gamelist import category_of
-
-    medium = PurePosixPath(path)
-    if medium.is_absolute() or Path(path).is_absolute() or ".." in medium.parts:
-        return False
-    folders = medium.parts[:-1]
-    return bool(folders) and all(part.casefold() in MEDIA_FOLDERS or category_of(part) for part in folders)
-
-
-def unused_media(directory: Path) -> list[tuple[str, int | None]]:
-    """The media files of a platform that nothing uses: no ROM of the folder is named like them and no
-    gamelist.xml links them. Only files in media folders inside the platform folder count; media of the
-    frontends outside the collection are never touched. Returns (path, size), sorted.
-
-    The folder is read now and a changed gamelist.xml first, so that the answer is current. ValueError
-    if the gamelist.xml cannot be read: without its links every medium would look unused.
-    """
-    from translations import tr
-    from workbench_gamelist import find_media
-
-    directory = Path(directory)
-    root = collection_root(directory)
-    if root is None:
-        raise ValueError(tr("game.only_collection"))
-    name = directory.name
-    rom_names = [path.name for path in rom_files(directory)]
-    with Collection(root) as collection:
-        import_gamelist(collection, directory, rom_names)
-        record = collection.gamelist_record(name)
-        if record is not None and record["entries"] is None:
-            raise ValueError(tr("media.unused_gamelist_unreadable", platform=name))
-        known = collection.gamelist_media_paths(name)
-    found = find_media(directory, rom_names, known)  # BIOS files too: their media are no orphans
-    return sorted((path, stamp[0]) for _category, path, stamp in found.unassigned if _in_media_folder(path))
-
-
-def delete_unused_media(directory: Path, paths: list[str]) -> tuple[int, list[str]]:
-    """Deletes these unused media files (as unused_media named them) and forgets them in the database.
-    Returns (deleted, errors)."""
-    directory = Path(directory)
-    root = collection_root(directory)
-    deleted, errors, gone = 0, [], []
-    for path in paths:
-        if not _in_media_folder(path):  # never anything outside the media folders
-            continue
-        try:
-            (directory / path).unlink()
-            deleted += 1
-            gone.append(path)
-        except FileNotFoundError:
-            gone.append(path)
-        except OSError as error:
-            errors.append(f"{path}: {error}")
-    if root is not None and gone:
-        with Collection(root) as collection:
-            collection.forget_media(directory.name, gone)
-    return deleted, errors
-
-
-# Clean up: besides the ROMs, the gamelist.xml written anew and the media nothing uses ------------
-
-# Media folders whose files were downloaded last: of several media of a ROM in one category, theirs stays.
-PREFERRED_MEDIA_FOLDERS = ("downloaded_images", "downloaded_media")
-
-
-@dataclass
-class DuplicateMedia:
-    """Several media of one ROM in one category (two wheels, say): one stays, the others go."""
-
-    files: list = field(default_factory=list)  # [(path, size)] of the files to delete, used nowhere else
-    links: list = field(default_factory=list)  # [(rom, category, path)] that go from the database
-    in_gamelist: bool = False  # a link that goes came from the gamelist.xml: it is written anew
-
-    def size(self) -> int:
-        return sum(size or 0 for _path, size in self.files)
-
-
-def _preferred_medium(path: str) -> bool:
-    return any(part.casefold() in PREFERRED_MEDIA_FOLDERS for part in PurePosixPath(path).parts[:-1])
-
-
-def duplicate_media(directory: Path) -> DuplicateMedia:
-    """Of the media of one ROM in one category, the one in downloaded_images (or downloaded_media) stays,
-    being downloaded last; otherwise, or among several there, the one read first. Categories stay apart:
-    a box and a boxart are no duplicates. A file another ROM or category keeps is not deleted, only its
-    link here goes; files outside the media folders are left alone."""
-    directory = Path(directory)
-    root = collection_root(directory)
-    duplicates = DuplicateMedia()
-    if root is None:
-        return duplicates
-    with Collection(root) as collection:
-        platform_id = collection._platform_id(directory.name, create=False)
-        if platform_id is None:
-            return duplicates
-        rows = collection._db.execute("SELECT rom, category, path, origin, size FROM media WHERE platform_id = ? "
-                                      "AND rom IS NOT NULL ORDER BY rowid", (platform_id,)).fetchall()
-    groups: dict = {}
-    for rom, category, path, origin, size in rows:
-        groups.setdefault((rom, category), []).append((path, origin, size))
-    kept, sizes = set(), {}
-    for (rom, category), items in groups.items():
-        keep = min(range(len(items)), key=lambda index: (not _preferred_medium(items[index][0]), index))
-        for index, (path, origin, size) in enumerate(items):
-            sizes[path] = size
-            if index == keep or not _in_media_folder(path):
-                kept.add(path)
-                continue
-            duplicates.links.append((rom, category, path))
-            duplicates.in_gamelist = duplicates.in_gamelist or origin == "gamelist"
-    gone = sorted({path for _rom, _category, path in duplicates.links} - kept)
-    for path in gone:
-        size = sizes.get(path)
-        if size is None:
-            try:
-                size = (directory / path).stat().st_size
-            except OSError:
-                size = None
-        duplicates.files.append((path, size))
-    return duplicates
-
-
-def delete_duplicate_media(directory: Path, duplicates: DuplicateMedia) -> tuple[int, list[str]]:
-    """Deletes the duplicate media files and drops their links from the database. Returns (deleted, errors)."""
-    directory = Path(directory)
-    root = collection_root(directory)
-    if root is None or not duplicates.links:
-        return 0, []
-    deleted, errors, failed = 0, [], set()
-    for path, _size in duplicates.files:
-        if not _in_media_folder(path):  # never anything outside the media folders
-            continue
-        try:
-            (directory / path).unlink()
-            deleted += 1
-        except FileNotFoundError:
-            pass
-        except OSError as error:
-            errors.append(f"{path}: {error}")
-            failed.add(path)
-    with Collection(root) as collection:
-        platform_id = collection._platform_id(directory.name, create=False)
-        with collection._db:
-            collection._db.executemany(
-                "DELETE FROM media WHERE platform_id = ? AND rom = ? AND category = ? AND path = ?",
-                [(platform_id, rom, category, path) for rom, category, path in duplicates.links if path not in failed])
-            collection._db.executemany("DELETE FROM media WHERE platform_id = ? AND path = ?",
-                                       [(platform_id, path) for path, _size in duplicates.files
-                                        if path not in failed])
-    return deleted, errors
-
-@dataclass
-class Tidying:
-    """What the cleanup can do in one platform besides deleting ROMs, counted before it starts."""
-
-    directory: Path
-    gamelist: int = 0  # entries a gamelist.xml written anew holds; 0: nothing to write anew
-    media: list = field(default_factory=list)  # [(path, size)] of the media nothing uses now, and duplicates
-    problem: str | None = None  # why the media cannot be counted (an unreadable gamelist.xml, say)
-    duplicates: int = 0  # of the media: further files of a ROM in one category
-
-    def media_size(self) -> int:
-        return sum(size or 0 for _path, size in self.media)
-
-
-def tidying_of(directory: Path, changes_roms: bool) -> Tidying:
-    """Counts the two further steps of the cleanup. The gamelist.xml is written anew where it would name
-    files that are gone: ROMs the cleanup deletes or renames, or entries whose file is missing already
-    (Metadata: orphaned). Media: those no ROM is named like and no gamelist.xml links."""
-    from workbench_gamelist import find_gamelist, read_gamelist
-
-    directory = Path(directory)
-    tidying = Tidying(directory)
-    root = collection_root(directory)
-    if root is None:
-        return tidying
-    duplicates = DuplicateMedia()
-    try:
-        unused = unused_media(directory)  # reads a changed gamelist.xml first
-        duplicates = duplicate_media(directory)
-        tidying.media = unused + [item for item in duplicates.files if item not in unused]
-        tidying.duplicates = len(duplicates.files)
-    except (OSError, ValueError) as error:
-        tidying.problem = str(error)
-    path = find_gamelist(directory)
-    if path is not None:
-        # Read now, not from the last import: a ROM deleted since then is not yet among its problems.
-        read = read_gamelist(path, directory, [rom.name for rom in rom_files(directory)])
-        orphaned = [problem for problem in read.problems if problem.kind != "xml_error"]
-        if not read.unreadable and (changes_roms or orphaned or duplicates.in_gamelist):
-            tidying.gamelist = writable_entries(directory)
-    return tidying
-
-
-def tidy(directory: Path, gamelist: bool, media: bool, step=None) -> tuple[int, int, list[str]]:
-    """After the ROMs: deletes duplicate media, writes the gamelist.xml anew, then deletes the media
-    nothing uses. In this order: an old gamelist.xml still links the media of deleted games, so they
-    would not count as unused, and it must not link the duplicates deleted (it is written anew for them
-    even if not chosen). The media are looked for again, after the ROMs; those of deleted ROMs are gone
-    already. step(stage) names each step as it begins ("duplicates", "gamelist", "media").
-    Returns (entries written, media deleted, errors)."""
-    from workbench_gamelist import find_gamelist
-
-    directory = Path(directory)
-    written, deleted, errors = 0, 0, []
-    if media:
-        if step:
-            step("duplicates")
-        try:
-            duplicates = duplicate_media(directory)
-            deleted, problems = delete_duplicate_media(directory, duplicates)
-            errors.extend(f"{directory.name}: {problem}" for problem in problems)
-            if duplicates.in_gamelist and find_gamelist(directory) is not None:
-                gamelist = True
-        except (OSError, ValueError) as error:
-            errors.append(f"{directory.name}: {error}")
-    if gamelist:
-        if step:
-            step("gamelist")
-        try:
-            written, _backup = write_gamelist(directory)
-        except (OSError, ValueError) as error:
-            errors.append(f"{directory.name}: gamelist.xml: {error}")
-    if media:
-        if step:
-            step("media")
-        try:
-            unused = unused_media(directory)
-        except (OSError, ValueError) as error:
-            errors.append(f"{directory.name}: {error}")
-        else:
-            removed, problems = delete_unused_media(directory, [path for path, _size in unused])
-            deleted += removed
-            errors.extend(problems)
-    return written, deleted, errors
-
-
-def media_lines(tidyings: list[Tidying]) -> list[str]:
-    """For the question: which media the third step deletes, and why some could not be counted."""
-    from translations import tr
-
-    lines = []
-    if any(tidying.media for tidying in tidyings):
-        lines.append(tr("media.unused_why"))
-    duplicates = sum(tidying.duplicates for tidying in tidyings)
-    if duplicates:
-        lines.append(tr("cleanup.duplicates_why", count=duplicates))
-    lines.extend(tr("cleanup.media_not_counted", problem=tidying.problem) for tidying in tidyings if tidying.problem)
-    return lines
-
-
-# Where the progress bar stands within one platform when a step begins: the ROMs fill the first 60 %.
-_STAGE_SHARE = {"roms": (0.0, 0.6), "duplicates": (0.6, 0.65), "gamelist": (0.65, 0.7), "media": (0.7, 1.0)}
-
-
-def cleanup_progress(platform: str, number: int, count: int, stage: str, done: int = 0,
-                     total: int = 0) -> tuple[str, int, int]:
-    """The line and the bar while cleaning up: (text, value, maximum). The bar runs over all platforms
-    once, not per platform, and moves on with every step, also where no ROM goes."""
-    from translations import tr
-
-    start, end = _STAGE_SHARE[stage]
-    stage = "media" if stage == "duplicates" else stage  # the same words: both look for media
-    share = start + (end - start) * (done / total if total else 0)
-    value = round(((number - 1) + share) * 100)
-    if stage == "roms":
-        text = tr("cleanup_all.progress", platform=platform, number=number, count=count, done=done, total=total)
-    else:
-        text = tr(f"cleanup_all.progress_{stage}", platform=platform, number=number, count=count)
-    if count == 1:  # one platform: no "1 of 1"
-        text = tr(f"cleanup.progress_{stage}", platform=platform, done=done, total=total)
-    return text, value, count * 100
-
-
-def tidying_lines(gamelists: int, media: int) -> list[str]:
-    """For the message after the cleanup: what the two further steps did."""
-    from translations import tr
-
-    lines = []
-    if gamelists:
-        lines.append(tr("cleanup.gamelists_written", count=gamelists))
-    if media:
-        lines.append(tr("cleanup.media_deleted", count=media))
-    return lines
-
-
-def cleanup_choices(files: int, size: int, tidyings: list[Tidying], roms: bool | None = None) -> list[tuple[str, bool]]:
-    """The three steps of the cleanup with what each would do: (text, possible). A step without work
-    cannot be chosen. roms: whether there is ROM work (renames without deletions count too)."""
-    from translations import tr
-
-    platforms = [tidying for tidying in tidyings if tidying.gamelist]
-    entries = sum(tidying.gamelist for tidying in platforms)
-    media = sum(len(tidying.media) for tidying in tidyings)
-    media_size = sum(tidying.media_size() for tidying in tidyings)
-    many = len(tidyings) > 1
-    return [
-        (tr("cleanup.choice_roms", count=files, size=f"{size / 1024 / 1024:.1f}"), files > 0 if roms is None else roms),
-        (tr("cleanup.choice_gamelists" if many else "cleanup.choice_gamelist", count=len(platforms), entries=entries),
-         bool(platforms)),
-        (tr("cleanup.choice_media", count=media, size=f"{media_size / 1024 / 1024:.1f}"), media > 0),
-    ]
-
-
-def media_heirs(results, gone) -> dict[str, list[str]]:
-    """Deleted ROM -> the remaining files of its game (best first), which may take over its media.
-
-    Taken before deleting and renaming: the names are those of the database.
-    """
-    from rom_cleanup_workbench import save_file_stem
-
-    gone = set(gone)
-    heirs = {}
-    for result in results:
-        kept = [entry.path.name for entry in result.keep
-                if save_file_stem(entry.path) is None and entry.path.name not in gone]
-        if not kept:
-            continue
-        for entry in result.keep + result.marked:
-            if entry.path.name in gone:
-                heirs[entry.path.name] = kept
-    return heirs
-
-
-def media_to_delete(root: Path, directory: Path, names: list[str], results=None) -> list[str]:
-    """For the question before deleting: the media that go with these ROMs (and no other file of their game takes over)."""
-    with Collection(root) as collection:
-        return collection.media_only_of(Path(directory).name, names, media_heirs(results or [], names))
-
-
 def is_played(info: dict | None) -> bool:
     """A favorite, or a game with play time or a play count (gamelist.xml)."""
     return bool(info) and info.get("kind") == "game" and bool(
@@ -2035,6 +1705,7 @@ class OverviewRow:
     info_points: int | None = None  # the metadata points of all games together
     system: str | None = None  # the system the folder holds (standard name); None: not known
     system_by_hand: bool = False  # assigned by hand rather than recognized by the folder's name
+    golden: str | None = None  # its golden copy: missing, current or outdated (workbench_golden); None: no games
 
     @property
     def shown_system(self) -> str | None:
@@ -2116,7 +1787,22 @@ def _overview_row(collection: "Collection", directory: Path, config: Config, sta
                   gamelist_stamp=_UNREAD, family: str | None = None) -> OverviewRow:
     """One platform's row; numbers computed with other settings are computed again (no scan). family: that
     of the collection's folder names (see workbench_platforms.family_of), found out if not given."""
-    return _set_system(collection, _numbers_row(collection, directory, config, stamps, gamelist_stamp), family)
+    row = _set_system(collection, _numbers_row(collection, directory, config, stamps, gamelist_stamp), family)
+    row.golden = golden_state(collection, row, config)
+    return row
+
+
+def golden_state(collection: "Collection", row: OverviewRow, config: Config) -> str | None:
+    """Whether a scanned platform's golden copy is missing, current or outdated; None for the others."""
+    from workbench_golden import GOLDEN_CURRENT, GOLDEN_MISSING, GOLDEN_OUTDATED
+
+    if row.state != CURRENT or not row.has_games:
+        return None
+    key = collection.golden_keys().get(row.folder)
+    if key is None:
+        return GOLDEN_MISSING
+    effective = with_own_settings(config, collection.own_config(row.folder))
+    return GOLDEN_CURRENT if key == collection.golden_key(row.folder, effective) else GOLDEN_OUTDATED
 
 
 def _numbers_row(collection: "Collection", directory: Path, config: Config, stamps: dict | None,
@@ -2179,165 +1865,6 @@ def scan_all(root: Path, full: bool = False, progress=None, config: Config | Non
                 if finished_row is not None:
                     finished_row(row)
     return finished
-
-
-# F12 in the overview: the cleanup of every platform ------------------------------------------
-
-@dataclass
-class CleanupPlan:
-    """What F12 in the overview would do: the platforms with work, and those it leaves alone."""
-
-    platforms: list  # [(platform folder, Review)], each with something to delete or rename
-    changed: list[str]  # changed since the last scan: decided on old facts, so left alone
-    not_scanned: list[str]
-    tidyings: list = field(default_factory=list)  # [Tidying] of every platform decided, with work or not
-
-    def has_work(self) -> bool:
-        return bool(self.platforms) or any(tidying.gamelist or tidying.media for tidying in self.tidyings)
-
-    def choices(self) -> list[tuple[str, bool]]:
-        from rom_cleanup_workbench import _total_size
-
-        files = self.files()
-        return cleanup_choices(len(files), _total_size(files), self.tidyings, roms=bool(self.platforms))
-
-    def files(self) -> list[Path]:
-        from rom_cleanup_workbench import marked_paths
-
-        return [path for _directory, review in self.platforms for path in marked_paths(review.results)]
-
-    def message(self) -> str:
-        """The question before the cleanup: what is deleted and renamed, and what is left alone."""
-        from rom_cleanup_workbench import _total_size, rename_plan
-        from translations import tr
-
-        files = self.files()
-        if not self.platforms:
-            return "\n\n".join([tr("cleanup_all.no_roms")] + media_lines(self.tidyings) + self.left_alone())
-        renames = sum(len(rename_plan(review.results)[0]) for _directory, review in self.platforms)
-        problems = sum(1 for _directory, review in self.platforms for result in review.results
-                       if result.problems and result.marked)
-        moved = sum(review.moved_count() for _directory, review in self.platforms)
-        names = ", ".join(directory.name for directory, _review in self.platforms)
-        lines = [tr("cleanup_all.question", platforms=len(self.platforms), names=names, count=len(files),
-                    size=f"{_total_size(files) / 1024 / 1024:.1f}"),
-                 tr("confirm.no_recycle_bin" if os.name == "nt" else "confirm.no_trash")]
-        if renames:
-            lines.append(tr("cleanup_all.renames", count=renames))
-        if problems:
-            lines.append(tr("cleanup_all.problems", count=problems))
-        if moved:
-            lines.append(tr("confirm.moved", count=moved))
-        return "\n\n".join(lines + media_lines(self.tidyings) + self.left_alone())
-
-    def left_alone(self) -> list[str]:
-        """The platforms F12 in the overview does not touch, and why."""
-        from translations import tr
-
-        lines = []
-        if self.changed:
-            lines.append(tr("cleanup_all.changed", names=", ".join(self.changed)))
-        if self.not_scanned:
-            lines.append(tr("cleanup_all.not_scanned", names=", ".join(self.not_scanned)))
-        return lines
-
-
-def cleanup_plan(root: Path, config: Config, progress=None) -> CleanupPlan:
-    """Decides every scanned platform from the database, with its own settings and the changes by hand.
-
-    A platform changed since its last scan is left alone (a scan would drop the changes by hand, and
-    the old facts may not match the folder); so is one never scanned. Confirmed save files count as
-    in the list; suspected ones stay, as always, and are not confirmed here.
-    """
-    from rom_cleanup_workbench import Review
-
-    with Collection(root) as collection:
-        folders = [directory for directory in collection.platform_folders()
-                   if not collection.is_no_games(directory.name)]
-        states = {directory.name: collection.state(directory, _stamps(directory)) for directory in folders}
-        settings = {directory.name: with_own_settings(config, collection.own_config(directory.name))
-                    for directory in folders}
-    plan = CleanupPlan([], [], [])
-    for number, directory in enumerate(folders, 1):
-        if progress:
-            progress(directory.name, number, len(folders))
-        state = states[directory.name]
-        if state == NOT_SCANNED:
-            plan.not_scanned.append(directory.name)
-            continue
-        if state == CHANGED:
-            plan.changed.append(directory.name)
-            continue
-        effective = settings[directory.name]
-        results = open_platform(root, directory, effective)
-        review = Review(results, effective, collection_root=root, directory=directory)
-        review.confirm_save_files(confirmed_saves_of(root, directory, {}))
-        plan.tidyings.append(tidying_of(directory, review.has_work()))
-        if review.has_work():
-            plan.platforms.append((directory, review))
-    return plan
-
-
-@dataclass
-class CleanupOutcome:
-    deleted: int = 0
-    renamed: int = 0
-    media_deleted: int = 0
-    media_renamed: int = 0
-    errors: list | None = None
-    gamelists: int = 0  # gamelist.xml files written anew
-    unused_media: int = 0  # media nothing used, deleted
-
-    def message(self) -> str:
-        from translations import tr
-
-        text = tr("terminal.deleted", count=self.deleted)
-        for key, count in (("terminal.renamed", self.renamed), ("terminal.media_deleted", self.media_deleted),
-                           ("terminal.media_renamed", self.media_renamed)):
-            if count:
-                text += "\n" + tr(key, count=count)
-        return "\n".join([text] + tidying_lines(self.gamelists, self.unused_media))
-
-
-def run_cleanup(plan: CleanupPlan, progress=None, roms: bool = True, gamelists: bool = True,
-                media: bool = True) -> CleanupOutcome:
-    """Carries out the chosen steps platform by platform, as F12 does in each; never stops at an error.
-    In each platform: the ROMs, then the gamelist.xml, then the media nothing uses.
-
-    progress(platform, number, count, stage, done, total) reports each step ("roms", "gamelist",
-    "media") and, while deleting, the files done; see cleanup_progress.
-    """
-    outcome = CleanupOutcome(errors=[])
-    reviews = {directory: review for directory, review in plan.platforms} if roms else {}
-    steps = [tidying for tidying in plan.tidyings
-             if tidying.directory in reviews or (gamelists and tidying.gamelist) or (media and tidying.media)]
-    for number, tidying in enumerate(steps, 1):
-        directory = tidying.directory
-
-        def report(done, total, directory=directory, number=number):
-            if progress:
-                progress(directory.name, number, len(steps), "roms", done, total)
-
-        def step(stage, directory=directory, number=number):
-            if progress:
-                progress(directory.name, number, len(steps), stage, 0, 0)
-
-        review = reviews.get(directory)
-        if review is not None:
-            try:
-                deleted, errors = review.delete(report)
-            except Exception as error:  # one platform must not stop the others
-                deleted, errors = 0, [str(error) or type(error).__name__]
-            outcome.deleted += deleted
-            outcome.renamed += getattr(review, "renamed", 0)
-            outcome.media_deleted += getattr(review, "media_deleted", 0)
-            outcome.media_renamed += getattr(review, "media_renamed", 0)
-            outcome.errors.extend(f"{directory.name}: {error}" for error in errors)
-        written, removed, errors = tidy(directory, gamelists and bool(tidying.gamelist), media, step)
-        outcome.gamelists += bool(written)
-        outcome.unused_media += removed
-        outcome.errors.extend(errors)
-    return outcome
 
 
 # j in the overview: merging two platforms ------------------------------------------------------
@@ -2839,12 +2366,6 @@ def confirmed_saves_of(root: Path, directory: Path, from_settings: dict[str, int
             collection.add_confirmed(directory.name, new)
             known.update(new)
     return {save_file_key(directory / name): size for name, size in known.items()}
-
-
-def add_confirmed_saves_to(root: Path, directory: Path, files: dict[str, int]) -> None:
-    """Remembers confirmed files (keyed as save_file_key does) in the platform's database."""
-    with Collection(root) as collection:
-        collection.add_confirmed(Path(directory).name, {Path(key).name: size for key, size in files.items()})
 
 
 # A platform's own settings --------------------------------------------------------------------

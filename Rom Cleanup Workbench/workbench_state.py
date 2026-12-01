@@ -169,10 +169,6 @@ def load_confirmed_saves(path: Path) -> dict[str, int]:
     return {key: size for key, size in confirmed.items() if isinstance(size, int) and not isinstance(size, bool)}
 
 
-def add_confirmed_saves(path: Path, files: dict[str, int]) -> None:
-    _save_settings(path, **{_CONFIRMED_KEY: {**load_confirmed_saves(path), **files}})
-
-
 def drives() -> list[Path]:
     """The drives of the computer, for example C:\\ and D:\\; on other systems only /."""
     if os.name != "nt":
