@@ -14,8 +14,9 @@
 
 """The collection: a roms folder with one folder per platform and a database of the scans.
 
-The database is SQLite (part of Python) in the hidden folder .rom_cleanup_workbench of the roms
-folder. It keeps the facts of each scan (files, sizes, ZIP contents, checksums), not the
+The roms folder is only read. The database is SQLite (part of Python) in the folder Database of
+the game repository (see Repository); version 0.24 kept it in the hidden folder .rom_cleanup_workbench
+of the roms folder. It keeps the facts of each scan (files, sizes, ZIP contents, checksums), not the
 decisions: the rules decide again from these facts in a moment, with the current settings.
 """
 from __future__ import annotations
@@ -44,7 +45,6 @@ DATABASE_NAME = "rom_cleanup_workbench.sqlite"
 SCHEMA_VERSION = 9  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
 # 9: platforms.system
-_HIDDEN_ATTRIBUTE = 0x2  # FILE_ATTRIBUTE_HIDDEN
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -154,34 +154,163 @@ class PlatformRow:
     info_points: int | None = None
 
 
-def _hide(path: Path) -> None:
-    """Hides the folder in the Windows Explorer as well; elsewhere the dot already hides it."""
-    if os.name != "nt":
-        return
-    try:
-        import ctypes
-
-        attributes = ctypes.windll.kernel32.GetFileAttributesW(str(path))
-        if attributes != -1 and not attributes & _HIDDEN_ATTRIBUTE:
-            ctypes.windll.kernel32.SetFileAttributesW(str(path), attributes | _HIDDEN_ATTRIBUTE)
-    except (OSError, AttributeError):
-        pass  # Hiding is a courtesy; the database works without it.
-
-
 def tr_error(key: str, **values) -> str:
     from translations import tr
 
     return tr(key, **values)
 
 
+# The game repository ----------------------------------------------------------------------------
+#
+# The collection (the roms folder, "Originals") is only read. Everything the program writes lives
+# in a game repository next to it: Database/ now, the golden copy and the targets later.
+# Database/repository.json names the collection: a folder of the repository (relative) or any
+# folder elsewhere (absolute). The roms folder stays the "root" the rest of the program works with.
+
+REPOSITORY_DATABASE = "Database"
+REPOSITORY_FILE = "repository.json"
+ORIGINALS = "Originals"
+_repositories: dict[str, Path] = {}  # the collections of the repositories opened so far -> repository
+
+
+class NoRepository(ValueError):
+    """A roms folder without a game repository: the program writes nothing next to it on its own."""
+
+
+@dataclass(frozen=True)
+class Repository:
+    folder: Path
+    originals: Path
+
+    @property
+    def database(self) -> Path:
+        return self.folder / REPOSITORY_DATABASE
+
+
+def _same_key(path: Path) -> str:
+    try:
+        path = Path(path).resolve()
+    except OSError:
+        path = Path(path).absolute()
+    return os.path.normcase(str(path))
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """path is folder or lies below it."""
+    path_key, folder_key = _same_key(path), _same_key(folder)
+    return path_key == folder_key or path_key.startswith(folder_key.rstrip("\\/") + os.sep)
+
+
+def read_repository(folder: Path) -> Repository | None:
+    """The game repository in this folder, or None; an opened repository makes its collection known."""
+    folder = Path(folder)
+    try:
+        with open(folder / REPOSITORY_DATABASE / REPOSITORY_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    originals = data.get("originals") if isinstance(data, dict) else None
+    if not isinstance(originals, str) or not originals:
+        return None
+    repository = Repository(folder, folder / originals)  # an absolute path replaces the folder
+    _repositories[_same_key(repository.originals)] = folder
+    return repository
+
+
+def is_repository(folder: Path) -> bool:
+    return read_repository(folder) is not None
+
+
+def repository_of(roms: Path) -> Repository | None:
+    """The game repository of a roms folder: one opened before, or the folder around it."""
+    key = _same_key(roms)
+    folder = _repositories.get(key)
+    if folder is not None:
+        repository = read_repository(folder)
+        if repository is not None and _same_key(repository.originals) == key:
+            return repository
+        _repositories.pop(key, None)
+    repository = read_repository(Path(roms).parent)
+    return repository if repository is not None and _same_key(repository.originals) == key else None
+
+
+def old_database(roms: Path) -> Path | None:
+    """The database version 0.24 and older kept in the hidden folder of the roms folder."""
+    path = Path(roms) / DATABASE_FOLDER / DATABASE_NAME
+    return path if path.is_file() else None
+
+
+def create_repository(folder: Path, originals: Path) -> tuple[Repository, bool]:
+    """Makes folder the game repository of the roms folder originals; nothing is written into originals.
+
+    A database of version 0.24 in the roms folder is copied (it stays where it is). Returns the
+    repository and whether such a database was taken over.
+    """
+    folder, originals = Path(folder), Path(originals)
+    if not originals.is_dir():
+        raise ValueError(tr_error("repository.no_originals", originals=originals))
+    if _inside(folder, originals):
+        raise ValueError(tr_error("repository.inside_originals", folder=folder, originals=originals))
+    existing = read_repository(folder)
+    if existing is not None and _same_key(existing.originals) != _same_key(originals):
+        raise ValueError(tr_error("repository.other_originals", folder=folder, originals=existing.originals))
+    database = folder / REPOSITORY_DATABASE
+    database.mkdir(parents=True, exist_ok=True)
+    if _inside(originals, folder):
+        reference = Path(os.path.relpath(originals, folder)).as_posix()
+    else:
+        reference = str(originals.absolute())
+    with open(database / REPOSITORY_FILE, "w", encoding="utf-8") as handle:
+        json.dump({"originals": reference}, handle, indent=2)
+        handle.write("\n")
+    taken_over = False
+    old = old_database(originals)
+    if old is not None and not (database / DATABASE_NAME).exists():
+        source = sqlite3.connect(f"{old.resolve().as_uri()}?mode=ro", uri=True)
+        target = sqlite3.connect(database / DATABASE_NAME)
+        try:
+            source.backup(target)  # a consistent copy; the old database is only read
+        finally:
+            target.close()
+            source.close()
+        taken_over = True
+    repository = read_repository(folder)
+    return repository, taken_over
+
+
+def proposed_repository(roms: Path) -> Path:
+    """Where the question offers to create the game repository of a roms folder: next to it."""
+    roms = Path(roms)
+    if roms.name.casefold() == ORIGINALS.casefold():
+        return roms.parent  # Game-Repository/Originals: the folder around it
+    for name in ("Game-Repository", f"Game-Repository {roms.name}"):
+        candidate = roms.parent / name
+        repository = read_repository(candidate)
+        if not candidate.exists() or (repository is not None
+                                      and _same_key(repository.originals) == _same_key(roms)):
+            return candidate
+    return roms.parent / f"Game-Repository {roms.name}"
+
+
+def forget_repositories() -> None:
+    """Forgets the repositories opened so far (for the tests)."""
+    _repositories.clear()
+
+
 class Collection:
-    """A roms folder and its database. Opening it creates the database if it is missing."""
+    """A roms folder and its database in its game repository; opening creates the database if it is missing.
+
+    The roms folder itself is only read: a roms folder without a game repository is refused.
+    """
 
     def __init__(self, root: Path):
         self.root = Path(root)
-        folder = self.root / DATABASE_FOLDER
+        repository = repository_of(self.root)
+        if repository is None:
+            raise NoRepository(tr_error("repository.missing", roms=self.root))
+        self.repository = repository
+        folder = repository.database
         folder.mkdir(exist_ok=True)
-        _hide(folder)
         self.path = folder / DATABASE_NAME
         self._db = sqlite3.connect(self.path)
         self._db.execute("PRAGMA foreign_keys = ON")
@@ -1052,9 +1181,9 @@ class Collection:
 # A platform of a collection ---------------------------------------------------------------------
 
 def collection_root(directory: Path) -> Path | None:
-    """The roms folder whose database knows this platform folder; None for a folder on its own."""
+    """The roms folder of a game repository this platform folder belongs to; None for a folder on its own."""
     parent = Path(directory).parent
-    return parent if (parent / DATABASE_FOLDER / DATABASE_NAME).is_file() else None
+    return parent if repository_of(parent) is not None else None
 
 
 def remember_folder(settings_path: Path, collection: Path | None, directory: Path | None) -> None:
@@ -1072,11 +1201,22 @@ def remember_folder(settings_path: Path, collection: Path | None, directory: Pat
 
 
 def start_folder(folder: Path | None) -> Path | None:
-    """The folder a start without a folder opens, and the one remembered: for a platform folder of a
-    collection its collection, so that the program always starts in the overview."""
+    """The folder a start without a folder opens, and the one remembered: for a roms folder or a platform
+    folder of a collection its game repository, so that the program always starts in the overview."""
     if folder is None:
         return None
-    return collection_root(folder) or Path(folder)
+    folder = Path(folder)
+    repository = repository_of(collection_root(folder) or folder)
+    return repository.folder if repository is not None else folder
+
+
+def originals_of(folder: Path) -> Path | None:
+    """The roms folder to show for a chosen folder: a game repository opens its collection, a roms
+    folder of one itself; None for anything else."""
+    repository = read_repository(folder)
+    if repository is not None:
+        return repository.originals
+    return Path(folder) if repository_of(folder) is not None else None
 
 
 # Raised whenever the rules decide differently, so that the overview counts again (no scan needed).
@@ -1862,11 +2002,13 @@ SIDE_FILE_EXTENSIONS = frozenset({
 
 
 def is_collection(folder: Path) -> bool:
-    """A roms folder: it has a database, or it holds no ROM files itself (side files such as
-    info.txt do not count) but platform folders."""
+    """A roms folder: it has a game repository or an old database, or it holds no ROM files itself
+    (side files such as info.txt do not count) but platform folders."""
     folder = Path(folder)
-    if (folder / DATABASE_FOLDER / DATABASE_NAME).is_file():
+    if repository_of(folder) is not None or old_database(folder) is not None:
         return True
+    if is_repository(folder):
+        return False  # the game repository around a collection is none itself
     try:
         if any(path.suffix.casefold() not in SIDE_FILE_EXTENSIONS for path in rom_files(folder)):
             return False

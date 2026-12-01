@@ -80,6 +80,25 @@ def assert_collection_unchanged(test: unittest.TestCase, before: CollectionSnaps
         test.fail("The collection was changed:\n" + "\n".join(changes))
 
 
+def make_repository(test: unittest.TestCase, roms: Path, folder: Path | None = None):
+    """The game repository of a test collection: by default the folder around roms (roms is its Originals)."""
+    import workbench_db
+
+    test.addCleanup(workbench_db.forget_repositories)
+    repository, _taken_over = workbench_db.create_repository(folder or Path(roms).parent, roms)
+    return repository
+
+
+def drop_repository(repository) -> None:
+    """For the tests of a folder on its own: the roms folder loses its game repository."""
+    import shutil
+
+    import workbench_db
+
+    shutil.rmtree(repository.database)
+    workbench_db.forget_repositories()
+
+
 def rules_config():
     """The configuration the rule tests were written for: the earlier defaults.
 
@@ -1300,6 +1319,7 @@ class CollectionDatabaseBase(unittest.TestCase):
         self.roms = Path(temp.name) / "roms"
         (self.roms / "nes").mkdir(parents=True)
         (self.roms / "snes").mkdir()
+        self.repository = make_repository(self, self.roms)
         self.config = rules_config()
 
     def open(self):
@@ -1326,15 +1346,14 @@ class CollectionDatabaseBase(unittest.TestCase):
 
 class CollectionDatabaseTests(CollectionDatabaseBase):
 
-    def test_opening_creates_a_hidden_database_folder(self):
+    def test_opening_creates_the_database_in_the_game_repository(self):
         import workbench_db
 
         collection = self.open()
-        folder = self.roms / ".rom_cleanup_workbench"
+        folder = self.repository.database
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
-        if os.name == "nt":
-            self.assertTrue(folder.stat().st_file_attributes & 0x2)
+        self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
         self.assertEqual(workbench_db.SCHEMA_VERSION, 9)
 
     def test_platforms_are_the_visible_subfolders(self):
@@ -1418,7 +1437,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         import workbench_db
 
         self.open().close()
-        db = sqlite3.connect(self.roms / ".rom_cleanup_workbench" / "rom_cleanup_workbench.sqlite")
+        db = sqlite3.connect(self.repository.database / "rom_cleanup_workbench.sqlite")
         with db:
             db.execute("UPDATE schema_info SET version = 99")
         db.close()
@@ -1437,11 +1456,12 @@ class PlatformFromDatabaseBase(CollectionDatabaseBase):
 
 class PlatformFromDatabaseTests(PlatformFromDatabaseBase):
 
-    def test_without_a_database_a_folder_stays_on_its_own(self):
+    def test_without_a_game_repository_a_folder_stays_on_its_own(self):
         import workbench_db
 
+        drop_repository(self.repository)
         self.assertIsNone(workbench_db.collection_root(self.roms / "nes"))
-        self.open().close()
+        make_repository(self, self.roms)
         self.assertEqual(workbench_db.collection_root(self.roms / "nes"), self.roms)
 
     def test_the_first_opening_scans_the_second_reads_the_database(self):
@@ -1644,7 +1664,8 @@ class OverviewWindowTests(OverviewWindowBase):
         self.assertIsNotNone(panel)
         self.assertEqual(list(panel.rows), ["nes", "snes"])
         self.assertEqual(panel.tree.item("nes", "values")[-1], "not scanned")
-        self.assertTrue((self.roms / ".rom_cleanup_workbench" / "rom_cleanup_workbench.sqlite").is_file())
+        self.assertTrue((self.repository.database / "rom_cleanup_workbench.sqlite").is_file())
+        self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())
 
     def test_ctrl_and_the_mouse_wheel_change_the_font_size_in_the_overview(self):
         self.fill()
@@ -1880,8 +1901,7 @@ class OverviewWindowTests(OverviewWindowBase):
 
         import workbench_db
 
-        folder = self.roms / ".rom_cleanup_workbench"
-        folder.mkdir(parents=True)
+        folder = self.repository.database
         db = sqlite3.connect(folder / "rom_cleanup_workbench.sqlite")
         db.executescript(workbench_db._SCHEMA.replace(",\n    no_games INTEGER NOT NULL DEFAULT 0", ""))
         db.execute("INSERT INTO schema_info (version) VALUES (1)")
@@ -1934,6 +1954,7 @@ class OverviewWindowTests(OverviewWindowBase):
 
     def test_a_folder_on_its_own_opens_again_at_the_next_start(self):
         self.fill()
+        drop_repository(self.repository)
         window = self.make_window(None)
         window.open_folder(self.roms / "nes")
         self.wait(window)
@@ -1963,10 +1984,11 @@ class OverviewWindowTests(OverviewWindowBase):
         (self.roms.parent / "settings.json").unlink(missing_ok=True)  # whatever was remembered before
         with mock.patch.object(window.root, "destroy"):
             window.close()
-        self.assertEqual(self.tui_state(), self.roms)  # the collection, not the platform
+        self.assertEqual(self.tui_state(), self.roms.parent)  # the game repository, not the platform
 
     def test_escape_closes_a_folder_on_its_own(self):
         self.fill()
+        drop_repository(self.repository)
         window = self.make_window(self.roms / "nes")
         window.open_folder(self.roms / "nes")
         self.wait(window)
@@ -1993,6 +2015,7 @@ class OverviewWindowTests(OverviewWindowBase):
         import workbench_db
 
         self.fill()
+        drop_repository(self.repository)  # with a game repository it is a roms folder anyway
         for name in ("info.txt", "Readme.PDF", "cover.jpg"):
             (self.roms / name).write_bytes(b"side")
         self.assertTrue(workbench_db.is_collection(self.roms))
@@ -2032,6 +2055,7 @@ class OverviewWindowTests(OverviewWindowBase):
     def test_a_platform_folder_on_its_own_opens_as_before(self):
         self.write("nes", "Title (USA).nes", b"usa")
         self.write("nes", "Title (Japan).nes", b"jap")
+        drop_repository(self.repository)
         window = self.make_window(self.roms / "nes")
         window.open_folder(self.roms / "nes")
         self.wait(window)
@@ -2209,6 +2233,7 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
             (self.roms / platform).mkdir(parents=True)
             for name, content in names.items():
                 (self.roms / platform / name).write_bytes(content)
+        self.repository = make_repository(self, self.roms)
         self.config = rules_config()
         self.settings = Path(temp.name) / "settings.json"
 
@@ -2493,6 +2518,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertIn("no games", str(app.screen.query_one("#overview-status").render()))
 
     async def test_a_folder_on_its_own_opens_again_at_the_next_start(self):
+        drop_repository(self.repository)
         app = self.app(self.roms / "nes")
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
@@ -2552,9 +2578,10 @@ class OverviewTerminalTests(OverviewTerminalBase):
             await pilot.press("escape")
             await self.settle(app, pilot)
             self.assertTrue(app.overview_open())
-        self.assertEqual(self.tui.load_last_collection(self.settings), self.roms)
+        self.assertEqual(self.tui.load_last_collection(self.settings), self.roms.parent)  # its game repository
 
     async def test_a_platform_folder_on_its_own_opens_as_before(self):
+        drop_repository(self.repository)
         app = self.app(self.roms / "nes")
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
@@ -2816,6 +2843,7 @@ class OwnPlatformSettingsTests(OverviewWindowBase):
 
     def test_a_folder_on_its_own_has_no_choice(self):
         self.write("nes", "Title (USA).nes", b"usa")
+        drop_repository(self.repository)
         window = self.make_window(self.roms / "nes")
         window.config_file = self.config_file()
         window.open_folder(self.roms / "nes")
@@ -9727,8 +9755,7 @@ class FrontendPlacesTests(OverviewWindowBase):
 
         import workbench_db
 
-        folder = self.roms / ".rom_cleanup_workbench"
-        folder.mkdir(parents=True)
+        folder = self.repository.database
         db = sqlite3.connect(folder / "rom_cleanup_workbench.sqlite")
         db.executescript(workbench_db._SCHEMA.replace(",\n    source TEXT", ""))
         db.execute("INSERT INTO schema_info (version) VALUES (3)")
@@ -9745,8 +9772,7 @@ class FrontendPlacesTests(OverviewWindowBase):
 
         import workbench_db
 
-        folder = self.roms / ".rom_cleanup_workbench"
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = self.repository.database
         db = sqlite3.connect(folder / "rom_cleanup_workbench.sqlite")
         db.executescript(workbench_db._SCHEMA.replace(
             "\n    donor_json TEXT,  -- column -> where it was taken from when enriching from another collection", ""))
@@ -9771,7 +9797,7 @@ class FrontendPlacesTests(OverviewWindowBase):
         with workbench_db.Collection(self.roms) as collection:
             collection._db.execute("UPDATE schema_info SET version = 4")
             collection._db.commit()
-        db = sqlite3.connect(self.roms / ".rom_cleanup_workbench" / "rom_cleanup_workbench.sqlite")
+        db = sqlite3.connect(self.repository.database / "rom_cleanup_workbench.sqlite")
         db.execute("ALTER TABLE platforms DROP COLUMN removed")
         db.commit()
         db.close()
@@ -11039,22 +11065,30 @@ class KnownWritePathsTests(OverviewWindowBase):
             self.assertIn(line, changes)
         return changes
 
-    def test_opening_a_collection_writes_its_database_into_it(self):
+    # Step 1 turned these: the database lives in the game repository.
+
+    def test_opening_a_collection_leaves_it_unchanged(self):
         self.fill()
         before = self.snapshot()
         self.open()
-        self.assert_changed(before, "folder added: .rom_cleanup_workbench",
-                            "file added: .rom_cleanup_workbench/rom_cleanup_workbench.sqlite")
+        assert_collection_unchanged(self, before)
+        self.assertTrue((self.repository.database / "rom_cleanup_workbench.sqlite").is_file())
 
-    def test_scanning_writes_into_the_database_in_the_collection(self):
+    def test_scanning_marking_and_editing_leave_the_collection_unchanged(self):
         import workbench_db
 
         self.fill()
-        self.open().close()
         before = self.snapshot()
         workbench_db.scan_all(self.roms)
-        changes = self.assert_changed(before)
-        self.assertTrue(all(".rom_cleanup_workbench/" in line for line in changes), changes)
+        workbench_db.overview(self.roms, self.config)
+        results = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
+        review = rf.Review(results, self.config, collection_root=self.roms, directory=self.roms / "nes")
+        review.promote(results[0], results[0].marked[0])  # k: keep the Japanese file as well
+        workbench_db.edit_game(self.roms / "nes", "Title (USA).nes", {"name": "Title", "developer": "Someone"})
+        workbench_db.open_platform(self.roms, self.roms / "nes", self.config, rescan=True)
+        assert_collection_unchanged(self, before)
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertEqual(info["Title (USA).nes"]["developer"], "Someone")
 
     def test_the_cleanup_deletes_renames_and_writes(self):
         import workbench_db
@@ -11137,3 +11171,253 @@ class KnownWritePathsTests(OverviewWindowBase):
         before = self.snapshot()
         _count, backup = workbench_db.write_gamelist(self.roms / "nes")
         self.assert_changed(before, "file changed: nes/gamelist.xml", f"file added: nes/{backup}")
+
+
+class GameRepositoryTests(unittest.TestCase):
+    """Step 1 of the golden copy: the database lives in the game repository, the collection is only read."""
+
+    def setUp(self):
+        import workbench_db
+
+        translations.set_language("en")
+        self.addCleanup(translations.set_language, "en")
+        self.addCleanup(workbench_db.forget_repositories)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.roms = self.temp / "roms"
+        for platform, names in {"nes": {"Title (USA).nes": b"u", "Title (Japan).nes": b"j"},
+                                "snes": {"Game (USA).sfc": b"g"}}.items():
+            (self.roms / platform).mkdir(parents=True)
+            for name, content in names.items():
+                (self.roms / platform / name).write_bytes(content)
+        self.config = rules_config()
+
+    def test_originals_inside_the_repository_are_named_relative(self):
+        import workbench_db
+
+        repository_folder = self.temp / "Game-Repository"
+        originals = repository_folder / "Originals"
+        originals.parent.mkdir()
+        self.roms.rename(originals)
+        repository, taken_over = workbench_db.create_repository(repository_folder, originals)
+        self.assertFalse(taken_over)
+        self.assertEqual(json.loads((repository_folder / "Database" / "repository.json").read_text(encoding="utf-8")),
+                         {"originals": "Originals"})
+        workbench_db.forget_repositories()  # found again from the folder around it
+        self.assertEqual(workbench_db.repository_of(originals).folder, repository_folder)
+        self.assertEqual(workbench_db.collection_root(originals / "nes"), originals)
+        self.assertEqual(workbench_db.start_folder(originals / "nes"), repository_folder)
+        self.assertEqual(workbench_db.originals_of(repository_folder), repository.originals)
+        self.assertEqual(workbench_db.proposed_repository(originals), repository_folder)
+        self.assertFalse(workbench_db.is_collection(repository_folder))  # the repository is no roms folder
+        with workbench_db.Collection(originals) as collection:
+            self.assertEqual([path.name for path in collection.platform_folders()], ["nes", "snes"])
+
+    def test_a_collection_elsewhere_is_named_by_its_full_path(self):
+        import workbench_db
+
+        repository_folder = self.temp / "elsewhere" / "Repo"
+        before = CollectionSnapshot(self.roms)
+        workbench_db.create_repository(repository_folder, self.roms)
+        reference = json.loads((repository_folder / "Database" / "repository.json").read_text(encoding="utf-8"))
+        self.assertEqual(Path(reference["originals"]), self.roms.absolute())
+        workbench_db.scan_all(self.roms)
+        assert_collection_unchanged(self, before)
+        self.assertTrue((repository_folder / "Database" / "rom_cleanup_workbench.sqlite").is_file())
+        workbench_db.forget_repositories()  # a new program start: only opening the repository makes it known
+        self.assertIsNone(workbench_db.repository_of(self.roms))
+        self.assertEqual(workbench_db.originals_of(repository_folder), self.roms.absolute())
+        self.assertEqual(workbench_db.repository_of(self.roms).folder, repository_folder)
+
+    def test_a_roms_folder_without_repository_is_refused_and_left_alone(self):
+        import workbench_db
+
+        before = CollectionSnapshot(self.roms)
+        with self.assertRaises(workbench_db.NoRepository) as raised:
+            workbench_db.Collection(self.roms)
+        self.assertIn("has no game repository yet", str(raised.exception))
+        with self.assertRaises(ValueError):
+            workbench_db.scan_all(self.roms)
+        self.assertIsNone(workbench_db.collection_root(self.roms / "nes"))
+        self.assertTrue(workbench_db.is_collection(self.roms))
+        self.assertIsNone(workbench_db.originals_of(self.roms))
+        assert_collection_unchanged(self, before)
+
+    def test_impossible_repositories_are_refused(self):
+        import workbench_db
+
+        with self.assertRaises(ValueError) as raised:
+            workbench_db.create_repository(self.roms / "Repo", self.roms)
+        self.assertIn("cannot lie inside the collection", str(raised.exception))
+        with self.assertRaises(ValueError):
+            workbench_db.create_repository(self.roms, self.roms)
+        with self.assertRaises(ValueError) as raised:
+            workbench_db.create_repository(self.temp / "Repo", self.temp / "gone")
+        self.assertIn("does not exist", str(raised.exception))
+        (self.temp / "other").mkdir()
+        workbench_db.create_repository(self.temp / "Repo", self.roms)
+        workbench_db.create_repository(self.temp / "Repo", self.roms)  # the same once more: fine
+        with self.assertRaises(ValueError) as raised:
+            workbench_db.create_repository(self.temp / "Repo", self.temp / "other")
+        self.assertIn("is already the game repository of", str(raised.exception))
+        self.assertFalse((self.roms / "Repo").exists())
+
+    def test_the_proposal_lies_next_to_the_collection(self):
+        import workbench_db
+
+        self.assertEqual(workbench_db.proposed_repository(self.roms), self.temp / "Game-Repository")
+        (self.temp / "Game-Repository").mkdir()  # taken by something else
+        self.assertEqual(workbench_db.proposed_repository(self.roms), self.temp / "Game-Repository roms")
+
+    def old_database(self) -> Path:
+        """A collection as version 0.24 left it: the database in the hidden folder of the roms folder."""
+        import workbench_db
+
+        workbench_db.create_repository(self.temp / "made-by-0.24", self.roms)
+        workbench_db.scan_all(self.roms)
+        results = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
+        review = rf.Review(results, self.config, collection_root=self.roms, directory=self.roms / "nes")
+        review.promote(results[0], results[0].marked[0])
+        workbench_db.edit_game(self.roms / "nes", "Title (USA).nes", {"name": "Title", "developer": "Someone"})
+        self.rows_of_0_24 = workbench_db.overview(self.roms, self.config)
+        old = self.roms / ".rom_cleanup_workbench"
+        old.mkdir()
+        import shutil
+
+        shutil.copyfile(self.temp / "made-by-0.24" / "Database" / "rom_cleanup_workbench.sqlite",
+                        old / "rom_cleanup_workbench.sqlite")
+        shutil.rmtree(self.temp / "made-by-0.24")
+        workbench_db.forget_repositories()
+        return old / "rom_cleanup_workbench.sqlite"
+
+    @staticmethod
+    def dump(path: Path) -> list[str]:
+        import sqlite3
+
+        with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            return list(db.iterdump())
+
+    def test_a_database_of_version_0_24_is_copied_whole_and_left_where_it_was(self):
+        import workbench_db
+
+        old = self.old_database()
+        before, old_dump = CollectionSnapshot(self.roms), self.dump(old)
+        self.assertTrue(workbench_db.is_collection(self.roms))
+        repository, taken_over = workbench_db.create_repository(self.temp / "Game-Repository", self.roms)
+        self.assertTrue(taken_over)
+        self.assertEqual(self.dump(repository.database / "rom_cleanup_workbench.sqlite"), old_dump)
+        self.assertEqual(workbench_db.overview(self.roms, self.config), self.rows_of_0_24)
+        self.assertEqual({row.folder: row.state for row in self.rows_of_0_24}, {"nes": "current", "snes": "current"})
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertEqual(info["Title (USA).nes"]["developer"], "Someone")
+        assert_collection_unchanged(self, before)
+        _again, taken_over = workbench_db.create_repository(self.temp / "Game-Repository", self.roms)
+        self.assertFalse(taken_over)  # the copy is never replaced
+
+    def test_scan_all_on_the_command_line_takes_the_repository_or_its_roms_folder(self):
+        import workbench_db
+
+        error, output = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(error), contextlib.redirect_stdout(output):
+            self.assertEqual(rf.main([str(self.roms), "--scan-all"]), 1)
+        self.assertIn("has no game repository yet", error.getvalue())
+        self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())
+        workbench_db.create_repository(self.temp / "Repo", self.roms)
+        workbench_db.forget_repositories()
+        for folder in (self.temp / "Repo", self.roms):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(rf.main([str(folder), "--scan-all"]), 0)
+            self.assertIn("2 platform(s) scanned", output.getvalue())
+
+
+class GameRepositoryWindowTests(OverviewWindowBase):
+    """Step 1 in the window: a roms folder without a game repository asks for one."""
+
+    def setUp(self):
+        super().setUp()
+        import workbench_db
+
+        self.fill()
+        self.plain = self.roms.parent / "plain"  # a second collection, without a game repository
+        (self.plain / "gb").mkdir(parents=True)
+        (self.plain / "gb" / "Clear (USA).gb").write_bytes(b"c")
+        self.addCleanup(workbench_db.forget_repositories)
+
+    def test_the_repository_opens_the_overview_and_names_both_folders(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms.parent)  # the game repository around roms
+        self.assertIsNotNone(window.overview_panel)
+        self.assertEqual(window.collection_root, self.roms)
+        self.assertEqual(window.folder.get(), f"Game repository: {self.roms.parent}   Collection: {self.roms}")
+        settings = json.loads((self.roms.parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["last_collection"], str(self.roms.parent))
+
+    def test_a_roms_folder_without_repository_gets_one_next_to_it(self):
+        window = self.make_window(self.roms)
+        before = CollectionSnapshot(self.plain)
+        with mock.patch.object(window, "ask", return_value="create") as ask:
+            window.open_folder(self.plain)
+        self.assertIn("has no game repository yet", ask.call_args.args[2])
+        self.assertIn(str(self.roms.parent / "Game-Repository"), ask.call_args.args[2])
+        self.assertTrue((self.roms.parent / "Game-Repository" / "Database" / "repository.json").is_file())
+        self.assertEqual(window.collection_root, self.plain)
+        self.assertIsNotNone(window.overview_panel)
+        self.assertIn("Game repository created", window.status.get())
+        assert_collection_unchanged(self, before)
+
+    def test_cancel_creates_nothing_and_elsewhere_lets_choose(self):
+        window = self.make_window(self.roms)
+        with mock.patch.object(window, "ask", return_value=None):
+            window.open_folder(self.plain)
+        self.assertFalse((self.roms.parent / "Game-Repository").exists())
+        self.assertIsNone(window.overview_panel)
+        with mock.patch.object(window, "ask", return_value="elsewhere"):
+            window.open_folder(self.plain)
+        self.assertIsNotNone(window.folder_panel)
+        self.assertIn("Choose the folder for the game repository", window.status.get())
+        (self.roms.parent / "mine").mkdir()
+        window.folder_chosen(self.roms.parent / "mine")
+        self.assertTrue((self.roms.parent / "mine" / "Database" / "repository.json").is_file())
+        self.assertEqual(window.collection_root, self.plain)
+
+    def test_an_old_database_is_taken_over_with_a_note(self):
+        old = self.plain / ".rom_cleanup_workbench"
+        old.mkdir()
+        import shutil
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        shutil.copyfile(self.repository.database / "rom_cleanup_workbench.sqlite", old / "rom_cleanup_workbench.sqlite")
+        window = self.make_window(self.roms)
+        with mock.patch.object(window, "ask", return_value="create"), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window.open_folder(self.plain)
+        self.assertIn("was copied into", info.call_args.args[1])
+        self.assertIn("may be deleted", info.call_args.args[1])
+        self.assertTrue(old.is_dir())
+
+
+class GameRepositoryTerminalTests(OverviewTerminalBase):
+    """Step 1 in the terminal version: the same question for a roms folder without a game repository."""
+
+    async def test_a_roms_folder_without_repository_asks_and_gets_one(self):
+        import workbench_db
+
+        self.addCleanup(workbench_db.forget_repositories)
+        plain = self.roms.parent / "plain"
+        (plain / "gb").mkdir(parents=True)
+        (plain / "gb" / "Clear (USA).gb").write_bytes(b"c")
+        before = CollectionSnapshot(plain)
+        app = self.app(plain)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
+            app.screen.dismiss("create")
+            await self.settle(app, pilot)
+            self.assertEqual(app.collection_root, plain)
+            self.assertTrue(app.overview_open())
+            self.assertIn("Game repository:", str(app.query_one("#folder").render()))
+        self.assertTrue((self.roms.parent / "Game-Repository" / "Database" / "repository.json").is_file())
+        assert_collection_unchanged(self, before)

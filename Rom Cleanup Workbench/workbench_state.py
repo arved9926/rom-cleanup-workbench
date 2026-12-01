@@ -88,6 +88,19 @@ def save_scope(path: Path, scope: str) -> None:
     _save_settings(path, **{_SCOPE_KEY: scope})
 
 
+def folder_line(directory: Path | None, collection_root: Path | None, empty: str = "window.no_folder") -> str:
+    """The folder in the title row: in the overview the game repository and its collection."""
+    if directory is None:
+        return tr(empty)
+    if collection_root is not None and Path(directory) == Path(collection_root):
+        from workbench_db import repository_of
+
+        repository = repository_of(collection_root)
+        if repository is not None:
+            return tr("window.repository", folder=repository.folder, originals=collection_root)
+    return tr("window.folder", directory=directory)
+
+
 def load_last_collection(path: Path) -> Path | None:
     """The folder opened last (a roms folder or any other); None if there is none or it is gone."""
     value = _load_settings(path).get(_COLLECTION_KEY)

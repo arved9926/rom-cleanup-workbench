@@ -52,7 +52,7 @@ from workbench_state import (
     SCOPES, SETTINGS_PATH, add_confirmed_saves, drives, format_kb, load_confirmed_saves, load_hide_empty,
     load_last_collection, load_list_sort, load_overview_sort, load_scope, save_hide_empty, save_last_collection,
     save_list_sort, save_overview_sort, save_scope, load_compact, save_compact,
-    scope_flags, subfolders,
+    scope_flags, subfolders, folder_line,
 )
 
 APP_NAME = "Rom Cleanup Workbench"
@@ -1201,9 +1201,10 @@ def overview_totals(rows, columns) -> list:
 
 
 def _is_collection(folder: Path) -> bool:
-    from workbench_db import is_collection
+    """A roms folder or a game repository: opens its overview (or the question for a repository)."""
+    from workbench_db import is_collection, is_repository
 
-    return is_collection(folder)
+    return is_collection(folder) or is_repository(folder)
 
 
 def _when(moment: str | None) -> str:
@@ -2622,14 +2623,26 @@ class WorkbenchApp(App):
         self.open_folder(folder)
 
     def open_folder(self, folder: Path) -> None:
-        """A roms folder opens its overview; any other folder is analyzed on its own, as before.
+        """A game repository or a roms folder opens its overview; any other folder is analyzed on its own.
 
-        A platform folder of a collection opens as part of it, so that q and Esc lead to its overview.
-        The next start without a folder opens the collection (its overview) or the folder on its own.
+        A roms folder without a game repository first gets one (a question). A platform folder of a
+        collection opens as part of it, so that q and Esc lead to its overview. The next start without
+        a folder opens the game repository (its overview) or the folder on its own.
         """
-        from workbench_db import collection_root, is_collection, start_folder
+        from workbench_db import collection_root, is_collection, originals_of, start_folder
 
-        if self.config_loader is not None:  # a platform of a collection: the collection, for the overview
+        if self.config_loader is not None:
+            originals = originals_of(folder)
+            if originals is None and is_collection(folder):
+                self.offer_repository(Path(folder))
+                return
+            if originals is not None:
+                if not originals.is_dir():
+                    self.show_message("error", tr("repository.title"),
+                                      tr("repository.no_originals", originals=originals))
+                    return
+                folder = originals
+            # a platform of a collection: the game repository, for the overview
             save_last_collection(self.settings_path, start_folder(folder))
         if self.config_loader is not None and is_collection(folder):
             self.collection_root = folder
@@ -2640,6 +2653,42 @@ class WorkbenchApp(App):
         self.query_one("#folder", Static).update(self._folder_text())
         self.query_one("#games", GameTable).focus()
         self.start_analysis()
+
+    def offer_repository(self, roms: Path) -> None:
+        """A roms folder without a game repository: create one next to it, choose where, or nothing."""
+        from workbench_db import proposed_repository
+
+        proposed = proposed_repository(roms)
+
+        def answered(answer) -> None:
+            if answer == "create":
+                self.create_repository(proposed, roms)
+            elif answer == "elsewhere":
+                self.notify(tr("repository.choose", roms=roms), timeout=6)
+                self.push_screen(FolderScreen(roms.parent),
+                                 lambda folder: self.create_repository(folder, roms) if folder is not None else None)
+            else:
+                self._set_status(tr("window.choose_folder_status"))
+
+        self.ask("question", tr("repository.title"), tr("repository.question", roms=roms, folder=proposed),
+                 (("repository.create", "create"), ("repository.elsewhere", "elsewhere"), ("settings.cancel", None)),
+                 "create", answered)
+
+    def create_repository(self, folder: Path, roms: Path) -> None:
+        """Creates the game repository (a 0.24 database is copied, with a note) and opens its overview."""
+        from workbench_db import DATABASE_FOLDER, create_repository
+
+        try:
+            repository, taken_over = create_repository(folder, roms)
+        except (OSError, ValueError) as error:
+            self.show_message("error", tr("repository.title"), str(error))
+            return
+        self.open_folder(repository.folder)
+        if taken_over:
+            self.show_message("info", tr("repository.title"), tr(
+                "repository.taken_over", database=repository.database, old=roms / DATABASE_FOLDER))
+        else:
+            self.notify(tr("repository.created", folder=repository.folder), timeout=6)
 
     # The overview -----------------------------------------------------------------------------
 
@@ -3454,7 +3503,7 @@ class WorkbenchApp(App):
 
     def _folder_text(self) -> str:
         # Not the window's text: that names Ctrl+O, here the key is f.
-        return tr("window.folder", directory=self.directory) if self.directory else tr("tui.no_folder")
+        return folder_line(self.directory, self.collection_root, "tui.no_folder")
 
     def _set_status(self, text: str) -> None:
         self.query_one("#status", Static).update(text)

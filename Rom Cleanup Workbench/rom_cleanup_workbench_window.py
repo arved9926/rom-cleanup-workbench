@@ -38,7 +38,7 @@ from workbench_state import (  # noqa: F401  (SETTINGS_PATH and the scope names 
     DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SETTINGS_PATH, add_confirmed_saves,
     format_kb, load_confirmed_saves, load_hide_empty, load_last_collection, load_list_sort, load_overview_sort,
     load_scope, save_hide_empty, save_last_collection, save_list_sort, save_overview_sort, save_scope,
-    load_compact, save_compact,
+    load_compact, save_compact, folder_line,
 )
 from workbench_state import SCOPES as _SCOPES
 from workbench_state import drives as _drives
@@ -1076,6 +1076,7 @@ class ReviewWindow:
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
         self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
         self._choosing_export = None  # b in the overview: the folder choice picks the export's target (backend)
+        self._choosing_repository = None  # a roms folder without one: the folder choice picks its game repository
         self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
         self._waiting = False  # _wait_for: a short job runs in a thread, the window only redraws meanwhile
         # The roms folder of the collection; None while a folder is open on its own.
@@ -1125,7 +1126,7 @@ class ReviewWindow:
 
     def _show_directory(self, platform: str | None = None) -> None:
         """The folder in the title row; below it "Platform: nes" while a platform's list is shown."""
-        self.folder.set(tr("window.folder", directory=self.directory) if self.directory else tr("window.no_folder"))
+        self.folder.set(folder_line(self.directory, self.collection_root))
         self.info.set(platform or "")
         from workbench_db import gamelist_summary
 
@@ -1275,9 +1276,11 @@ class ReviewWindow:
         panel.tree.focus_set()
 
     def folder_chosen(self, folder: Path) -> None:
-        donor, export = self._choosing_donor, self._choosing_export
+        donor, export, repository_for = self._choosing_donor, self._choosing_export, self._choosing_repository
         self.close_folder_panel()
-        if export is not None:
+        if repository_for is not None:
+            self.create_repository(folder, repository_for)
+        elif export is not None:
             self.export_to(export, folder)
         elif donor:
             self.enrich_from(folder)
@@ -1285,14 +1288,26 @@ class ReviewWindow:
             self.open_folder(folder)
 
     def open_folder(self, folder: Path) -> None:
-        """A roms folder opens its overview; any other folder is analyzed on its own, as before.
+        """A game repository or a roms folder opens its overview; any other folder is analyzed on its own.
 
-        A platform folder of a collection opens as part of it, so that Esc leads to its overview.
-        The next start without a folder opens the collection (its overview) or the folder on its own.
+        A roms folder without a game repository first gets one (a question). A platform folder of a
+        collection opens as part of it, so that Esc leads to its overview. The next start without a
+        folder opens the game repository (its overview) or the folder on its own.
         """
-        from workbench_db import collection_root, is_collection, start_folder
+        from workbench_db import collection_root, is_collection, originals_of, start_folder
 
-        if self.config_loader is not None:  # a platform of a collection: the collection, for the overview
+        if self.config_loader is not None:
+            originals = originals_of(folder)
+            if originals is None and is_collection(folder):
+                self.offer_repository(Path(folder))
+                return
+            if originals is not None:
+                if not originals.is_dir():
+                    messagebox.showerror(tr("repository.title"), tr("repository.no_originals", originals=originals),
+                                         parent=self.root)
+                    return
+                folder = originals
+            # a platform of a collection: the game repository, for the overview
             save_last_collection(self.settings_path, start_folder(folder))
         if self.config_loader is not None and is_collection(folder):
             self.collection_root = folder
@@ -1302,6 +1317,40 @@ class ReviewWindow:
             self.directory = folder
             self._refresh_overview_button()
             self.start_analysis()
+
+    def offer_repository(self, roms: Path) -> None:
+        """A roms folder without a game repository: create one next to it, choose where, or nothing."""
+        from workbench_db import proposed_repository
+
+        proposed = proposed_repository(roms)
+        answer = self.ask("question", tr("repository.title"), tr("repository.question", roms=roms, folder=proposed),
+                          (("repository.create", "create"), ("repository.elsewhere", "elsewhere"),
+                           ("settings.cancel", None)), "create")
+        if answer == "create":
+            self.create_repository(proposed, roms)
+        elif answer == "elsewhere":
+            self._choosing_repository = roms
+            panel = self.folder_panel = FolderPanel(self, roms.parent)
+            self._show_panel(panel.frame)
+            self.status.set(tr("repository.choose", roms=roms))
+            panel.tree.focus_set()
+        else:
+            self.status.set(tr("window.choose_folder_status"))
+
+    def create_repository(self, folder: Path, roms: Path) -> None:
+        """Creates the game repository (a 0.24 database is copied, with a note) and opens its overview."""
+        from workbench_db import DATABASE_FOLDER, create_repository
+
+        try:
+            repository, taken_over = create_repository(folder, roms)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("repository.title"), str(error), parent=self.root)
+            return
+        if taken_over:
+            messagebox.showinfo(tr("repository.title"), tr("repository.taken_over", database=repository.database,
+                                                           old=roms / DATABASE_FOLDER), parent=self.root)
+        self.open_folder(repository.folder)
+        self.status.set(tr("repository.created", folder=repository.folder))
 
     # The overview -----------------------------------------------------------------------------
 
@@ -1439,6 +1488,7 @@ class ReviewWindow:
         self.folder_panel = None
         self._choosing_donor = False
         self._choosing_export = None
+        self._choosing_repository = None
         self._hide_panel()
         if self.review is None and self._analysis is None and self.collection_root is not None:
             self.show_overview()  # Cancel from the overview goes back to it
