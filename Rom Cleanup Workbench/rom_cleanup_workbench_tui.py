@@ -786,6 +786,7 @@ class OverviewScreen(Screen):
         self.query_one("#overview-progress", ProgressBar).display = False
         self._fill(self.message)
         table.focus()
+        self.call_after_refresh(self._wrap_buttons)
 
     def visible(self) -> list:
         """The rows shown, in the chosen order: all, or without the folders that hold no game file."""
@@ -1115,6 +1116,35 @@ class OverviewScreen(Screen):
                           "#overview-enrich", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         self.query_one("#overview-cancel", Button).display = scanning
+        self.call_after_refresh(self._wrap_buttons)
+
+    def on_resize(self, event) -> None:
+        self.call_after_refresh(self._wrap_buttons)
+
+    _GUTTER = 2  # columns between two buttons, as grid-gutter in the CSS
+
+    @classmethod
+    def button_columns(cls, widths: list[int], available: int) -> int:
+        """The most columns whose widest cells, with the gaps between them, fit into available."""
+        for columns in range(len(widths), 1, -1):
+            if sum(max(widths[i::columns]) for i in range(columns)) + cls._GUTTER * (columns - 1) <= available:
+                return columns
+        return 1
+
+    def _wrap_buttons(self) -> None:
+        """Buttons and switches in as many columns as the terminal is wide; the rest on further lines."""
+        rows = self.query("#overview-buttons")
+        if not rows:  # called late, while the overview is being rebuilt or closed
+            return
+        row = rows.first()
+        shown =[widget for widget in row.children if widget.display]
+        if not shown or not row.size.width:
+            return
+        columns = self.button_columns([widget.outer_size.width for widget in shown], row.size.width)
+        lines = -(-len(shown) // columns)
+        if row.styles.grid_size_columns != columns or row.styles.height.value != lines:
+            row.styles.grid_size_columns = columns
+            row.styles.height = lines
 
     def show_progress(self, text: str, done: int, total: int) -> None:
         """Merge, enrich and F12 for all platforms: the step in the status line, the bar below it."""
@@ -1768,8 +1798,9 @@ class WorkbenchApp(App):
     .-colors16 #overview-title { color: #00aa00; }
     #overview-folder { width: 1fr; text-align: right; }  /* as in the platform view */
     #overview-table { height: 1fr; }
-    #overview-buttons { height: 1; margin-top: 1; }
-    #overview-buttons > Button, #overview-buttons > Checkbox { margin-right: 2; }
+    /* a grid, so that what does not fit wraps to a further line (columns and height: _wrap_buttons) */
+    #overview-buttons { layout: grid; grid-size: 12; grid-columns: auto; grid-gutter: 0 2; height: 1;
+                        margin-top: 1; }
     /* compact buttons have no frame: a lighter surface of their own shows where each begins and ends */
     #overview-buttons > Button, #edit-buttons > Button { background: #3a3a3a; color: #ffffff; padding: 0 1;
                                                          width: auto; min-width: 6; }
