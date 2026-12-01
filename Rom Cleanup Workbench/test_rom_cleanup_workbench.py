@@ -2055,6 +2055,27 @@ class ScanAllTests(OverviewWindowBase):
             self.assertEqual(collection.state(self.roms / "nes"), "current")
             self.assertEqual(collection.state(self.roms / "snes"), "not_scanned")
 
+    def test_a_narrow_window_wraps_the_overview_buttons_instead_of_cutting_them_off(self):
+        self.fill()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        widgets = [panel.hide_box, panel.full_box, *panel.buttons]
+        for width in (1900, 900):
+            window.root.geometry(f"{width}x700")
+            for _ in range(5):
+                window.root.update()
+            right = panel.controls.winfo_width()
+            for widget in widgets:
+                self.assertTrue(widget.winfo_manager(), (width, widget.cget("text")))
+                self.assertGreaterEqual(widget.winfo_x(), 0, (width, widget.cget("text")))
+                self.assertLessEqual(widget.winfo_x() + widget.winfo_reqwidth(), right, (width, widget.cget("text")))
+            lines = panel.controls.lines(right)
+            self.assertEqual([widget for line in lines for widget in line], widgets)  # the order stays
+            if width == 900:
+                self.assertGreater(len(lines), 1)
+                self.assertGreater(panel.controls.winfo_height(), panel.buttons[0].winfo_reqheight() * 2)
+
     def test_the_window_scans_all_and_shows_the_numbers(self):
         self.fill()
         window = self.make_window(self.roms)
@@ -2174,6 +2195,29 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
 
 
 class OverviewTerminalTests(OverviewTerminalBase):
+
+    async def test_a_narrow_terminal_wraps_the_overview_buttons_instead_of_cutting_them_off(self):
+        translations.set_language("de")  # the longest labels
+        for width, wrapped in ((240, False), (100, True)):
+            app = self.app(self.roms)
+            async with app.run_test(size=(width, 30)) as pilot:
+                await self.settle(app, pilot)
+                row = app.screen.query_one("#overview-buttons")
+                shown = [widget for widget in row.children if widget.display]
+                self.assertEqual(len(shown), 10)  # eight buttons and two switches; Cancel only while scanning
+                for widget in shown:
+                    region = widget.region
+                    self.assertGreaterEqual(region.x, row.region.x, (width, widget.id))
+                    self.assertLessEqual(region.right, row.region.right, (width, widget.id))
+                    self.assertLess(region.y, row.region.bottom, (width, widget.id))
+                self.assertEqual(row.region.height > 1, wrapped, width)
+
+    def test_the_button_columns_fit_the_width(self):
+        columns = self.tui.OverviewScreen.button_columns
+        self.assertEqual(columns([5, 5, 5], 19), 3)  # 15 and two gaps of 2
+        self.assertEqual(columns([5, 5, 5], 18), 2)
+        self.assertEqual(columns([5, 9, 5, 3], 16), 2)  # the widest of each column: 5 and 9, one gap
+        self.assertEqual(columns([30], 10), 1)
 
     async def test_long_work_shows_its_progress_at_the_bottom_of_the_overview(self):
         import threading

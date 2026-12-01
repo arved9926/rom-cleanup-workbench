@@ -682,6 +682,67 @@ class EditPanel:
         return result
 
 
+class _FlowRow(ttk.Frame):
+    """Widgets side by side, right-aligned. What does not fit moves to a further line, so in a narrow
+    window or with a large font no button is cut off."""
+
+    _GAP = 8
+
+    def __init__(self, master) -> None:
+        super().__init__(master, width=1, height=1)
+        self.items: list = []
+        self.hidden: set = set()
+        self._pending = False
+        self.bind("<Configure>", lambda event: self._layout())
+
+    def add(self, widget) -> None:
+        self.items.append(widget)
+        widget.bind("<Configure>", lambda event: self._later(), add="+")  # a new font size, say
+        self._later()
+
+    def show(self, widget, visible: bool) -> None:
+        (self.hidden.discard if visible else self.hidden.add)(widget)
+        if not visible:
+            widget.place_forget()
+        self._layout()
+
+    def _later(self) -> None:
+        if not self._pending:
+            self._pending = True
+            self.after_idle(self._layout)
+
+    def lines(self, width: int) -> list[list]:
+        """The shown widgets in lines that fit into width; each line keeps the order."""
+        result: list[list] = [[]]
+        used = 0
+        for widget in (item for item in self.items if item not in self.hidden):
+            need = widget.winfo_reqwidth() + (self._GAP if result[-1] else 0)
+            if result[-1] and used + need > width:
+                result.append([])
+                need, used = widget.winfo_reqwidth(), 0
+            result[-1].append(widget)
+            used += need
+        return result
+
+    def _layout(self) -> None:
+        self._pending = False
+        width = self.winfo_width()
+        if width <= 1:  # not drawn yet: one line, laid out again once the frame has its width
+            width = sum(item.winfo_reqwidth() + self._GAP for item in self.items)
+        y = 0
+        for line in self.lines(width):
+            height = max((widget.winfo_reqheight() for widget in line), default=0)
+            x = width
+            for widget in reversed(line):
+                x -= widget.winfo_reqwidth()
+                widget.place(x=x, y=y + (height - widget.winfo_reqheight()) // 2)
+                x -= self._GAP
+            y += height + (self._GAP // 2)
+        y = max(1, y - self._GAP // 2)
+        if int(self.cget("height")) != y:
+            self.configure(height=y)
+
+
 class OverviewPanel:
     """The collection: one row per platform folder, in place of the file list. The start page."""
 
@@ -698,26 +759,33 @@ class OverviewPanel:
         frame.rowconfigure(2, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        self.full = tk.BooleanVar(frame, False)
-        self.buttons = []
-        # Packed from the right: on screen Open, Scan, Scan all, Merge, Rename, Normalize, Enrich.
-        for key, command in (("export.button", window._export_key), ("overview.enrich", window._enrich_key),
-                             ("normalize.button", window._normalize_key),
-                             ("overview.rename", window._rename_key),
-                             ("overview.merge", window._merge_key), ("overview.scan_all", window.scan_all),
-                             ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
-                             ("overview.open", self.open)):
-            button = ttk.Button(heading, text=tr(key), command=command)
-            button.pack(side="right", padx=(8, 0))
-            self.buttons.append(button)
-        self.full_box = ttk.Checkbutton(heading, text=tr("overview.full"), variable=self.full, style=_DOT_STYLE)
-        self.full_box.pack(side="right", padx=(8, 0))
+        heading.columnconfigure(1, weight=1)
+        ttk.Label(heading, text=tr("overview.title"), font=window.bold_font,
+                  foreground=_KEEP_TEXT).grid(row=0, column=0, sticky="nw", padx=(0, 16), pady=(6, 0))
+        # On screen: (Cancel while scanning) Hide empty, Deep Scan, Open, Scan, Scan all, Merge, Rename,
+        # Normalize, Enrich, Export; what does not fit moves to a further line.
+        self.controls = _FlowRow(heading)
+        self.controls.grid(row=0, column=1, sticky="ew")
+        self.cancel_button = ttk.Button(self.controls, text=tr("settings.cancel"), command=window.cancel_scan_all)
+        self.controls.add(self.cancel_button)
+        self.controls.show(self.cancel_button, False)
         self.hide_empty = tk.BooleanVar(frame, load_hide_empty(window.settings_path))
-        self.hide_box = ttk.Checkbutton(heading, text=tr("overview.hide_empty"), variable=self.hide_empty,
+        self.hide_box = ttk.Checkbutton(self.controls, text=tr("overview.hide_empty"), variable=self.hide_empty,
                                         command=self._hide_empty_changed, style=_DOT_STYLE)
-        self.hide_box.pack(side="right", padx=(8, 0))
-        self.cancel_button = ttk.Button(heading, text=tr("settings.cancel"), command=window.cancel_scan_all)
-        ttk.Label(heading, text=tr("overview.title"), font=window.bold_font, foreground=_KEEP_TEXT).pack(side="left")
+        self.controls.add(self.hide_box)
+        self.full = tk.BooleanVar(frame, False)
+        self.full_box = ttk.Checkbutton(self.controls, text=tr("overview.full"), variable=self.full,
+                                        style=_DOT_STYLE)
+        self.controls.add(self.full_box)
+        self.buttons = []
+        for key, command in (("overview.open", self.open),
+                             ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
+                             ("overview.scan_all", window.scan_all), ("overview.merge", window._merge_key),
+                             ("overview.rename", window._rename_key), ("normalize.button", window._normalize_key),
+                             ("overview.enrich", window._enrich_key), ("export.button", window._export_key)):
+            button = ttk.Button(self.controls, text=tr(key), command=command)
+            self.controls.add(button)
+            self.buttons.append(button)
 
         self.sort_column, self.sort_descending = load_overview_sort(window.settings_path)
         self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
@@ -966,10 +1034,7 @@ class OverviewPanel:
         """While all platforms are scanned, only Cancel works."""
         for widget in self.buttons + [self.full_box]:
             widget.state(["disabled"] if scanning else ["!disabled"])
-        if scanning:
-            self.cancel_button.pack(side="right", padx=(8, 0))
-        else:
-            self.cancel_button.pack_forget()
+        self.controls.show(self.cancel_button, scanning)
 
 
 def _count(value) -> str:
