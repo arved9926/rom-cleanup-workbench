@@ -205,6 +205,9 @@ En général, les jeux se trouvent dans un dossier commun, séparés par platefo
 | | `F12` | nettoyer toutes les plateformes analysées, après une seule question (voir plus bas) |
 | `Fusionner...` | `j` | fusionner la plateforme sélectionnée dans une autre : `j` sur la source, puis `j` sur la cible ; `Échap` annule (voir plus bas) |
 | `Renommer...` | `F2` | renommer la plateforme sélectionnée avec son dossier (voir ci-dessous) |
+| | `t` | définir quel système contient la plateforme sélectionnée (voir ci-dessous) |
+| `Exporter...` | `b` | disposer la collection en copie pour un système cible dans un autre dossier, une carte SD par exemple (voir ci-dessous) |
+| `Uniformiser...` | `v` | ramener tous les dossiers de plateforme aux noms standard de leurs systèmes, après un essai (voir ci-dessous) |
 | `Compléter...` | `i` | compléter les informations des jeux et les médias à partir des `gamelist.xml` d'un autre dossier `roms` (voir plus bas) |
 | `Masquer les vides` | `h` | interrupteur (point rouge) : masque les dossiers sans fichier de jeu, par exemple `bios` ou un dossier avec seulement `info.txt` ; les fichiers annexes ne comptent pas comme fichiers de jeu ; le choix est mémorisé |
 | `Dossier...` | `f` | choisit un autre dossier `roms` |
@@ -251,6 +254,45 @@ Une étape sans rien à faire est grisée ; les autres sont cochées. `Nettoyer`
 - Si un fichier de la plateforme est ouvert, le dossier ne peut pas être renommé ; rien ne change alors.
 
 ES-DE et RetroPie reconnaissent un système au nom de son dossier : pour eux, `snes` est la Super Nintendo, `Super Nintendo` leur est inconnu. Renommer sert donc surtout à donner à un dossier le nom qu'attend le frontend, par exemple `SNES` → `snes` ou `megadrive` → `genesis`.
+
+**Le système derrière le nom du dossier.** La vue d'ensemble reconnaît au nom du dossier quel système contient une plateforme. La référence est les noms de dossier de Batocera, que Knulli utilise aussi. Les autres noms sont ramenés à ces noms standard : les majuscules du firmware Anbernic et Miyoo (`FC` → `nes`, `SFC` → `snes`, `MD` → `megadrive`, `PS` → `psx`), d'autres frontends (`genesis` → `megadrive`, `sms` → `mastersystem`) et les noms MinUI avec l'abréviation entre parenthèses (`Super Nintendo (SFC)` → `snes`). Majuscules et minuscules ne comptent pas. Si le nom du dossier diffère du nom standard, celui-ci suit le dossier après une flèche, en gris dans le terminal : `SFC  → snes`. Fabricant, année de sortie et tri suivent le système reconnu ; ainsi `SFC` figure aussi chez Nintendo en 1990.
+
+- Les hacks et variantes comme `snesh`, `gbh` ou `megadrive-japan` sont des systèmes à part ; ils ne sont pas rattachés au système principal.
+- `PICO` signifie PICO-8 chez Anbernic et Miyoo, et la Pico de Sega dans EmulationStation. La majorité des autres dossiers décide : s'ils portent surtout les noms du firmware d'origine (`FC`, `SFC`, `MD` …), PICO-8 s'applique.
+- `amiga` compte comme `amiga500`, `msx` comme `msx1`.
+- `t` demande quel système contient la plateforme sélectionnée, par exemple pour un dossier comme `Mes jeux`. Tout nom connu est accepté, `SFC` comme `snes` ; un champ vide laisse de nouveau le nom du dossier décider. L'attribution reste enregistrée dans la base de données, même si tu renommes le dossier avec `F2`.
+- Les dossiers ne sont ni renommés ni déplacés pour autant ; seul `Uniformiser...` le fait.
+
+**Uniformiser.** `v` (ou `Uniformiser...`) ramène les dossiers de plateforme aux noms standard de leurs systèmes. D'abord, un essai vérifie toutes les plateformes sans rien changer. Ensuite, une seule question indique chaque dossier avec une case cochée, par exemple `genesis → megadrive` ou `SFC → snes (fusionner)` ; décoche ce qui doit rester tel quel. Seul `Uniformiser` change quelque chose :
+
+- S'il n'y a pas encore de dossier au nom standard, le dossier est renommé comme avec `F2` : il garde tout ce que la base de données sait de lui, et les dossiers d'ES-DE et de RetroPie sont renommés avec lui.
+- S'il y en a déjà un (même écrit autrement), les dossiers sont fusionnés comme avec `j` : si le même fichier s'y trouve, la copie est supprimée ; le même nom avec un autre contenu reçoit en plus le nom de l'ancien dossier, par exemple `Sonic (USA) [md].gen` ; rien n'est écrasé, et les informations des jeux suivent.
+- Si plusieurs dossiers portent le nom du même système (`genesis` et `md`), le premier est renommé et les autres sont fusionnés avec lui. Tous les renommages passent avant toutes les fusions.
+- Si ensuite un `gamelist.xml` nomme l'ancien dossier, ou s'il y a eu fusion, il est réécrit, avec une copie de sauvegarde.
+- Seules les plateformes analysées et `à jour` participent, et le dossier dans lequel on fusionne doit aussi être `à jour`. La question indique les autres sous *Restent tels quels*, avec la raison. Les variantes comme `snesh` restent de toute façon, de même que les dossiers sans système reconnu.
+- Là où le système reconnu est faux (par exemple `amiga`, qui compte comme `amiga500`), attribue-le d'abord avec `t`.
+
+Ensuite, un message indique ce qui a été renommé et fusionné. On ne peut pas revenir en arrière ; le mieux est d'essayer d'abord sur une copie.
+
+**Exporter.** `b` (ou `Exporter...`) dispose la collection à nouveau pour un système cible, en copie dans un autre dossier, sur une carte SD par exemple. La collection elle-même est seulement lue. Tu choisis d'abord le système cible, puis le dossier cible ; un essai indique ensuite ce qui sera copié, et seul `Exporter` copie.
+
+| Système cible | Dossier dans la cible | Dossiers de plateforme |
+| --- | --- | --- |
+| Knulli / Batocera | `roms` | noms standard (`snes`, `megadrive`) |
+| Anbernic Linux | `Roms` | majuscules du firmware d'origine (`SFC`, `MD`, `PS`) |
+| Anbernic Android | `ROMs` | noms d'ES-DE (`snes`, `genesis`), qu'utilisent aussi Daijišhō et le RGLauncher |
+
+- Si tu choisis un dossier qui s'appelle déjà `roms`, `Roms` ou `ROMs`, les plateformes y vont directement ; sinon dans le sous-dossier qu'attend le système cible.
+- Les systèmes que la cible ne connaît pas (par exemple `ps2` chez Anbernic Linux) sont omis et indiqués dans l'essai, de même que les dossiers sans système reconnu.
+- Si la cible met plusieurs systèmes dans un dossier (Anbernic Linux : `nes` et `famicom` dans `FC`, `ngp` et `ngpc` dans `NGP`), ils y sont regroupés. Le même fichier n'y entre qu'une fois ; le même nom avec un autre contenu reçoit en plus le nom du dossier source, par exemple `A (USA) [famicom].nes`. Le dossier au nom standard a la priorité.
+- Sont copiés les jeux, c'est-à-dire les fichiers et dossiers de jeu de chaque plateforme (par exemple `Game.pc` pour DOS), ainsi que leurs informations de jeux et leurs médias de la base de données, sous la forme de la cible :
+  - **Knulli / Batocera :** `gamelist.xml` et médias dans le dossier de la plateforme, comme dans la collection. Les médias situés hors de la collection (avec ES-DE par exemple) vont dans `images`, `videos` ou `manuals`.
+  - **Anbernic Linux :** pas de `gamelist.xml`, mais une image par jeu sous `Imgs/<nom de la ROM>.png`, comme les rangent le firmware d'origine et son Tiny Scraper. On prend la première présente parmi box art, jaquette, boîte 3D, image, capture, miniature, mix, écran titre, marquee et logo. Le firmware n'affiche que du PNG ; un JPG est converti si Pillow est installé (`pip install pillow`), sinon il est omis et compté dans l'essai. Le firmware d'origine n'affiche pas de vidéos.
+  - **Anbernic Android :** `ES-DE/gamelists/<système>/gamelist.xml` et les médias dans `ES-DE/downloaded_media/<système>/covers`, `screenshots`, `titlescreens`, `marquees`, `videos`, `manuals`, etc., chacun au nom de la ROM, comme ES-DE les cherche.
+- Un `gamelist.xml` dans la cible est remplacé quand quelque chose a changé.
+- Si la cible se trouve sur le même lecteur que la collection, les fichiers deviennent des liens physiques et ne prennent pas de place en plus.
+- Un nouvel export dans le même dossier ne copie que ce qui est nouveau ou a changé (taille ou heure). Les fichiers de la cible que l'export ne nomme pas restent en place.
+- La cible ne doit pas se trouver dans la collection, ni la collection dans la cible.
 
 **Fusionner des plateformes.** Si la même plateforme se trouve dans deux dossiers, par exemple `A2600` et `atari2600` ou `famicom` et `nes`, `j` les fusionne : `j` (ou `Fusionner...`) sur la plateforme qui disparaît, puis `j` sur la cible ; `Échap` annule. Les deux doivent être analysées et avoir l'état `à jour`. Une question indique avant tout ce qui se passe ; on ne peut pas revenir en arrière.
 

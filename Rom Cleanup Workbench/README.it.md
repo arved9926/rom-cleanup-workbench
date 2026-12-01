@@ -205,6 +205,9 @@ Di solito i giochi si trovano in una cartella comune, divisi per piattaforma, pe
 | | `F12` | pulire tutte le piattaforme scansionate, dopo un'unica domanda (vedi sotto) |
 | `Unisci...` | `j` | unire la piattaforma evidenziata a un'altra: `j` sulla sorgente, poi `j` sulla destinazione; `Esc` annulla (vedi sotto) |
 | `Rinomina...` | `F2` | rinominare la piattaforma evidenziata con la sua cartella (vedi sotto) |
+| | `t` | stabilire quale sistema contiene la piattaforma evidenziata (vedi sotto) |
+| `Esporta...` | `b` | disporre la raccolta come copia per un sistema di destinazione in un'altra cartella, per esempio su una scheda SD (vedi sotto) |
+| `Uniforma...` | `v` | portare tutte le cartelle di piattaforma ai nomi standard dei loro sistemi, dopo una prova (vedi sotto) |
 | `Arricchisci...` | `i` | aggiungere informazioni sui giochi e media dai `gamelist.xml` di un'altra cartella `roms` (vedi sotto) |
 | `Nascondi vuote` | `h` | interruttore (punto rosso): nasconde le cartelle senza file di gioco, per esempio `bios` o una cartella con solo `info.txt`; i file di contorno non contano come file di gioco; la scelta viene ricordata |
 | `Cartella...` | `f` | sceglie un'altra cartella `roms` |
@@ -251,6 +254,45 @@ Un passo senza nulla da fare è disattivato; gli altri sono spuntati. `Pulisci` 
 - Se un file della piattaforma è aperto, la cartella non si può rinominare; allora non cambia nulla.
 
 ES-DE e RetroPie riconoscono un sistema dal nome della cartella: per loro `snes` è il Super Nintendo, `Super Nintendo` non lo conoscono. Rinominare conviene quindi soprattutto per dare a una cartella il nome che il frontend si aspetta, per esempio `SNES` → `snes` o `megadrive` → `genesis`.
+
+**Il sistema dietro il nome della cartella.** La panoramica riconosce dal nome della cartella quale sistema contiene una piattaforma. Il riferimento sono i nomi delle cartelle di Batocera, che usa anche Knulli. Gli altri nomi vengono ricondotti a questi nomi standard: le maiuscole del firmware Anbernic e Miyoo (`FC` → `nes`, `SFC` → `snes`, `MD` → `megadrive`, `PS` → `psx`), altri frontend (`genesis` → `megadrive`, `sms` → `mastersystem`) e i nomi MinUI con la sigla tra parentesi (`Super Nintendo (SFC)` → `snes`). Maiuscole e minuscole non contano. Se il nome della cartella è diverso dal nome standard, quest'ultimo segue la cartella dopo una freccia, grigio nel terminale: `SFC  → snes`. Produttore, anno di uscita e ordinamento seguono il sistema riconosciuto, così anche `SFC` sta sotto Nintendo nell'anno 1990.
+
+- Hack e varianti come `snesh`, `gbh` o `megadrive-japan` sono sistemi a sé; non vengono assegnati al sistema principale.
+- `PICO` significa PICO-8 su Anbernic e Miyoo, e il Pico di Sega in EmulationStation. Decide la maggioranza delle altre cartelle: se per lo più si chiamano come nel firmware originale (`FC`, `SFC`, `MD` …), vale PICO-8.
+- `amiga` vale come `amiga500`, `msx` come `msx1`.
+- `t` chiede quale sistema contiene la piattaforma evidenziata, per esempio per una cartella come `I miei giochi`. Vale qualsiasi nome conosciuto, `SFC` come `snes`; un campo vuoto fa di nuovo riconoscere il sistema dal nome della cartella. L'assegnazione resta salvata nel database, anche se rinomini la cartella con `F2`.
+- Le cartelle non vengono né rinominate né spostate; lo fa solo `Uniforma...`.
+
+**Uniformare.** `v` (oppure `Uniforma...`) porta le cartelle di piattaforma ai nomi standard dei loro sistemi. Prima una prova controlla tutte le piattaforme senza cambiare nulla. Poi un'unica domanda indica ogni cartella con una spunta, per esempio `genesis → megadrive` o `SFC → snes (unisci)`; togli la spunta dove tutto deve restare com'è. Solo `Uniforma` cambia qualcosa:
+
+- Se non c'è ancora una cartella con il nome standard, la cartella viene rinominata come con `F2`: conserva tutto ciò che il database sa di lei, e le cartelle di ES-DE e RetroPie vengono rinominate insieme.
+- Se c'è già (anche scritta diversamente), le cartelle vengono unite come con `j`: se lì c'è lo stesso file, la copia viene eliminata; lo stesso nome con un altro contenuto riceve in aggiunta il nome della vecchia cartella, per esempio `Sonic (USA) [md].gen`; non viene sovrascritto nulla, e le informazioni sui giochi seguono.
+- Se più cartelle portano il nome dello stesso sistema (`genesis` e `md`), la prima viene rinominata e le altre vengono unite a essa. Tutte le ridenominazioni avvengono prima di tutte le unioni.
+- Se dopo un `gamelist.xml` nomina la vecchia cartella, o se ci sono state unioni, viene riscritto, con una copia di sicurezza.
+- Partecipano solo le piattaforme scansionate e `aggiornata`, e anche la cartella in cui si unisce deve essere `aggiornata`. La domanda indica le altre sotto *Restano come sono*, con il motivo. Varianti come `snesh` restano comunque, e così le cartelle senza sistema riconosciuto.
+- Dove il sistema riconosciuto non è giusto (per esempio `amiga`, che vale come `amiga500`), assegnalo prima con `t`.
+
+Dopo, un messaggio indica cosa è stato rinominato e unito. Non si può annullare; meglio provarlo prima su una copia.
+
+**Esportare.** `b` (oppure `Esporta...`) dispone la raccolta di nuovo per un sistema di destinazione, come copia in un'altra cartella, per esempio su una scheda SD. La raccolta stessa viene solo letta. Prima scegli il sistema di destinazione, poi la cartella di destinazione; una prova indica poi cosa viene copiato, e solo `Esporta` copia.
+
+| Sistema di destinazione | Cartella nella destinazione | Cartelle di piattaforma |
+| --- | --- | --- |
+| Knulli / Batocera | `roms` | nomi standard (`snes`, `megadrive`) |
+| Anbernic Linux | `Roms` | maiuscole del firmware originale (`SFC`, `MD`, `PS`) |
+| Anbernic Android | `ROMs` | nomi ES-DE (`snes`, `genesis`), che usano anche Daijišhō e il RGLauncher |
+
+- Se scegli una cartella che si chiama già `roms`, `Roms` o `ROMs`, le piattaforme vanno direttamente lì; altrimenti nella sottocartella che il sistema di destinazione si aspetta.
+- I sistemi che la destinazione non conosce (per esempio `ps2` su Anbernic Linux) vengono tralasciati e indicati nella prova, come le cartelle senza sistema riconosciuto.
+- Se la destinazione mette più sistemi in una cartella (Anbernic Linux: `nes` e `famicom` in `FC`, `ngp` e `ngpc` in `NGP`), lì vengono riuniti. Lo stesso file entra una sola volta; lo stesso nome con un altro contenuto riceve in aggiunta il nome della cartella di origine, per esempio `A (USA) [famicom].nes`. La cartella con il nome standard ha la precedenza.
+- Vengono copiati i giochi, cioè i file e le cartelle di gioco di ogni piattaforma (per esempio `Game.pc` per DOS), e le loro informazioni sui giochi e i media dal database, nella forma della destinazione:
+  - **Knulli / Batocera:** `gamelist.xml` e media nella cartella della piattaforma, come nella raccolta. I media che si trovano fuori dalla raccolta (per esempio con ES-DE) vanno in `images`, `videos` o `manuals`.
+  - **Anbernic Linux:** nessun `gamelist.xml`, ma un'immagine per gioco come `Imgs/<nome della ROM>.png`, come le salvano il firmware originale e il suo Tiny Scraper. Si prende la prima presente tra box art, copertina, scatola 3D, immagine, screenshot, miniatura, mix, schermata del titolo, marquee e logo. Il firmware mostra solo PNG; un JPG viene convertito se Pillow è installato (`pip install pillow`), altrimenti viene tralasciato e contato nella prova. Il firmware originale non mostra video.
+  - **Anbernic Android:** `ES-DE/gamelists/<sistema>/gamelist.xml` e i media in `ES-DE/downloaded_media/<sistema>/covers`, `screenshots`, `titlescreens`, `marquees`, `videos`, `manuals` e così via, ognuno con il nome della ROM, come li cerca ES-DE.
+- Un `gamelist.xml` nella destinazione viene sostituito quando è cambiato qualcosa.
+- Se la destinazione si trova sulla stessa unità della raccolta, i file diventano hard link e non occupano altro spazio.
+- Un'ulteriore esportazione nella stessa cartella copia solo ciò che è nuovo o è cambiato (dimensione o ora). I file nella destinazione che l'esportazione non nomina restano dove sono.
+- La destinazione non può trovarsi nella raccolta, né la raccolta nella destinazione.
 
 **Unire piattaforme.** Se la stessa piattaforma si trova in due cartelle, per esempio `A2600` e `atari2600` oppure `famicom` e `nes`, `j` le unisce: `j` (oppure `Unisci...`) sulla piattaforma che viene sciolta, poi `j` sulla destinazione; `Esc` annulla. Entrambe devono essere scansionate e avere lo stato `aggiornata`. Una domanda indica prima tutto ciò che succede; non si può annullare.
 
