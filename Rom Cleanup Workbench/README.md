@@ -205,6 +205,9 @@ Usually the games lie in one common folder, split by platform, for example `roms
 | | `F12` | clean up all scanned platforms, after a single question (see below) |
 | `Merge...` | `j` | merge the highlighted platform into another: `j` on the source, then `j` on the target; `Esc` cancels (see below) |
 | `Rename...` | `F2` | rename the highlighted platform with its folder (see below) |
+| | `t` | set which system the highlighted platform holds (see below) |
+| `Export...` | `b` | lay the collection out as a copy for a target system in another folder, an SD card for example (see below) |
+| `Normalize...` | `v` | bring all platform folders onto the standard names of their systems, after a dry run (see below) |
 | `Enrich...` | `i` | add game information and media from the `gamelist.xml` files of another `roms` folder (see below) |
 | `Hide empty` | `h` | switch (red dot): hide folders without a game file, for example `bios` or a folder with only `info.txt`; side files do not count as game files; the choice is remembered |
 | `Folder...` | `f` | choose another `roms` folder |
@@ -251,6 +254,45 @@ A step with nothing to do is grayed out; the others are ticked. `Clean up` carri
 - If a file of the platform is open, the folder cannot be renamed; then nothing changes.
 
 ES-DE and RetroPie recognise a system by its folder name: `snes` is the Super Nintendo to them, `Super Nintendo` they do not know. Renaming is worth it above all to give a folder the name the frontend expects, for example `SNES` → `snes` or `megadrive` → `genesis`.
+
+**The system behind the folder name.** The overview recognizes from a folder's name which system a platform holds. The yardstick is the folder names of Batocera, which Knulli uses as well. Other names are traced back to these standard names: the capitals of the Anbernic and Miyoo firmware (`FC` → `nes`, `SFC` → `snes`, `MD` → `megadrive`, `PS` → `psx`), other frontends (`genesis` → `megadrive`, `sms` → `mastersystem`) and MinUI names with the short name in brackets (`Super Nintendo (SFC)` → `snes`). Upper and lower case do not count. If the folder's name differs from the standard name, the standard name follows the folder after an arrow, grey in the terminal: `SFC  → snes`. Manufacturer, release year and sorting follow the recognized system, so `SFC` too stands under Nintendo in the year 1990.
+
+- Hacks and variants such as `snesh`, `gbh` or `megadrive-japan` are systems of their own; they are not assigned to the main system.
+- `PICO` means PICO-8 on Anbernic and Miyoo, and Sega's Pico in EmulationStation. The majority of the other folders decides: if most of them are named as in the stock firmware (`FC`, `SFC`, `MD` …), PICO-8 applies.
+- `amiga` counts as `amiga500`, `msx` as `msx1`.
+- `t` asks which system the highlighted platform holds, for a folder such as `My games`, say. Any known name is accepted, `SFC` as well as `snes`; an empty field lets the folder's name decide again. The assignment stays in the database, even if you rename the folder with `F2`.
+- Folders are neither renamed nor moved by this; only `Normalize...` does that.
+
+**Normalize.** `v` (or `Normalize...`) brings the platform folders onto the standard names of their systems. First a dry run checks all platforms without changing anything. Then a single question names every folder with a tick, such as `genesis → megadrive` or `SFC → snes (merge)`; untick whatever should stay as it is. Only `Normalize` changes anything:
+
+- If there is no folder with the standard name yet, the folder is renamed as with `F2`: it keeps everything the database knows about it, and folders of ES-DE and RetroPie are renamed along with it.
+- If there is one already (also in other spelling), the folders are merged as with `j`: if the same file lies there, the copy is deleted; the same name with other content gets the old folder's name added, such as `Sonic (USA) [md].gen`; nothing is overwritten, and game information moves along.
+- If several folders are named after the same system (`genesis` and `md`), the first is renamed and the others are merged into it. All renames run before all merges.
+- If a `gamelist.xml` names the old folder afterwards, or if folders were merged, it is written anew, with a backup copy.
+- Only scanned platforms in the state `current` take part, and the folder that is merged into must be `current` as well. The question names the others under *Left as they are*, with the reason. Variants such as `snesh` stay anyway, and so do folders without a recognized system.
+- Where the recognized system is wrong (such as `amiga`, which counts as `amiga500`), assign it with `t` first.
+
+Afterwards a message names what was renamed and merged. It cannot be undone; best try it on a copy first.
+
+**Export.** `b` (or `Export...`) lays the collection out anew for a target system, as a copy in another folder, on an SD card for example. The collection itself is only read. First you choose the target system, then the target folder; a dry run then names what will be copied, and only `Export` copies.
+
+| Target system | Folder in the target | Platform folders |
+| --- | --- | --- |
+| Knulli / Batocera | `roms` | standard names (`snes`, `megadrive`) |
+| Anbernic Linux | `Roms` | capitals of the stock firmware (`SFC`, `MD`, `PS`) |
+| Anbernic Android | `ROMs` | ES-DE names (`snes`, `genesis`), which Daijišhō and the RGLauncher use as well |
+
+- If you choose a folder that is already called `roms`, `Roms` or `ROMs`, the platforms go straight into it; otherwise into the subfolder the target system expects.
+- Systems the target does not know (such as `ps2` on Anbernic Linux) are left out and named in the dry run, as are folders without a recognized system.
+- If the target puts several systems into one folder (Anbernic Linux: `nes` and `famicom` into `FC`, `ngp` and `ngpc` into `NGP`), they are put together there. The same file goes in only once; the same name with other content gets the source folder's name added, such as `A (USA) [famicom].nes`. The folder with the standard name comes first.
+- Copied are the games, that is the files and game folders of every platform (such as `Game.pc` for DOS), and their game information and media from the database, in the target's form:
+  - **Knulli / Batocera:** `gamelist.xml` and media in the platform folder, as in the collection. Media that lie outside the collection (with ES-DE, say) go to `images`, `videos` or `manuals`.
+  - **Anbernic Linux:** no `gamelist.xml`, but one picture per game as `Imgs/<ROM name>.png`, the way the stock firmware and its Tiny Scraper store them. The first one present of box art, cover, 3D box, image, screenshot, thumbnail, mix, title screen, marquee and logo is taken. The firmware shows only PNG; a JPG is converted if Pillow is installed (`pip install pillow`), otherwise left out and counted in the dry run. The stock firmware shows no videos.
+  - **Anbernic Android:** `ES-DE/gamelists/<system>/gamelist.xml` and the media in `ES-DE/downloaded_media/<system>/covers`, `screenshots`, `titlescreens`, `marquees`, `videos`, `manuals` and so on, each named like the ROM, as ES-DE looks for them.
+- A `gamelist.xml` in the target is replaced when something has changed.
+- If the target lies on the same drive as the collection, the files become hard links and need no further space.
+- A further export into the same folder copies only what is new or has changed (size or time). Files in the target that the export does not name stay where they are.
+- The target must not lie inside the collection, nor the collection inside the target.
 
 **Merging platforms.** If the same platform lies in two folders, for example `A2600` and `atari2600` or `famicom` and `nes`, `j` merges them: `j` (or `Merge...`) on the platform that is dissolved, then `j` on the target; `Esc` cancels. Both must be scanned and have the state `current`. A question names everything that happens beforehand; it cannot be undone.
 
