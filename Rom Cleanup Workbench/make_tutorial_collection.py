@@ -197,6 +197,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         shutil.rmtree(target)
     build(target, args.language or _default_language())
+    from workbench_db import create_repository
+
+    create_repository(target, target / "roms")  # the practice folder is the game repository of its roms folder
     print(f"Practice collection created in {target}")
     print("Start the tutorial with:")
     print(f'  python rom_cleanup_workbench.py "{target / "roms"}" --config "{target / "tutorial_config.json"}"')

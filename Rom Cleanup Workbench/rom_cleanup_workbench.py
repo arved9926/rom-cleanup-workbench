@@ -1586,10 +1586,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--report-only", action="store_true", help="without window: only print the report in the terminal")
     mode.add_argument("--yes", action="store_true", help="without window: delete marked files without asking")
     mode.add_argument("--scan-all", action="store_true",
-                      help="without window: scan every platform folder of the roms folder into its database")
+                      help="without window: scan every platform folder of the collection into the database of its "
+                           "game repository (give the game repository or the roms folder)")
     mode.add_argument("--write-gamelists", action="store_true",
-                      help="without window: write the gamelist.xml of every platform of the roms folder from its "
-                           "database (each old file is kept as gamelist.xml.<date>.bak)")
+                      help="without window: write the gamelist.xml of every platform of the collection from the "
+                           "database of its game repository (each old file is kept as gamelist.xml.<date>.bak)")
     mode.add_argument(
         "--review", choices=[REVIEW_ALL],
         help="open the window with all marked games, whatever view was chosen last",
@@ -1649,16 +1650,35 @@ def _run_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParser, 
     return 1 if errors else 0
 
 
+def _collection_in_terminal(folder: Path) -> Path | None:
+    """The roms folder of a game repository, or a roms folder that has one; else a message and None.
+
+    Without a window nothing asks, so a roms folder without a game repository gets none here.
+    """
+    from workbench_db import is_collection, originals_of
+
+    roms = originals_of(folder) if folder.is_dir() else None
+    if roms is not None and roms.is_dir():
+        return roms
+    if roms is not None:
+        print(tr("repository.no_originals", originals=roms), file=sys.stderr)
+    elif folder.is_dir() and is_collection(folder):
+        print(tr("repository.missing", roms=folder), file=sys.stderr)
+    else:
+        print(tr("terminal.not_collection", directory=folder), file=sys.stderr)
+    return None
+
+
 def _scan_all_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """--scan-all: every platform of the roms folder into its database; prints one line per platform."""
-    from workbench_db import is_collection, scan_all
+    from workbench_db import scan_all
 
     if args.directory is None:
-        parser.error("--scan-all needs the roms folder")
-    if not args.directory.is_dir() or not is_collection(args.directory):
-        print(tr("terminal.not_collection", directory=args.directory), file=sys.stderr)
+        parser.error("--scan-all needs the game repository or the roms folder")
+    roms = _collection_in_terminal(args.directory)
+    if roms is None:
         return 1
-    finished = scan_all(args.directory, full=args.full)
+    finished = scan_all(roms, full=args.full)
     for platform, files, read in finished:
         print(tr("terminal.scan_platform", platform=platform, files=files, read=read))
     print(tr("terminal.scan_done", count=len(finished)))
@@ -1667,15 +1687,15 @@ def _scan_all_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentPar
 
 def _write_gamelists_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """--write-gamelists: the gamelist.xml of every platform with information, from the database."""
-    from workbench_db import is_collection, write_all_gamelists
+    from workbench_db import write_all_gamelists
 
     if args.directory is None:
-        parser.error("--write-gamelists needs the roms folder")
-    if not args.directory.is_dir() or not is_collection(args.directory):
-        print(tr("terminal.not_collection", directory=args.directory), file=sys.stderr)
+        parser.error("--write-gamelists needs the game repository or the roms folder")
+    roms = _collection_in_terminal(args.directory)
+    if roms is None:
         return 1
     try:
-        written = write_all_gamelists(args.directory)
+        written = write_all_gamelists(roms)
     except (OSError, ValueError) as error:
         print(tr("gamelist.write_failed", error=error), file=sys.stderr)
         return 1

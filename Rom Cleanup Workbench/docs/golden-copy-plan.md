@@ -99,6 +99,7 @@ Acht Schritte (0 bis 7), jeder lauffähig, getestet, lokal committet; nach jedem
 - Übernahme einer alten Datenbank (Kopie, Meldung).
 - „Ordner...“ (`f`) wählt/legt ein Game-Repository an und fragt nach `Originals`; Kopfzeile nennt beide Pfade; `--scan-all` entsprechend.
 - Fertig, wenn: Öffnen, Scannen, Markieren, `e` die Sammlung unverändert lassen und eine 0.24-Datenbank vollständig übernommen wird.
+- **Erledigt (2026-12-01):** `workbench_db.Repository`, `create_repository`, `repository_of`; `Database/repository.json` nennt die Sammlung (relativ im Repository, sonst absolut). `Collection` weigert sich ohne Game-Repository (`NoRepository`). Fenster und Terminal fragen bei einem `roms`-Ordner ohne Repository: Anlegen (neben der Sammlung) / Anderswo... / Abbrechen. Gemerkt wird das Repository. `--scan-all`/`--write-gamelists` nehmen Repository oder `roms`-Ordner. `make_tutorial_collection.py` macht den Übungsordner zum Repository (Originals heißt dort noch `roms`, Umbau in Schritt 6). Das Übersichtsbild im Handbuch zeigt noch die alte Kopfzeile (neue Bilder in Schritt 7).
 
 ### Schritt 2: Golden Copy bauen
 
