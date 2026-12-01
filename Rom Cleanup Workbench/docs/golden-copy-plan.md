@@ -90,6 +90,7 @@ Acht Schritte (0 bis 7), jeder lauffähig, getestet, lokal committet; nach jedem
 - Test-Helfer „Sammlung unverändert“: jede Datei mit Pfad, Größe, Zeit, Prüfsumme vorher/nachher, auch versteckte Ordner.
 - Ab Schritt 1 nach jeder Funktion, die eine Sammlung öffnet, scannt, plant oder baut, im Fenster und im Terminal.
 - Fertig, wenn: der Helfer heute die bekannten Schreibstellen meldet (Datenbank-Ordner, Bereinigen, `j`, `F2`, `v`, `i`, `w`).
+- **Erledigt (2026-12-01):** `CollectionSnapshot` und `assert_collection_unchanged` in der Testdatei; `KnownWritePathsTests` zeigt je Schreibstelle, dass der Helfer sie meldet. Die späteren Schritte drehen diese Tests nacheinander auf „unverändert“ um.
 
 ### Schritt 1: Game-Repository und Datenbank
 
