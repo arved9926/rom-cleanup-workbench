@@ -37,6 +37,49 @@ import rom_cleanup_workbench as rf
 import translations
 
 
+class CollectionSnapshot:
+    """Every file and folder below a collection, hidden ones too: path, size, time and checksum.
+
+    The safety net of the golden copy: the program only reads the collection, so a snapshot
+    before and after anything it does must be the same (see docs/golden-copy-plan.md).
+    """
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.files: dict[str, tuple[int, int, str]] = {}
+        self.folders: set[str] = set()
+        for folder, folders, files in os.walk(self.root):
+            here = Path(folder)
+            for name in folders:
+                self.folders.add((here / name).relative_to(self.root).as_posix())
+            for name in files:
+                path = here / name
+                status = path.stat()
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.files[path.relative_to(self.root).as_posix()] = (status.st_size, status.st_mtime_ns, digest)
+
+    def changes(self, later: "CollectionSnapshot") -> list[str]:
+        """What happened between this snapshot and a later one, one line per path, sorted."""
+        lines = [f"folder added: {path}" for path in later.folders - self.folders]
+        lines += [f"folder removed: {path}" for path in self.folders - later.folders]
+        lines += [f"file added: {path}" for path in later.files.keys() - self.files.keys()]
+        lines += [f"file removed: {path}" for path in self.files.keys() - later.files.keys()]
+        for path in self.files.keys() & later.files.keys():
+            (size, mtime, digest), (new_size, new_mtime, new_digest) = self.files[path], later.files[path]
+            if digest != new_digest or size != new_size:
+                lines.append(f"file changed: {path}")
+            elif mtime != new_mtime:
+                lines.append(f"file touched: {path}")
+        return sorted(lines)
+
+
+def assert_collection_unchanged(test: unittest.TestCase, before: CollectionSnapshot) -> None:
+    """Fails with the list of changes if anything below the collection differs from the snapshot."""
+    changes = before.changes(CollectionSnapshot(before.root))
+    if changes:
+        test.fail("The collection was changed:\n" + "\n".join(changes))
+
+
 def rules_config():
     """The configuration the rule tests were written for: the earlier defaults.
 
@@ -10935,3 +10978,162 @@ class TutorialCollectionTests(unittest.TestCase):
         (self.target / "roms" / "nes" / "Contra (USA).nes").unlink()
         self.assertEqual(self.make("--replace"), 0)
         self.assertTrue((self.target / "roms" / "nes" / "Contra (USA).nes").is_file())
+
+
+class CollectionUnchangedHelperTests(unittest.TestCase):
+    """The safety net of the golden copy: the snapshot notices every change, hidden folders too."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.roms = Path(temp.name) / "roms"
+        (self.roms / "nes" / "images").mkdir(parents=True)
+        (self.roms / ".hidden").mkdir()
+        (self.roms / "nes" / "Game (USA).nes").write_bytes(b"game")
+        (self.roms / "nes" / "images" / "Game (USA)-image.png").write_bytes(b"png")
+        (self.roms / ".hidden" / "notes.txt").write_bytes(b"notes")
+
+    def test_nothing_done_is_no_change(self):
+        before = CollectionSnapshot(self.roms)
+        assert_collection_unchanged(self, before)
+        self.assertEqual(len(before.files), 3)
+        self.assertEqual(before.folders, {"nes", "nes/images", ".hidden"})
+
+    def test_every_kind_of_change_is_named(self):
+        before = CollectionSnapshot(self.roms)
+        (self.roms / "nes" / "Game (USA).nes").write_bytes(b"GAME")  # same size, other content
+        (self.roms / "nes" / "images" / "Game (USA)-image.png").unlink()
+        (self.roms / ".hidden" / "new.txt").write_bytes(b"")
+        (self.roms / "snes").mkdir()
+        (self.roms / "nes" / "images").rename(self.roms / "nes" / "pictures")
+        self.assertEqual(before.changes(CollectionSnapshot(self.roms)), [
+            "file added: .hidden/new.txt", "file changed: nes/Game (USA).nes",
+            "file removed: nes/images/Game (USA)-image.png", "folder added: nes/pictures", "folder added: snes",
+            "folder removed: nes/images"])
+        with self.assertRaises(AssertionError) as raised:
+            assert_collection_unchanged(self, before)
+        self.assertIn("The collection was changed:\nfile added: .hidden/new.txt", str(raised.exception))
+
+    def test_a_file_written_again_with_the_same_content_counts(self):
+        before = CollectionSnapshot(self.roms)
+        notes = self.roms / ".hidden" / "notes.txt"
+        status = notes.stat()
+        os.utime(notes, ns=(status.st_atime_ns, status.st_mtime_ns + 1_000_000_000))
+        self.assertEqual(before.changes(CollectionSnapshot(self.roms)), ["file touched: .hidden/notes.txt"])
+
+
+class KnownWritePathsTests(OverviewWindowBase):
+    """Step 0 of the golden copy: the places where version 0.24 still writes into the collection.
+
+    Each test shows that the snapshot catches one of them. The later steps turn them, one by one,
+    into assert_collection_unchanged; when all are turned, no test here expects a change any more.
+    """
+
+    def snapshot(self):
+        return CollectionSnapshot(self.roms)
+
+    def assert_changed(self, before, *expected):
+        changes = before.changes(self.snapshot())
+        self.assertTrue(changes)
+        for line in expected:
+            self.assertIn(line, changes)
+        return changes
+
+    def test_opening_a_collection_writes_its_database_into_it(self):
+        self.fill()
+        before = self.snapshot()
+        self.open()
+        self.assert_changed(before, "folder added: .rom_cleanup_workbench",
+                            "file added: .rom_cleanup_workbench/rom_cleanup_workbench.sqlite")
+
+    def test_scanning_writes_into_the_database_in_the_collection(self):
+        import workbench_db
+
+        self.fill()
+        self.open().close()
+        before = self.snapshot()
+        workbench_db.scan_all(self.roms)
+        changes = self.assert_changed(before)
+        self.assertTrue(all(".rom_cleanup_workbench/" in line for line in changes), changes)
+
+    def test_the_cleanup_deletes_renames_and_writes(self):
+        import workbench_db
+
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.write("nes", "Title (Japan).nes", b"jap")
+        self.write("snes", "057 Game (USA).sfc", b"g")
+        (self.roms / "nes" / "images").mkdir()
+        self.write("nes", "images/Nobody (USA)-image.png", b"png")
+        workbench_db.scan_all(self.roms)
+        before = self.snapshot()
+        workbench_db.run_cleanup(workbench_db.cleanup_plan(self.roms, self.config))
+        self.assert_changed(before, "file removed: nes/Title (Japan).nes", "file removed: snes/057 Game (USA).sfc",
+                            "file added: snes/Game (USA).sfc", "file removed: nes/images/Nobody (USA)-image.png")
+
+    def test_merging_moves_and_deletes_folders(self):
+        import workbench_db
+
+        self.write("nes", "Contra (Japan).nes", b"same")
+        (self.roms / "famicom").mkdir()
+        self.write("famicom", "Contra (Japan).nes", b"same")
+        self.write("famicom", "Only (Japan).nes", b"only")
+        workbench_db.scan_all(self.roms)
+        before = self.snapshot()
+        workbench_db.run_merge(workbench_db.merge_plan(self.roms, self.roms / "famicom", self.roms / "nes"))
+        self.assert_changed(before, "folder removed: famicom", "file added: nes/Only (Japan).nes")
+
+    def test_renaming_renames_the_folder(self):
+        import workbench_db
+
+        self.write("nes", "Contra (Japan).nes", b"contra")
+        workbench_db.scan_all(self.roms)
+        before = self.snapshot()
+        workbench_db.run_rename(workbench_db.rename_plan(self.roms, "nes", "famicom"))
+        self.assert_changed(before, "folder removed: nes", "folder added: famicom",
+                            "file added: famicom/Contra (Japan).nes")
+
+    def test_normalizing_renames_and_merges_folders(self):
+        import workbench_db
+
+        (self.roms / "genesis").mkdir()
+        (self.roms / "SFC").mkdir()
+        self.write("genesis", "Sonic (USA).gen", b"s")
+        self.write("snes", "Game (USA).sfc", b"g")
+        self.write("SFC", "Other (USA).sfc", b"o")
+        workbench_db.scan_all(self.roms)
+        before = self.snapshot()
+        workbench_db.run_normalize(workbench_db.normalize_plan(self.roms, self.config))
+        self.assert_changed(before, "folder removed: genesis", "folder added: megadrive", "folder removed: SFC",
+                            "file added: snes/Other (USA).sfc")
+
+    def test_enriching_copies_media_into_the_collection(self):
+        import workbench_db
+        import workbench_enrich
+
+        self.write("nes", "Contra (USA).nes", b"contra")
+        donor = self.roms.parent / "donor"
+        (donor / "nes" / "images").mkdir(parents=True)
+        (donor / "nes" / "Contra (U) [!].nes").write_bytes(b"contra")
+        (donor / "nes" / "images" / "Contra (U) [!]-image.png").write_bytes(b"png")
+        (donor / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (U) [!].nes</path><name>Contra</name><desc>Run and gun</desc>"
+            "<image>./images/Contra (U) [!]-image.png</image></game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        before, donor_before = self.snapshot(), CollectionSnapshot(donor)
+        workbench_enrich.apply_enrich(workbench_enrich.enrich_plan(self.roms, donor, self.config))
+        changes = self.assert_changed(before)
+        self.assertTrue(any(line.startswith("file added: nes/") and line.endswith(".png") for line in changes),
+                        changes)
+        assert_collection_unchanged(self, donor_before)  # the other collection is only read already
+
+    def test_writing_the_gamelist_replaces_it_and_keeps_a_backup(self):
+        import workbench_db
+
+        self.write("nes", "Contra (USA).nes", b"contra")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (USA).nes</path><name>Contra</name></game></gameList>",
+            encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        before = self.snapshot()
+        _count, backup = workbench_db.write_gamelist(self.roms / "nes")
+        self.assert_changed(before, "file changed: nes/gamelist.xml", f"file added: nes/{backup}")
