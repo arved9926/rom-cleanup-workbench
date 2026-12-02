@@ -196,12 +196,21 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         if _key(directory / relative) in renames:
             destination = str(PurePosixPath(relative).with_name(renames[_key(directory / relative)]))
         owner = taken.get(f"{name}/{destination}".casefold())
-        if owner is not None and owner[0] != folder:
+        if owner is not None:
             if _same_content(directory / relative, owner[1]):
                 names[relative] = destination  # the other folder brings the very same file
                 continue
+            # Another folder's file of that name gets [folder]; one of this folder that differs only in
+            # case (QIX and Qix, possible on Linux) gets [2]: Windows and SD cards cannot hold both.
             path = PurePosixPath(destination)
-            destination = str(path.with_name(f"{path.stem} [{folder}]{path.suffix}"))
+            label = folder if owner[0] != folder else None
+            number = 1 if label else 2
+            while True:
+                tag = label if number == 1 else (f"{label} {number}" if label else str(number))
+                destination = str(path.with_name(f"{path.stem} [{tag}]{path.suffix}"))
+                if f"{name}/{destination}".casefold() not in taken:
+                    break
+                number += 1
         path = f"{name}/{destination}"
         taken[path.casefold()] = (folder, directory / relative)
         jobs[path] = Job(path, folder, source=directory / relative)
@@ -229,8 +238,20 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
     """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form."""
     from workbench_export import _BATOCERA_FOLDERS, _source_of
 
-    renamed = {relative.casefold(): destination for relative, destination in names.items()}
+    from collections import Counter
+
     info = collection.game_info(folder)
+    # ROMs are matched without case (a gamelist.xml may write Qix for QIX), except where two names differ
+    # only in case (possible on Linux): those keep their own information and media.
+    roms = [rom.removeprefix("./") for rom in (item["rom"] for item in info.values())]
+    ambiguous = {key for counts in (Counter(name.casefold() for name in names), Counter(rom.casefold() for rom in roms))
+                 for key, count in counts.items() if count > 1}
+
+    def fold(name: str) -> str:
+        return name if name.casefold() in ambiguous else name.casefold()
+
+    renamed = {fold(relative): destination for relative, destination in names.items()}
+    folded = {path.casefold(): path for path in jobs}  # media are compared without case, as on Windows
     others: dict[str, dict] = {}
 
     def by_rom(other: str) -> dict:
@@ -241,7 +262,7 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
 
     # The same file in another folder of a planned merge (0.24 deleted it when merging and kept its information
     # with this one): what it knows fills what this one lacks; if only it is known, its entry is taken.
-    items = {item["rom"].removeprefix("./").casefold(): item for item in info.values()}
+    items = {fold(item["rom"].removeprefix("./")): item for item in info.values()}
     for (heir_folder, own), twins in (heirs or {}).items():
         if heir_folder == folder and own not in items:
             known = next((by_rom(other)[marked] for other, marked in twins
@@ -275,10 +296,13 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
             if Path(original).is_absolute() or ".." in relative.parts:
                 relative = PurePosixPath(_BATOCERA_FOLDERS.get(category, "images"), source.name)
             path = f"{name}/{relative}"
-            other = jobs.get(path)
-            if other is not None and other.source != source:
+            other = jobs.get(folded.get(path.casefold(), path))
+            if other is not None and other.source == source:
+                path = other.path  # the same medium, perhaps named in another spelling
+            elif other is not None:
                 path = f"{name}/{relative.with_name(f'{relative.stem} [{folder}]{relative.suffix}')}"
             jobs.setdefault(path, Job(path, folder, source=source))
+            folded.setdefault(path.casefold(), path)
             entry["media"].setdefault(category, []).append(path.split("/", 1)[1])
         gamelists.setdefault(name, []).append((folder, entry))
 

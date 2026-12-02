@@ -10403,6 +10403,33 @@ class CaseTwinsTests(OverviewWindowBase):
         with mock.patch.object(Path, "stat", by_name):
             workbench_db.scan_all(self.roms, full=True)
 
+    def test_the_golden_copy_gives_a_name_in_another_spelling_a_name_of_its_own(self):
+        """QIX and Qix in one folder (possible on Linux): Windows and SD cards cannot hold both names."""
+        import workbench_golden
+
+        self.write("nes", "Qix (USA).nes", b"one")
+        twin = self.roms.parent / "elsewhere" / "QIX (USA).nes"  # stands for the twin Windows cannot make
+        twin.parent.mkdir()
+        twin.write_bytes(b"two")
+        taken = {"nes/qix (usa).nes": ("nes", twin)}
+        names = workbench_golden._platform_jobs(self.roms, "nes", [], "nes", taken, {})
+        self.assertEqual(names["Qix (USA).nes"], "Qix (USA) [2].nes")
+        twin.write_bytes(b"one")  # the very same content: one is enough
+        taken = {"nes/qix (usa).nes": ("nes", twin)}
+        jobs = {}
+        names = workbench_golden._platform_jobs(self.roms, "nes", [], "nes", taken, jobs)
+        self.assertEqual(names["Qix (USA).nes"], "Qix (USA).nes")
+        self.assertNotIn("nes/Qix (USA).nes", jobs)
+
+    def test_no_hint_outside_windows(self):
+        import workbench_db
+
+        rows = [workbench_db.OverviewRow("mame", "current", file_twins=[["a.zip", "A.zip"]]),
+                workbench_db.OverviewRow("MAME", "current")]
+        self.assertIsNotNone(workbench_db.case_hint(rows))
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertIsNone(workbench_db.case_hint(rows))
+
     def test_the_overview_points_them_out_once(self):
         self.fill()
         window = self.make_window(self.roms)

@@ -1331,8 +1331,14 @@ CASE_FILES_SHOWN = 8  # files named in the hint; the rest are counted
 
 
 def case_hint(rows) -> str | None:
-    """The overview's hint on folders and files that differ only in case; None if there are none."""
+    """The overview's hint on folders and files that differ only in case; None if there are none, and
+    always outside Windows: there such names are two, and the golden copy gives them names of their own."""
+    import sys
+
     from translations import tr
+
+    if sys.platform != "win32":
+        return None
 
     parts = []
     folders = case_twins(row.folder for row in rows)
