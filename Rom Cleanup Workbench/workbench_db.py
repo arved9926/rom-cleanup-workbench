@@ -42,9 +42,10 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 10  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 11  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
-# 9: platforms.system; 10: golden_files, golden_platforms (the golden copy)
+# 9: platforms.system; 10: golden_files, golden_platforms (the golden copy);
+# 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -62,7 +63,9 @@ CREATE TABLE IF NOT EXISTS platforms (
     no_games INTEGER NOT NULL DEFAULT 0,
     removed INTEGER,
     info_points INTEGER,  -- the metadata points of all games together, for the overview (see METADATA_WEIGHTS)
-    system TEXT  -- the system assigned by hand (a standard name of workbench_platforms); NULL: recognized
+    system TEXT,  -- the system assigned by hand (a standard name of workbench_platforms); NULL: recognized
+    merge_into TEXT,  -- planned (j, v): the folder this one goes into in the golden copy; NULL: none
+    golden_name TEXT  -- planned (F2): the folder's name in the golden copy; NULL: by its system or its own
 );
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -379,6 +382,13 @@ class Collection:
         if version < 10:  # the tables of the golden copy were created above
             with self._db:
                 self._db.execute("UPDATE schema_info SET version = 10")
+        if version < 11:  # the plan of merges and names; a table created above has the columns already
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(platforms)")}
+            with self._db:
+                for column in ("merge_into", "golden_name"):
+                    if column not in columns:
+                        self._db.execute(f"ALTER TABLE platforms ADD COLUMN {column} TEXT")
+                self._db.execute("UPDATE schema_info SET version = 11")
 
     def close(self) -> None:
         self._db.close()
@@ -417,6 +427,9 @@ class Collection:
         if gone:
             with self._db:  # files, zip members, saves and changes by hand go with it (ON DELETE CASCADE)
                 self._db.executemany("DELETE FROM platforms WHERE folder = ?", [(folder,) for folder in gone])
+                # A planned merge into a folder that is gone is taken back.
+                self._db.executemany("UPDATE platforms SET merge_into = NULL, summary_key = NULL "
+                                     "WHERE merge_into = ?", [(folder,) for folder in gone])
         return gone
 
     def _platform_id(self, folder: str, create: bool = True) -> int | None:
@@ -1014,6 +1027,16 @@ class Collection:
                     digest.update(repr(row).encode("utf-8"))
         return digest.hexdigest()
 
+    def members_golden_key(self, folder: str, config: Config) -> str:
+        """golden_key over the folders of a planned merge and the planned name: a change in any counts."""
+        folders = self.members(folder)
+        if len(folders) == 1 and self.golden_name(folder) is None:
+            return self.golden_key(folder, config)
+        digest = hashlib.sha256(repr(self.golden_name(folder)).encode("utf-8"))
+        for member in folders:
+            digest.update(f"{member}\t{self.golden_key(member, config)}\n".encode("utf-8"))
+        return digest.hexdigest()
+
     def save_golden_key(self, folder: str, key: str, built: str) -> None:
         with self._db:
             self._db.execute("INSERT OR REPLACE INTO golden_platforms (folder, key, built) VALUES (?, ?, ?)",
@@ -1069,128 +1092,53 @@ class Collection:
 
     # Merging two platforms -----------------------------------------------------------------------
 
-    def merge_platform(self, source: str, target: str, moved: dict[str, str], dropped: set[str],
-                       remove_source: bool) -> None:
-        """Hands the source's entries to the target, in one transaction.
+    # The plan: merges (j, v) and names (F2) for the golden copy -----------------------------------
 
-        moved: path in the source -> path in the target (relative, with "/"); dropped: paths whose file
-        the target holds with the same content. Information about a dropped ROM fills what the target's
-        entry lacks; favorite, play time and play count take the larger value.
-        """
-        from workbench_gamelist import COLUMNS
+    def merges(self) -> dict[str, str]:
+        """folder -> the folder it goes into in the golden copy (j, v)."""
+        return dict(self._db.execute("SELECT folder, merge_into FROM platforms WHERE merge_into IS NOT NULL"))
 
-        source_id = self._platform_id(source, create=False)
-        target_id = self._platform_id(target, create=False)
-        if source_id is None or target_id is None:
-            return
-
-        def where_to(path: str | None) -> str | None:
-            if path is None:
-                return None
-            key = path[2:] if path.startswith("./") else path
-            return moved.get(key, key if key in dropped else None)
-
-        with self._db:
-            db = self._db
-            for old, new in moved.items():
-                if "/" not in old:
-                    db.execute("UPDATE files SET platform_id = ?, name = ? WHERE platform_id = ? AND name = ?",
-                               (target_id, new, source_id, old))
-            for table in ("confirmed_saves", "manual_moves"):
-                for old, new in [*moved.items(), *((name, name) for name in dropped)]:
-                    if "/" not in old:
-                        db.execute(f"UPDATE OR IGNORE {table} SET platform_id = ?, name = ? "
-                                   f"WHERE platform_id = ? AND name = ?", (target_id, new, source_id, old))
-                        db.execute(f"DELETE FROM {table} WHERE platform_id = ? AND name = ?", (source_id, old))
-            for name in dropped:  # the target's own entry of the same file stays
-                if "/" not in name:
-                    db.execute("DELETE FROM files WHERE platform_id = ? AND name = ?", (source_id, name))
-            columns = ("kind", *COLUMNS, "xml_id", "extra_json", "edited_json", "created", "donor_json")
-            rows = db.execute(f"SELECT rom, {', '.join(columns)} FROM game_info WHERE platform_id = ?",
-                              (source_id,)).fetchall()
-            for rom, *values in rows:
-                new_rom = where_to(rom)
-                if new_rom is None:
-                    continue  # not moved: it stays with the source
-                theirs = dict(zip(columns, values))
-                found = db.execute(f"SELECT {', '.join(columns)} FROM game_info WHERE platform_id = ? AND rom = ?",
-                                   (target_id, new_rom)).fetchone()
-                if found is None:
-                    db.execute("UPDATE game_info SET platform_id = ?, rom = ? WHERE platform_id = ? AND rom = ?",
-                               (target_id, new_rom, source_id, rom))
-                    continue
-                ours = dict(zip(columns, found))
-                for column in COLUMNS:
-                    if column in ("favorite", "playcount", "playtime", "last_played"):
-                        candidates = [value for value in (ours[column], theirs[column]) if value is not None]
-                        ours[column] = max(candidates) if candidates else None
-                    elif ours[column] in (None, "") and theirs[column] not in (None, ""):
-                        ours[column] = theirs[column]
-                edited = set(json.loads(ours["edited_json"] or "[]")) | set(json.loads(theirs["edited_json"] or "[]"))
-                ours["edited_json"] = json.dumps(sorted(edited)) if edited else None
-                ours["created"] = int(bool(ours["created"]) and bool(theirs["created"]))
-                donor = {**json.loads(theirs["donor_json"] or "{}"), **json.loads(ours["donor_json"] or "{}")}
-                ours["donor_json"] = json.dumps(donor, ensure_ascii=False) if donor else None
-                db.execute(f"UPDATE game_info SET {', '.join(f'{column} = ?' for column in columns)} "
-                           f"WHERE platform_id = ? AND rom = ?", (*ours.values(), target_id, new_rom))
-                db.execute("DELETE FROM game_info WHERE platform_id = ? AND rom = ?", (source_id, rom))
-            rows = db.execute("SELECT rowid, rom, path FROM media WHERE platform_id = ?", (source_id,)).fetchall()
-            for rowid, rom, path in rows:
-                new_rom = where_to(rom) if rom is not None else None
-                if rom is not None and new_rom is None:
-                    continue
-                new_path = where_to(path) or path  # a medium outside the folder keeps its path
-                db.execute("UPDATE OR IGNORE media SET platform_id = ?, rom = ?, path = ? WHERE rowid = ?",
-                           (target_id, new_rom, new_path, rowid))
-                db.execute("DELETE FROM media WHERE rowid = ? AND platform_id = ?", (rowid, source_id))
-            if remove_source:
-                db.execute("DELETE FROM platforms WHERE id = ?", (source_id,))
-            else:
-                db.execute("UPDATE platforms SET files = (SELECT COUNT(*) FROM files WHERE platform_id = ?), "
-                           "summary_key = NULL WHERE id = ?", (source_id, source_id))
-            db.execute("UPDATE platforms SET files = (SELECT COUNT(*) FROM files WHERE platform_id = ?), "
-                       "summary_key = NULL WHERE id = ?", (target_id, target_id))
-
-    def rename_platform(self, old: str, new: str, prefixes: list[tuple[str, str]]) -> int:
-        """The platform keeps all it has under its new folder name, in one transaction.
-
-        prefixes: (old, new) beginnings of paths outside the folder that moved with it (a frontend's
-        gamelist and media folders), compared without case; the paths of media and of the gamelist.xml
-        that begin with one get the new beginning. Returns how many media paths changed.
-        """
-        platform_id = self._platform_id(old, create=False)
+    def plan_merge(self, folder: str, target: str | None) -> None:
+        """folder goes into target in the golden copy; None takes the merge back. The folders that went
+        into folder go into target with it: a plan never has chains."""
+        platform_id = self._platform_id(folder, create=target is not None)
         if platform_id is None:
-            return 0
-
-        def renamed(path: str | None) -> str | None:
-            if not path:
-                return None
-            text = path.replace("\\", "/")
-            for before, after in prefixes:
-                if text.casefold().startswith(before.casefold()) and (
-                        len(text) == len(before) or text[len(before)] == "/"):
-                    result = after + text[len(before):]
-                    return result.replace("/", "\\") if "\\" in path else result  # written as it was
-            return None
-
-        changed = 0
+            return
         with self._db:
-            db = self._db
-            # An entry by the new name is of a folder deleted earlier: the folder is what counts.
-            db.execute("DELETE FROM platforms WHERE folder = ? AND id <> ?", (new, platform_id))
-            db.execute("UPDATE platforms SET folder = ? WHERE id = ?", (new, platform_id))
-            for rowid, path in db.execute("SELECT rowid, path FROM media WHERE platform_id = ?",
-                                          (platform_id,)).fetchall():
-                new_path = renamed(path)
-                if new_path is not None:
-                    db.execute("UPDATE OR IGNORE media SET path = ? WHERE rowid = ?", (new_path, rowid))
-                    db.execute("DELETE FROM media WHERE rowid = ? AND path = ?", (rowid, path))
-                    changed += 1
-            row = db.execute("SELECT source FROM gamelist_files WHERE platform_id = ?", (platform_id,)).fetchone()
-            if row and renamed(row[0]) is not None:
-                db.execute("UPDATE gamelist_files SET source = ? WHERE platform_id = ?",
-                           (str(Path(renamed(row[0]))), platform_id))
-        return changed
+            self._db.execute("UPDATE platforms SET merge_into = ?, summary_key = NULL WHERE id = ?",
+                             (target, platform_id))
+            if target is not None:
+                self._db.execute("UPDATE platforms SET merge_into = ?, summary_key = NULL WHERE merge_into = ?",
+                                 (target, folder))
+                self._platform_id(target)
+            self._db.execute("UPDATE platforms SET summary_key = NULL WHERE folder = ? OR folder = ?",
+                             (target or "", folder))
+
+    def merge_target(self, folder: str) -> str | None:
+        row = self._db.execute("SELECT merge_into FROM platforms WHERE folder = ?", (folder,)).fetchone()
+        return row[0] if row else None
+
+    def members(self, folder: str) -> list[str]:
+        """The folders analysed together with folder: the folder they go into first, then those that go
+        into it, by name. A folder without a merge is alone."""
+        head = self.merge_target(folder) or folder
+        sources = sorted((name for (name,) in self._db.execute(
+            "SELECT folder FROM platforms WHERE merge_into = ?", (head,))), key=str.casefold)
+        return [head, *sources]
+
+    def golden_name(self, folder: str) -> str | None:
+        """The folder's name in the golden copy as planned with F2; None: by its system or its own name."""
+        row = self._db.execute("SELECT golden_name FROM platforms WHERE folder = ?", (folder,)).fetchone()
+        return row[0] if row else None
+
+    def set_golden_name(self, folder: str, name: str | None) -> None:
+        platform_id = self._platform_id(folder, create=name is not None)
+        if platform_id is not None:
+            with self._db:
+                self._db.execute("UPDATE platforms SET golden_name = ? WHERE id = ?", (name, platform_id))
+
+    def golden_names(self) -> dict[str, str]:
+        return dict(self._db.execute("SELECT folder, golden_name FROM platforms WHERE golden_name IS NOT NULL"))
 
     # A platform's own configuration -----------------------------------------------------------
 
@@ -1500,33 +1448,78 @@ def open_platform(root: Path, directory: Path, config: Config, progress=None,
     """Decides a platform from the database; scans it first if it was never scanned or rescan is set.
 
     A rescan is quick (only new and changed files) unless full is set. A folder marked "no games"
-    is neither scanned nor opened (ValueError).
+    is neither scanned nor opened (ValueError). A planned merge is decided as one platform: the folder
+    that receives and those that go into it (opening any of them opens all), duplicates across them.
     """
     name = Path(directory).name
+    root = Path(root)
     with Collection(root) as collection:
         if collection.is_no_games(name):
             from translations import tr
 
             raise ValueError(tr("overview.no_games_locked", platform=name))
-    with Collection(root) as collection:
-        facts = None if rescan else collection.load_facts(name)
-        if facts is None:
-            scan_platform(collection, directory, progress, full=full)
-            facts = collection.load_facts(name)
-        results = decide(directory, facts, config)
-        info = collection.game_info(name)
-        prefer_known_twin(results, info)
-        apply_played(results, info, config.prefer_played)
-        collection.update_checksums(name, known_checksums(results))
-        collection.save_summary(name, *summary_of(results, collection.metadata_points(name)),
-                                key=summary_key(collection, name, config))
-        _apply_moves(collection, name, facts, results, config)
+        members = [folder for folder in collection.members(name)
+                   if (root / folder).is_dir() and not collection.is_no_games(folder)]
+        parts = []
+        for folder in members:
+            facts = None if rescan else collection.load_facts(folder)
+            if facts is None:
+                scan_platform(collection, root / folder, progress, full=full)
+                facts = collection.load_facts(folder)
+            parts.append((root / folder, facts or []))
+        return _decide_members(collection, root, parts, config)
+
+
+def _decide_members(collection: "Collection", root: Path, parts: list, config: Config) -> list[GroupResult]:
+    """The rules, the gamelist's knowledge and the remembered k and x over the folders of one platform;
+    saves the checksums and the overview's numbers (on the first folder, the one that receives)."""
+    from rom_cleanup_workbench import decide_parts
+
+    results = decide_parts(parts, config)
+    folders = [directory.name for directory, _facts in parts]
+    info = members_info(collection, folders)
+    prefer_known_twin(results, info)
+    apply_played(results, info, config.prefer_played)
+    checksums = known_checksums(results)
+    for directory, _facts in parts:
+        own = {entry.path.name for result in results for entry in result.keep + result.marked
+               if entry.path.parent == directory}
+        collection.update_checksums(directory.name, {name: value for name, value in checksums.items()
+                                                     if name in own})
+    collection.save_summary(folders[0], *summary_of(results, members_points(collection, folders)),
+                            key=members_summary_key(collection, folders, config))
+    for directory, facts in parts:
+        _apply_moves(collection, directory.name, facts, results, config, directory)
     return results
 
 
+def members_info(collection: "Collection", folders: list[str]) -> dict[str, dict]:
+    """rom -> information, over the folders of one platform; the first folder's wins a shared name."""
+    info: dict[str, dict] = {}
+    for folder in reversed(folders):
+        info.update(collection.game_info(folder))
+    return info
+
+
+def members_points(collection: "Collection", folders: list[str]) -> dict[str, int]:
+    points: dict[str, int] = {}
+    for folder in reversed(folders):
+        points.update(collection.metadata_points(folder))
+    return points
+
+
+def members_summary_key(collection: "Collection", folders: list[str], config: Config) -> str:
+    """summary_key over the folders of one platform: another member counts anew."""
+    if len(folders) == 1:
+        return summary_key(collection, folders[0], config)
+    keys = "\n".join(f"{folder}\t{summary_key(collection, folder, config)}" for folder in folders)
+    return config_key(config) + hashlib.sha256(keys.encode("utf-8")).hexdigest()[:8]
+
+
 def _apply_moves(collection: "Collection", name: str, facts: list[FileFacts], results: list[GroupResult],
-                 config: Config) -> None:
-    """Applies the remembered k and x; a move of a file that changed since is forgotten."""
+                 config: Config, directory: Path | None = None) -> None:
+    """Applies the remembered k and x of the folder name (only to its own files, given its directory);
+    a move of a file that changed since is forgotten."""
     from rom_cleanup_workbench import Review
 
     moves = collection.moves(name)
@@ -1536,6 +1529,8 @@ def _apply_moves(collection: "Collection", name: str, facts: list[FileFacts], re
     review = Review(results, config)
     for result in results:
         for entry in list(result.keep + result.marked):
+            if directory is not None and entry.path.parent != directory:
+                continue
             move = moves.pop(entry.path.name, None)
             if move is None:
                 continue
@@ -1566,8 +1561,8 @@ def record_move(root: Path, directory: Path, entry, kept: bool) -> None:
         decision = "keep" if kept else "delete"
     else:  # back where it was: a file kept by hand since a cleanup is kept again
         decision = "kept" if kept and entry.kept_by_hand else None
-    with Collection(root) as collection:
-        collection.save_move(Path(directory).name, entry.path.name, size, mtime, decision)
+    with Collection(root) as collection:  # the file's own folder: in a planned merge, not always directory
+        collection.save_move(entry.path.parent.name, entry.path.name, size, mtime, decision)
 
 
 def is_played(info: dict | None) -> bool:
@@ -1669,6 +1664,8 @@ SIDE_FILE_EXTENSIONS = frozenset({
     ".txt", ".nfo", ".diz", ".md", ".pdf", ".rtf", ".doc", ".docx", ".htm", ".html", ".url", ".log",
     ".ini", ".xml", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp",
 })
+# In a platform folder .md is a Mega Drive ROM (Golden Axe (USA).md), not a text: it counts as a game there.
+PLATFORM_SIDE_EXTENSIONS = SIDE_FILE_EXTENSIONS - {".md"}
 
 
 def is_collection(folder: Path) -> bool:
@@ -1706,6 +1703,9 @@ class OverviewRow:
     system: str | None = None  # the system the folder holds (standard name); None: not known
     system_by_hand: bool = False  # assigned by hand rather than recognized by the folder's name
     golden: str | None = None  # its golden copy: missing, current or outdated (workbench_golden); None: no games
+    merged_into: str | None = None  # planned (j, v): the folder it goes into; its games are counted there
+    sources: list = field(default_factory=list)  # planned: the folders that go into this one
+    golden_name: str | None = None  # planned (F2): its name in the golden copy
 
     @property
     def shown_system(self) -> str | None:
@@ -1788,6 +1788,7 @@ def _overview_row(collection: "Collection", directory: Path, config: Config, sta
     """One platform's row; numbers computed with other settings are computed again (no scan). family: that
     of the collection's folder names (see workbench_platforms.family_of), found out if not given."""
     row = _set_system(collection, _numbers_row(collection, directory, config, stamps, gamelist_stamp), family)
+    row.golden_name = collection.golden_name(row.folder)
     row.golden = golden_state(collection, row, config)
     return row
 
@@ -1796,17 +1797,20 @@ def golden_state(collection: "Collection", row: OverviewRow, config: Config) -> 
     """Whether a scanned platform's golden copy is missing, current or outdated; None for the others."""
     from workbench_golden import GOLDEN_CURRENT, GOLDEN_MISSING, GOLDEN_OUTDATED
 
-    if row.state != CURRENT or not row.has_games:
+    if row.state != CURRENT or not row.has_games or getattr(row, "merged_into", None):
         return None
     key = collection.golden_keys().get(row.folder)
     if key is None:
         return GOLDEN_MISSING
     effective = with_own_settings(config, collection.own_config(row.folder))
-    return GOLDEN_CURRENT if key == collection.golden_key(row.folder, effective) else GOLDEN_OUTDATED
+    return GOLDEN_CURRENT if key == collection.members_golden_key(row.folder, effective) else GOLDEN_OUTDATED
 
 
 def _numbers_row(collection: "Collection", directory: Path, config: Config, stamps: dict | None,
                  gamelist_stamp) -> OverviewRow:
+    """The numbers of a platform. A folder that goes into another (planned merge) has only its files and
+    its state: its games are counted with the folder that receives it, which shows the whole platform
+    and the worst state of its folders."""
     name = directory.name
     if collection.is_no_games(name):
         return OverviewRow(name, NO_GAMES, has_own_config=collection.own_config(name) is not None, has_games=False)
@@ -1814,27 +1818,38 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
         stamps = _stamps(directory)
     state = collection.state(directory, stamps, gamelist_stamp)
     row = collection.platform(name)
+    target = collection.merge_target(name)
+    if target is not None and (collection.root / target).is_dir():
+        return OverviewRow(name, state, row.files, last_scan=row.last_scan, has_own_config=row.has_own_config,
+                           has_games=has_game_files(stamps), merged_into=target)
+    root = collection.root
+    folders = [folder for folder in collection.members(name)
+               if (root / folder).is_dir() and not collection.is_no_games(folder)]
+    states = [state] + [collection.state(root / folder) for folder in folders[1:]]
+    for worst in (NOT_SCANNED, CHANGED):
+        if worst in states:
+            state = worst
+            break
     effective = with_own_settings(config, collection.own_config(name))
-    key = summary_key(collection, name, effective)
+    key = members_summary_key(collection, folders, effective)
     if state != NOT_SCANNED and row.summary_key != key:
-        results = decide(directory, collection.load_facts(name), effective)
-        info = collection.game_info(name)
-        prefer_known_twin(results, info)
-        apply_played(results, info, effective.prefer_played)
-        collection.update_checksums(name, known_checksums(results))
-        collection.save_summary(name, *summary_of(results, collection.metadata_points(name)), key=key)
+        _decide_members(collection, root, [(root / folder, collection.load_facts(folder) or [])
+                                            for folder in folders], effective)
         row = collection.platform(name)
     record = collection.gamelist_record(name)
-    return OverviewRow(name, state, row.files, row.games, row.marked,
+    files = row.files
+    if len(folders) > 1 and state != NOT_SCANNED:
+        files = sum(collection.platform(folder).files or 0 for folder in folders)
+    return OverviewRow(name, state, files, row.games, row.marked,
                        row.last_scan, row.has_own_config, has_game_files(stamps),
-                       None if state == NOT_SCANNED else collection.info_count(name),
+                       None if state == NOT_SCANNED else sum(collection.info_count(folder) for folder in folders),
                        None if record is None else len(record["problems"]), row.removed,
-                       None if state == NOT_SCANNED else row.info_points)
+                       None if state == NOT_SCANNED else row.info_points, sources=folders[1:])
 
 
 def has_game_files(names) -> bool:
     """At least one file that is no side file such as info.txt, a picture or a PDF."""
-    return any(Path(name).suffix.casefold() not in SIDE_FILE_EXTENSIONS for name in names)
+    return any(Path(name).suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS for name in names)
 
 
 class ScanCancelled(Exception):
@@ -1897,450 +1912,154 @@ def _with_suffix_tag(relative: str, tag: str, taken) -> str:
         number += 1
 
 
-@dataclass
-class MergePlan:
-    """What merging source into target does; problem is set when it cannot be done now."""
+def golden_target(row) -> str:
+    """The folder name a platform gets in the golden copy: the one planned with F2, else the standard name
+    of its system (Knulli/Batocera), else its own."""
+    from workbench_platforms import BATOCERA, target_name
 
-    root: Path
-    source: Path
-    target: Path
-    moves: list  # [(path in source, path in target)], relative with "/"
-    duplicates: list  # paths in source whose file the target holds with the same content: deleted
-    renamed: list  # the moves whose name gets "[source]": same name, other content
-    kept_gamelists: list  # the moves of the source's gamelist files, kept as .bak in the target
-    has_own_settings: bool = False
-    problem: str | None = None
-
-    def message(self) -> str:
-        from translations import tr
-
-        source, target = self.source.name, self.target.name
-        lines = [tr("merge.question", source=source, target=target, count=len(self.moves))]
-        if self.duplicates:
-            lines.append(tr("merge.duplicates", count=len(self.duplicates), target=target, source=source))
-        if self.renamed:
-            example = f"{PurePosixPath(self.renamed[0][0]).name} \u2192 {PurePosixPath(self.renamed[0][1]).name}"
-            lines.append(tr("merge.renamed", count=len(self.renamed), source=source, example=example))
-        for _old, new in self.kept_gamelists:
-            lines.append(tr("merge.gamelist", source=source, name=new))
-        if self.has_own_settings:
-            lines.append(tr("merge.own_settings", source=source, target=target))
-        lines.append(tr("merge.no_undo"))
-        return "\n\n".join(lines)
+    if getattr(row, "golden_name", None):
+        return row.golden_name
+    if row.system:
+        return target_name(row.system, BATOCERA) or row.folder
+    return row.folder
 
 
-def merge_plan(root: Path, source: Path, target: Path, progress=None) -> MergePlan:
-    """Plans merging the platform folder source into target; reads, but changes nothing.
+# j in the overview: planning a merge -------------------------------------------------------------
 
-    progress(done, total) counts the source's files; comparing same-named files may take a while.
+def plan_merge(root: Path, source: str, target: str) -> str | None:
+    """j: source goes into target in the golden copy and both are analysed as one platform (duplicates
+    across them). Only the database changes. Returns why it cannot be planned, or None.
 
-    Both must be scanned and current. A file of the same name and content in the target makes the
-    source's copy superfluous; with other content the source's file gets "[source]" in its name. The
-    source's gamelist files are kept as .bak; their information is in the database already.
-    """
+    A target that goes into a third folder itself hands source on to that one; folders that went into
+    source go along into target."""
     from translations import tr
 
-    root, source, target = Path(root), Path(source), Path(target)
-    plan = MergePlan(root, source, target, [], [], [], [])
-    if source == target:
-        plan.problem = tr("merge.same", source=source.name)
-        return plan
     with Collection(root) as collection:
-        for directory in (source, target):
-            state = collection.state(directory, _stamps(directory))
-            if state != CURRENT:
-                plan.problem = tr("merge.not_current", platform=directory.name,
-                                  state=tr(f"overview.state.{state}"))
-                return plan
-        plan.has_own_settings = collection.own_config(source.name) is not None
-    planned: set[str] = set()
-
-    def taken(relative: str) -> bool:
-        return relative.casefold() in planned or (target / relative).exists()
-
-    files = [(Path(folder) / name).relative_to(source).as_posix()
-             for folder, _dirs, names in os.walk(source) for name in sorted(names)]
-    if progress:
-        progress(0, len(files))
-    for done, relative in enumerate(files, 1):
-        if progress:
-            progress(done, len(files))
-        name = PurePosixPath(relative).name
-        destination = relative
-        if "/" not in relative and name.casefold().startswith("gamelist"):
-            destination = f"{name}.{source.name}.bak"
-            number = 2
-            while taken(destination):
-                destination = f"{name}.{source.name}.{number}.bak"
-                number += 1
-            plan.kept_gamelists.append((relative, destination))
-        elif taken(relative):
-            if name.startswith(".") or _same_content(source / relative, target / relative):
-                plan.duplicates.append(relative)  # hidden files such as .DS_Store are system clutter
-                continue
-            destination = _with_suffix_tag(relative, source.name, taken)
-            plan.renamed.append((relative, destination))
-        planned.add(destination.casefold())
-        plan.moves.append((relative, destination))
-    return plan
+        target = collection.merge_target(target) or target
+        if source == target:
+            return tr("merge.same", source=source)
+        for folder in (source, target):
+            if collection.is_no_games(folder):
+                return tr("merge.no_games", platform=folder)
+        collection.plan_merge(source, target)
+    return None
 
 
-@dataclass
-class MergeOutcome:
-    moved: int = 0
-    deleted: int = 0
-    renamed: int = 0
-    errors: list | None = None
-    source_removed: bool = False
-
-    def message(self, source: str, target: str) -> str:
-        from translations import tr
-
-        text = tr("merge.done", source=source, target=target, moved=self.moved, deleted=self.deleted,
-                  renamed=self.renamed)
-        if self.errors:
-            text += "\n\n" + tr("merge.left", source=source, errors="\n".join(self.errors[:20]))
-        return text
+def unplan_merge(root: Path, source: str) -> str | None:
+    """j on a folder that goes into another: the merge is taken back. Returns the folder it went into."""
+    with Collection(root) as collection:
+        target = collection.merge_target(source)
+        collection.plan_merge(source, None)
+    return target
 
 
-def run_merge(plan: MergePlan, progress=None) -> MergeOutcome:
-    """Moves the files, deletes the superfluous copies, then moves the database entries in one transaction.
-
-    A file that cannot be moved stays in the source with its entries, and so does the source folder;
-    the others are merged. progress(done, total) reports the files.
-    """
-    import shutil
-
-    source, target = plan.source, plan.target
-    outcome = MergeOutcome(errors=[])
-    moved: dict[str, str] = {}
-    dropped: set[str] = set()
-    total = len(plan.moves) + len(plan.duplicates)
-    renamed = {old for old, _new in plan.renamed}
-    for done, (old, new) in enumerate(plan.moves, 1):
-        try:
-            (target / new).parent.mkdir(parents=True, exist_ok=True)
-            if (target / new).exists():
-                raise FileExistsError(new)
-            shutil.move(str(source / old), str(target / new))
-            moved[old] = new
-            outcome.moved += 1
-            outcome.renamed += old in renamed
-        except OSError as error:
-            outcome.errors.append(f"{old}: {error}")
-        if progress:
-            progress(done, total)
-    for done, old in enumerate(plan.duplicates, len(plan.moves) + 1):
-        try:
-            (source / old).unlink()
-            dropped.add(old)
-            outcome.deleted += 1
-        except OSError as error:
-            outcome.errors.append(f"{old}: {error}")
-        if progress:
-            progress(done, total)
-    for folder, _dirs, _names in sorted(os.walk(source), key=lambda item: -len(item[0])):
-        try:
-            Path(folder).rmdir()  # only empty folders go
-        except OSError:
-            pass
-    outcome.source_removed = not source.exists()
-    gamelists = {old for old, _new in plan.kept_gamelists}
-    with Collection(plan.root) as collection:
-        collection.merge_platform(source.name, target.name,
-                                  {old: new for old, new in moved.items() if old not in gamelists},
-                                  dropped, remove_source=outcome.source_removed)
-    return outcome
-
-
-# Renaming a platform -----------------------------------------------------------------------------
+# F2 in the overview: planning the folder name of the golden copy ------------------------------------
 
 _NOT_IN_NAMES = set('<>:"/\\|?*')
 
 
-@dataclass
-class RenamePlan:
-    """What renaming a platform folder does; problem is set when it cannot be done."""
-
-    root: Path
-    old: str
-    new: str
-    frontend_moves: list  # [(folder, new folder)] of the frontends outside the collection
-    problem: str | None = None
-
-    def message(self) -> str:
-        from translations import tr
-
-        lines = [tr("rename.question", old=self.old, new=self.new)]
-        if self.frontend_moves:
-            lines.append(tr("rename.frontend", folders="\n".join(str(old) for old, _new in self.frontend_moves)))
-        lines.append(tr("rename.frontend_note"))
-        return "\n\n".join(lines)
-
-
-def _same_folder(first: Path, second: Path) -> bool:
-    """The same folder, also when only the case differs on a system that ignores case."""
-    try:
-        return first.exists() and second.exists() and os.path.samefile(first, second)
-    except OSError:
-        return False
-
-
-def rename_plan(root: Path, old: str, new: str) -> RenamePlan:
-    """Plans renaming the platform folder old to new; reads, but changes nothing."""
+def name_problem(name: str) -> str | None:
+    """Why name cannot be a platform folder's name, or None."""
     from translations import tr
-    from workbench_gamelist import frontend_bases
 
-    root = Path(root)
-    new = (new or "").strip()
-    plan = RenamePlan(root, old, new, [])
-    source, target = root / old, root / new
-    if not new:
-        plan.problem = tr("rename.empty")
-    elif new == old:
-        plan.problem = tr("rename.same", old=old)
-    elif (any(char in _NOT_IN_NAMES or ord(char) < 32 for char in new) or new in (".", "..")
-          or new.endswith((".", " "))):
-        plan.problem = tr("rename.invalid", new=new)
-    elif new.startswith(".") or new.casefold().startswith("gamelist") or new == DATABASE_FOLDER:
-        plan.problem = tr("rename.reserved", new=new)
-    elif not source.is_dir():
-        plan.problem = tr("rename.missing", old=old)
-    elif target.exists() and not _same_folder(source, target):
-        plan.problem = tr("rename.exists", new=new, merge=tr("overview.merge"))
-    if plan.problem:
-        return plan
-    for base in frontend_bases():
-        before, after = base / old, base / new
-        if not before.is_dir():
-            continue
-        if after.exists() and not _same_folder(before, after):
-            plan.problem = tr("rename.frontend_exists", folder=str(after))
-            return plan
-        plan.frontend_moves.append((before, after))
-    return plan
+    if not name:
+        return tr("rename.empty")
+    if (any(char in _NOT_IN_NAMES or ord(char) < 32 for char in name) or name in (".", "..")
+            or name.endswith((".", " "))):
+        return tr("rename.invalid", new=name)
+    if name.startswith(".") or name.casefold().startswith("gamelist"):
+        return tr("rename.reserved", new=name)
+    return None
 
 
-@dataclass
-class RenameOutcome:
-    errors: list | None = None
-    media_changed: int = 0
-    gamelist_names_old: bool = False  # the gamelist.xml still names the old folder: write it anew
+def plan_name(root: Path, folder: str, name: str | None, config: Config) -> str | None:
+    """F2: the name folder gets in the golden copy; empty or None takes it back. Only for folders without a
+    known system (the system names the others; t changes it). Only the database changes; returns why it
+    cannot be planned, or None."""
+    from translations import tr
 
-    def message(self, old: str, new: str) -> str:
-        from translations import tr
-
-        text = tr("rename.done", old=old, new=new)
-        if self.errors:
-            text += "\n\n" + tr("rename.left", errors="\n".join(self.errors))
-        return text
-
-
-def run_rename(plan: RenamePlan) -> RenameOutcome:
-    """Renames the folder, then the frontends' folders of the platform, then its database entries.
-
-    OSError if the platform folder itself cannot be renamed (a file of it is open, say); nothing has
-    changed then. A frontend folder that cannot be renamed is reported and keeps its name.
-    """
-    from workbench_gamelist import find_gamelist
-
-    root, old, new = plan.root, plan.old, plan.new
-    os.rename(root / old, root / new)
-    outcome = RenameOutcome(errors=[])
-    prefixes = [((root / old).as_posix(), (root / new).as_posix()), (f"%ROMPATH%/{old}", f"%ROMPATH%/{new}")]
-    home = Path.home()
-    for before, after in plan.frontend_moves:
-        try:
-            os.rename(before, after)
-        except OSError as error:
-            outcome.errors.append(f"{before}: {error}")
-            continue
-        prefixes.append((before.as_posix(), after.as_posix()))
-        try:
-            prefixes.append(("~/" + before.relative_to(home).as_posix(), "~/" + after.relative_to(home).as_posix()))
-        except ValueError:
-            pass  # not below the home folder: only the full path names it
+    name = (name or "").strip()
+    rows = {row.folder: row for row in overview(root, config)}
+    row = rows.get(folder)
+    if row is None:
+        return tr("rename.missing", old=folder)
+    if row.system is not None:
+        return tr("rename.has_system", folder=folder, system=row.system)
+    if name and name != folder:
+        problem = name_problem(name)
+        if problem:
+            return problem
+        for other in rows.values():
+            if other.folder != folder and not other.merged_into and other.folder not in row.sources and (
+                    golden_target(other).casefold() == name.casefold()):
+                return tr("rename.taken", new=name, folder=other.folder)
     with Collection(root) as collection:
-        outcome.media_changed = collection.rename_platform(old, new, prefixes)
-    gamelist = find_gamelist(root / new)
-    if gamelist is not None:
-        try:
-            text = gamelist.read_text(encoding="utf-8", errors="replace").replace("\\", "/").casefold()
-        except OSError:
-            text = ""
-        outcome.gamelist_names_old = any(before.casefold() + "/" in text for before, _after in prefixes)
-    return outcome
+        collection.set_golden_name(folder, name if name and name != folder else None)
+    return None
 
 
-# Normalizing: the platform folders onto the standard names ------------------------------------------
+# v: planning the merges of the folders of one system -------------------------------------------------
 
 
 @dataclass
 class NormalizeStep:
-    """One folder to bring onto its system's standard name: renamed, or merged into the folder that has
-    the name already (merge: a folder of that name exists, or another step of the plan creates it)."""
+    """One folder that goes into the folder of the same system (merge planned, nothing moves)."""
 
     folder: str
     system: str
-    merge: bool
-    target: str  # the folder that receives it: the standard name or the existing folder of that name
+    target: str  # the folder that receives it: the one of the standard name, else the first by name
 
 
 @dataclass
 class NormalizePlan:
-    """What Normalize... would do: steps in the order shown; skipped: (folder, reason) left as they are."""
+    """What v would plan: steps in the order shown."""
 
     root: Path
     steps: list
-    skipped: list
 
     def choices(self) -> list[tuple[str, bool]]:
-        """The check boxes of the question: one per step, all possible."""
+        """The check boxes of the question: one per step, all ticked."""
         from translations import tr
 
-        return [(tr("normalize.merge_step" if step.merge else "normalize.rename_step", folder=step.folder,
-                    target=step.target), True) for step in self.steps]
+        return [(tr("normalize.merge_step", folder=step.folder, target=step.target), True) for step in self.steps]
 
     def message(self) -> str:
         from translations import tr
 
-        lines = [tr("normalize.question", count=len(self.steps))]
-        if self.skipped:
-            lines.append(tr("normalize.skipped", folders="\n".join(f"{folder}: {reason}"
-                                                                   for folder, reason in self.skipped)))
-        lines.append(tr("normalize.rules"))
-        return "\n\n".join(lines)
+        return "\n\n".join([tr("normalize.question", count=len(self.steps)), tr("normalize.rules")])
 
 
 def normalize_plan(root: Path, config: Config) -> NormalizePlan:
-    """Plans bringing every platform folder onto the standard name of its system; reads, changes nothing.
+    """v: plans that the folders of one system go into one (genesis and md into megadrive), so that they
+    are analysed as one platform and land in one folder of the golden copy. Reads, changes nothing.
 
-    A folder whose name differs from its system's standard name is renamed to it; if a folder of that name
-    exists already (also one only differing in case), or an earlier step renames one to it, it is merged
-    into that. Only scanned and current platforms take part, and the folder they go into must be current
-    too; the others are named as skipped. Variants (snesh) are systems of their own: they stay.
-    """
-    from translations import tr
-
-    root = Path(root)
+    The folder of the standard name receives the others; without one, the first by name. Folders that go
+    into another already, without games or without a known system stay out; so do variants (snesh),
+    which are systems of their own."""
     rows = overview(root, config)
-    on_disk = {row.folder.casefold(): row for row in rows}
-    plan = NormalizePlan(root, [], [])
-    created: dict[str, str] = {}  # standard name (casefolded) -> the step's folder that renames to it
-    for row in sorted(rows, key=lambda row: row.folder.casefold()):
-        system = row.system
-        if not row.has_games or row.state == NO_GAMES or system is None or row.folder == system:
+    by_system: dict[str, list] = {}
+    for row in rows:
+        if not row.has_games or row.state == NO_GAMES or row.system is None or row.merged_into:
             continue
-        if row.state != CURRENT:
-            plan.skipped.append((row.folder, tr("normalize.not_current", state=tr(f"overview.state.{row.state}"))))
+        by_system.setdefault(row.system, []).append(row)
+    plan = NormalizePlan(Path(root), [])
+    for system, members in sorted(by_system.items()):
+        if len(members) < 2:
             continue
-        holder = on_disk.get(system.casefold())
-        if holder is not None and holder.folder != row.folder:
-            if holder.state != CURRENT:
-                plan.skipped.append((row.folder, tr("normalize.target_not_current", target=holder.folder,
-                                                    state=tr(f"overview.state.{holder.state}"))))
-                continue
-            plan.steps.append(NormalizeStep(row.folder, system, True, holder.folder))
-        elif system.casefold() in created:
-            plan.steps.append(NormalizeStep(row.folder, system, True, system))
-        else:
-            problem = rename_plan(root, row.folder, system).problem
-            if problem:
-                plan.skipped.append((row.folder, problem))
-                continue
-            created[system.casefold()] = row.folder
-            plan.steps.append(NormalizeStep(row.folder, system, False, system))
+        members.sort(key=lambda row: (row.folder.strip().casefold() != system.casefold(), row.folder.casefold()))
+        head = members[0]
+        plan.steps += [NormalizeStep(row.folder, system, head.folder) for row in members[1:]]
     return plan
 
 
-@dataclass
-class NormalizeOutcome:
-    renamed: list  # [(old, new)]
-    merged: list  # [(source, target, MergeOutcome)]
-    gamelists: list  # the platforms whose gamelist.xml was written anew
-    errors: list  # texts
-
-    def message(self) -> str:
-        from translations import tr
-
-        lines = [tr("normalize.done", renamed=len(self.renamed), merged=len(self.merged))]
-        lines += [f"{old} \u2192 {new}" for old, new in self.renamed]
-        lines += [f"{source} \u2192 {target}: " + tr("normalize.merged", moved=merge.moved, deleted=merge.deleted,
-                                                       renamed=merge.renamed)
-                  for source, target, merge in self.merged]
-        if self.gamelists:
-            lines.append(tr("normalize.gamelists", platforms=", ".join(self.gamelists)))
-        if self.errors:
-            lines.append(tr("normalize.errors", errors="\n".join(self.errors[:20])))
-        return "\n".join(lines)
-
-
-def run_normalize(plan: NormalizePlan, chosen: list[bool] | None = None, progress=None) -> NormalizeOutcome:
-    """Carries out the chosen steps: first every rename, then every merge, each as F2 and j do it.
-
-    A rename whose target exists by now (because a step before it was left out or a folder appeared)
-    becomes a merge; a merge whose target does not exist (its rename was left out) becomes a rename.
-    A gamelist.xml that names the old folder, or the merged platform's, is written anew with a backup.
-    progress(text, done, total) reports the steps; a step that fails is named and the others go on.
-    """
-    from translations import tr
-
-    root = plan.root
+def run_normalize(plan: NormalizePlan, chosen: list[bool] | None = None) -> list[tuple[str, str]]:
+    """Plans the chosen merges; returns them as (folder, target). Only the database changes."""
     steps = [step for step, take in zip(plan.steps, chosen or [True] * len(plan.steps)) if take]
-    outcome = NormalizeOutcome([], [], [], [])
-    total, done = len(steps), 0
-    merges = []
-
-    def holder_of(name: str, besides: str) -> str | None:
-        for directory in _platform_dirs(root):
-            if directory.name.casefold() == name.casefold() and directory.name != besides:
-                return directory.name
-        return None
-
-    def rewrite(folder: str) -> None:
-        try:
-            if writable_entries(root / folder):
-                write_gamelist(root / folder)
-                outcome.gamelists.append(folder)
-        except (OSError, ValueError) as error:
-            outcome.errors.append(f"{folder}: {error}")
-
+    done = []
     for step in steps:
-        if holder_of(step.system, step.folder) is not None and not _same_folder(root / step.folder,
-                                                                                 root / step.system):
-            merges.append(step)
-            continue
-        done += 1
-        if progress:
-            progress(tr("normalize.renaming", folder=step.folder, target=step.system), done, total)
-        rename = rename_plan(root, step.folder, step.system)
-        if rename.problem:
-            outcome.errors.append(f"{step.folder}: {rename.problem}")
-            continue
-        try:
-            renamed = run_rename(rename)
-        except OSError as error:
-            outcome.errors.append(f"{step.folder}: {error}")
-            continue
-        outcome.renamed.append((step.folder, step.system))
-        outcome.errors += renamed.errors or []
-        if renamed.gamelist_names_old:
-            rewrite(step.system)
-    for step in merges:
-        done += 1
-        target = holder_of(step.system, step.folder)
-        if progress:
-            progress(tr("normalize.merging", folder=step.folder, target=target), done, total)
-        merge = merge_plan(root, root / step.folder, root / target)
-        if merge.problem:
-            outcome.errors.append(f"{step.folder}: {merge.problem}")
-            continue
-        merged = run_merge(merge)
-        outcome.merged.append((step.folder, target, merged))
-        outcome.errors += merged.errors or []
-        if merge.kept_gamelists:  # the information of both is in the database: one gamelist.xml for the target
-            rewrite(target)
-    return outcome
+        if plan_merge(plan.root, step.folder, step.target) is None:
+            done.append((step.folder, step.target))
+    return done
 
 
 def _platform_dirs(root: Path) -> list[Path]:
@@ -2483,22 +2202,24 @@ def load_game_info(directory: Path | None) -> dict[str, dict]:
     root = collection_root(directory)
     if root is None:
         return {}
-    with Collection(root) as collection:
-        return collection.game_info(directory.name)
+    with Collection(root) as collection:  # a planned merge: those of all its folders
+        return members_info(collection, collection.members(directory.name))
 
 
-def toggle_no_game(directory: Path, roms: list[str]) -> bool | None:
+def toggle_no_game(directory: Path, roms: list) -> bool | None:
     """n: the files become "no game", or games again if all of them already are. Returns the new
-    state; None if the folder is no platform of a collection or no file is given."""
+    state; None if the folder is no platform of a collection or no file is given. A rom is a name in
+    directory, or a path: then its own folder counts (a planned merge has several)."""
     directory = Path(directory)
     root = collection_root(directory)
     if root is None or not roms:
         return None
+    places = [(rom.parent.name, rom.name) if isinstance(rom, Path) else (directory.name, rom) for rom in roms]
     with Collection(root) as collection:
-        info = collection.game_info(directory.name)
-        no_game = not all(info.get(rom, {}).get("kind") == "no_game" for rom in roms)
-        for rom in roms:
-            collection.set_no_game(directory.name, rom, no_game)
+        infos = {folder: collection.game_info(folder) for folder in {folder for folder, _rom in places}}
+        no_game = not all(infos[folder].get(rom, {}).get("kind") == "no_game" for folder, rom in places)
+        for folder, rom in places:
+            collection.set_no_game(folder, rom, no_game)
     return no_game
 
 

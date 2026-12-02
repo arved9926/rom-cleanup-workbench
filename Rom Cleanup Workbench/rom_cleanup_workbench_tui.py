@@ -763,7 +763,6 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.scan_all"), id="overview-scan-all", compact=True)
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
-            yield Button(tr("normalize.button"), id="overview-normalize", compact=True)
             yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
             yield Button(tr("export.button"), id="overview-export", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
@@ -793,7 +792,8 @@ class OverviewScreen(Screen):
         from workbench_db import sort_rows
 
         hide = self.query_one("#overview-hide", Checkbox).value
-        rows = [row for row in self.rows.values() if row.has_games or not hide]
+        rows = [row for row in self.rows.values() if (row.has_games or row.sources or not hide)
+                and not getattr(row, "merged_into", None)]  # those are shown below the folder they go into
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
     _SORTABLE = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")
@@ -860,15 +860,17 @@ class OverviewScreen(Screen):
     def _platform_label(row) -> str:
         """The folder's name; the system it holds after an arrow where the name is another (SFC → snes);
         a star for own settings."""
-        system = getattr(row, "shown_system", None)
+        system = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
         return row.folder + (f"  → {system}" if system else "") + (" *" if row.has_own_config else "")
 
-    def _platform_cell(self, row) -> Text:
-        """The platform cell: the system after the arrow in gray."""
-        cell = _padded(self._INDENT + self._platform_label(row))
-        system = getattr(row, "shown_system", None)
+    def _platform_cell(self, row, below: bool = False) -> Text:
+        """The platform cell: the system after the arrow in gray; a folder that goes into another one step
+        further in, below that one."""
+        indent = self._INDENT + (self._INDENT if below else "")
+        cell = _padded(indent + self._platform_label(row))
+        system = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
         if system:
-            start = 1 + len(self._INDENT) + len(row.folder)
+            start = 1 + len(indent) + len(row.folder)
             cell.stylize("#888888", start, start + len(f"  → {system}"))
         return cell
 
@@ -904,6 +906,12 @@ class OverviewScreen(Screen):
                 self._group_of[row.folder] = (label, self.MAKER + label)
                 table.add_row(self._platform_cell(row), *self._cells(row), key=row.folder)
                 keys.append(row.folder)
+                for source in getattr(row, "sources", None) or ():  # the folders that go into it
+                    if source in self.rows:
+                        self._group_of[source] = (label, self.MAKER + label)
+                        table.add_row(self._platform_cell(self.rows[source], below=True),
+                                      *self._cells(self.rows[source]), key=source)
+                        keys.append(source)
         totals = self._totals()
         # A line above the total, as wide as each column's widest entry.
         widths = self._column_widths(visible)
@@ -986,7 +994,7 @@ class OverviewScreen(Screen):
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
                    "overview-merge": self.action_merge, "overview-enrich": self.action_enrich,
-                   "overview-rename": self.action_rename, "overview-normalize": self.action_normalize,
+                   "overview-rename": self.action_rename,
                    "overview-export": self.action_export}
         actions[event.button.id]()
 
@@ -1056,6 +1064,9 @@ class OverviewScreen(Screen):
         if platform is None or self.scanning:
             return
         if self.merge_source is None:
+            if getattr(self.rows.get(platform), "merged_into", None):
+                self.app.unmerge_platform(self, platform)
+                return
             self.merge_source = platform
             self.show_status(tr("merge.choose_target", source=platform))
             return
@@ -1089,7 +1100,7 @@ class OverviewScreen(Screen):
                      BACKENDS[0], then=chosen)
 
     def action_normalize(self) -> None:
-        """v or Normalize...: the platform folders onto the standard names of their systems."""
+        """v: plans that the folders of one system go into one."""
         if not self.scanning:
             self.merge_source = None
             self.app.normalize(self)
@@ -1115,7 +1126,7 @@ class OverviewScreen(Screen):
         self.scanning = scanning
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
-        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-normalize", "#overview-export",
+        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-export",
                           "#overview-enrich", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         self.query_one("#overview-cancel", Button).display = scanning
@@ -2206,7 +2217,9 @@ class WorkbenchApp(App):
 
     def _fill_table(self) -> None:
         from workbench_genres import list_label
-        from workbench_view import fact_columns, file_notes, game_facts, game_genre, game_heading, genre_of, heading_note
+        from workbench_view import (
+            fact_columns, file_notes, game_facts, game_genre, game_heading, genre_of, heading_note, shown_name,
+        )
 
         table = self.query_one("#games", GameTable)
         table.clear()
@@ -2254,7 +2267,7 @@ class WorkbenchApp(App):
                     if entry.moved and self.colors16:
                         style = "bold" if color_style.startswith("bold") else ""
                     cells = (
-                        _cell(f"    {sign} {entry.path.name}", style=style),
+                        _cell(f"    {sign} {shown_name(entry, self.directory)}", style=style),
                         _cell(format_kb(entry.size()), justify="right", style=style),
                         _cell("; ".join(notes), style="italic") if notes else "",
                     )
@@ -2841,38 +2854,30 @@ class WorkbenchApp(App):
         self.show_message("warning" if outcome.errors else "info", tr("enrich.title"), message)
 
     def merge_platforms(self, screen: OverviewScreen, source: str, target: str) -> None:
-        """Checks in the background, asks with everything the merge does, then moves files and entries."""
-        from workbench_db import MergeOutcome, merge_plan, run_merge
+        """j on the target: plans that source goes into target in the golden copy; both are analysed as one
+        platform from now on. The collection is not changed; j on source takes it back."""
+        from workbench_db import plan_merge
 
-        root = self.collection_root
-        title = tr("merge.title")
+        problem = plan_merge(self.collection_root, source, target)
+        if problem:
+            self.show_message("info", tr("merge.title"), problem)
+            return
+        if self.screen is screen:
+            self.pop_screen()
+        self._show_overview(tr("merge.planned", source=source, target=target), select=target)
 
-        def planned(plan, error) -> None:
-            if error is not None:
-                self.show_message("error", title, error)
-                return
-            if plan.problem:
-                self.show_message("info", title, plan.problem)
-                return
+    def unmerge_platform(self, screen: OverviewScreen, source: str) -> None:
+        from workbench_db import unplan_merge
 
-            def answered(yes) -> None:
-                if not yes or self.deleting:
-                    screen.show_status(tr("merge.cancelled"))
-                    return
-                self._in_background(screen, lambda report: run_merge(plan, lambda done, total: report(
-                    tr("merge.progress", done=done, total=total), done, total)),
-                    lambda outcome, error: self._merge_finished(
-                        screen, plan, outcome if error is None else MergeOutcome(errors=[error])))
-
-            self.ask("warning", title, plan.message(), then=answered)
-
-        self._in_background(screen, lambda report: merge_plan(root, root / source, root / target, lambda done, total: report(
-            tr("merge.checking", done=done, total=total), done, total)), planned)
+        target = unplan_merge(self.collection_root, source)
+        if self.screen is screen:
+            self.pop_screen()
+        self._show_overview(tr("merge.taken_back", source=source, target=target), select=source)
 
     def normalize(self, screen: OverviewScreen) -> None:
-        """A dry run in the background, one question with a check box per folder, then the renames and
-        merges in the background."""
-        from workbench_db import NormalizeOutcome, normalize_plan, run_normalize
+        """v: plans that the folders of one system go into one, after one question with a check box per
+        folder. The collection is not changed."""
+        from workbench_db import normalize_plan, run_normalize
 
         title = tr("normalize.title")
         root = self.collection_root
@@ -2887,39 +2892,25 @@ class WorkbenchApp(App):
                 self.show_message("error", title, error)
                 return
             if not plan.steps:
-                text = tr("normalize.nothing")
-                if plan.skipped:
-                    text += "\n\n" + tr("normalize.skipped", folders="\n".join(
-                        f"{folder}: {reason}" for folder, reason in plan.skipped))
-                self.show_message("info", title, text)
+                self.show_message("info", title, tr("normalize.nothing"))
                 return
 
             def answered(answer) -> None:
                 go, ticked = answer
-                if not go or not any(ticked) or self.deleting:
+                if not go or not any(ticked):
                     screen.show_status(tr("normalize.cancelled"))
                     return
-                self._in_background(screen, lambda report: run_normalize(plan, ticked, report),
-                                    lambda outcome, error: self._normalize_finished(
-                                        screen, outcome if error is None else NormalizeOutcome([], [], [], [error])))
+                done = run_normalize(plan, ticked)
+                if self.screen is screen:
+                    self.pop_screen()
+                self._show_overview(tr("normalize.done", merged=len(done)))
 
-            self.push_screen(ChoiceScreen("warning", title, plan.message(),
-                                          (("normalize.go", True), ("settings.cancel", False)), False,
+            self.push_screen(ChoiceScreen("question", title, plan.message(),
+                                          (("normalize.go", True), ("settings.cancel", False)), True,
                                           plan.choices()), answered)
 
         screen.show_status(tr("normalize.checking"))
         self._in_background(screen, lambda report: normalize_plan(root, config), planned)
-
-    def _normalize_finished(self, screen: OverviewScreen, outcome) -> None:
-        if self.screen is screen:
-            self.pop_screen()
-        message = outcome.message()
-        self._show_overview(message.split("\n")[0])
-        if outcome.errors:
-            self.had_errors = True
-            self.show_message("warning", tr("normalize.title"), message)
-        else:
-            self.show_message("info", tr("normalize.title"), message)
 
     def assign_system(self, screen: OverviewScreen, platform: str) -> None:
         """Asks which system the platform holds; empty: recognized by the folder's name again."""
@@ -2943,57 +2934,32 @@ class WorkbenchApp(App):
                                     row.system if getattr(row, "system_by_hand", False) else ""), named)
 
     def rename_platform(self, screen: OverviewScreen, old: str) -> None:
-        """Asks for the new name, then for the go-ahead; renames the folder and what belongs to it."""
-        from workbench_db import rename_plan, run_rename
+        """F2: the name a folder without a known system gets in the golden copy. Only planned; an empty name
+        takes it back. The collection is not changed."""
+        from workbench_db import plan_name
 
-        root = self.collection_root
         title = tr("rename.title")
+        row = screen.rows.get(old)
+        if getattr(row, "system", None):
+            self.show_message("info", title, tr("rename.has_system", folder=old, system=row.system))
+            return
+        now = getattr(row, "golden_name", None) or old
 
         def named(new) -> None:
-            if new is None or new.strip() == old:
+            if new is None or new.strip() == now:
                 screen.show_status(tr("rename.cancelled"))
                 return
-            plan = rename_plan(root, old, new)
-            if plan.problem:
-                self.show_message("info", title, plan.problem)
+            problem = plan_name(self.collection_root, old, new, self.config_loader())
+            if problem:
+                self.show_message("info", title, problem)
                 return
+            new = new.strip()
+            if self.screen is screen:
+                self.pop_screen()
+            self._show_overview(tr("rename.planned", old=old, new=new) if new and new != old else
+                                tr("rename.taken_back", old=old), select=old)
 
-            def answered(yes) -> None:
-                if not yes:
-                    screen.show_status(tr("rename.cancelled"))
-                    return
-                try:
-                    outcome = run_rename(plan)
-                except OSError as error:
-                    self.had_errors = True
-                    self.show_message("error", title, tr("rename.failed", old=old, error=error))
-                    return
-                message = outcome.message(old, plan.new)
-                if self.screen is screen:
-                    self.pop_screen()
-                self._show_overview(message.split("\n")[0], select=plan.new)
-                if outcome.gamelist_names_old:  # its paths name the old folder: written anew, they name the new one
-                    self.write_gamelist(root / plan.new)
-                if outcome.errors:
-                    self.had_errors = True
-                    self.show_message("warning", title, message)
-
-            self.ask("warning", title, plan.message(), then=answered)
-
-        self.push_screen(NameScreen(title, tr("rename.prompt", old=old), old), named)
-
-    def _merge_finished(self, screen: OverviewScreen, plan, outcome) -> None:
-        self.deleting = False
-        source, target = plan.source.name, plan.target.name
-        message = outcome.message(source, target)
-        if self.screen is screen:
-            self.pop_screen()
-        self._show_overview(message.split("\n")[0])
-        if plan.kept_gamelists:  # below the message, so that it comes after it
-            self.write_gamelist(plan.target)
-        if outcome.errors:
-            self.had_errors = True
-        self.show_message("warning" if outcome.errors else "info", tr("merge.title"), message)
+        self.push_screen(NameScreen(title, tr("rename.prompt", old=old), now), named)
 
     def _golden_finished(self, screen: OverviewScreen, plan, outcome) -> None:
         self.deleting = False
@@ -3217,7 +3183,8 @@ class WorkbenchApp(App):
             if highlighted is None:
                 self._set_status(tr("game.no_selection"))
                 return
-            title, subtitle, blocks = game_blocks(*highlighted, self.game_info, lambda entry: format_kb(entry.size()))
+            title, subtitle, blocks = game_blocks(*highlighted, self.game_info, lambda entry: format_kb(entry.size()),
+                                                  self.directory)
         else:
             title, subtitle = tr("report.title", platform=self.directory.name), ""
             blocks = report_blocks(gamelist_report(self.directory))
@@ -3237,6 +3204,7 @@ class WorkbenchApp(App):
         if info is not None and info.get("kind") == "no_game":
             self._set_status(tr("game.no_game"))
             return
+        self._edit_folder = highlighted[1].path.parent  # in a planned merge not always the opened folder
         self.push_screen(EditScreen(highlighted[1].path.name, info), self._edit_closed)
 
     def _edit_closed(self, changed) -> None:
@@ -3250,7 +3218,8 @@ class WorkbenchApp(App):
         from workbench_db import edit_game, load_game_info
 
         try:
-            changed = edit_game(self.directory, screen.file_name, screen.values())
+            changed = edit_game(getattr(self, "_edit_folder", None) or self.directory, screen.file_name,
+                                screen.values())
         except (OSError, ValueError) as error:
             self.show_message("error", tr("game.edit.error_title"), str(error))
             return
@@ -3317,7 +3286,7 @@ class WorkbenchApp(App):
         if not self._in_collection():
             self._set_status(tr("game.only_collection"))
             return
-        names = [self.files[key][1].path.name for key in rows]
+        names = [self.files[key][1].path for key in rows]  # their own folders: a planned merge has several
         no_game = toggle_no_game(self.directory, names)
         self.game_info = load_game_info(self.directory)
         self._redraw_keeping_place(fallback=rows[-1])

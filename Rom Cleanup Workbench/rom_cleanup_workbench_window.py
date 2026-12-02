@@ -775,7 +775,7 @@ class OverviewPanel:
         for key, command in (("overview.open", self.open),
                              ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
                              ("overview.scan_all", window.scan_all), ("overview.merge", window._merge_key),
-                             ("overview.rename", window._rename_key), ("normalize.button", window._normalize_key),
+                             ("overview.rename", window._rename_key),
                              ("overview.enrich", window._enrich_key), ("export.button", window._export_key)):
             button = ttk.Button(self.controls, text=tr(key), command=command)
             self.controls.add(button)
@@ -815,10 +815,12 @@ class OverviewPanel:
         self.tree.bindtags((str(self.tree), self.tree.winfo_class(), str(window.root), "all"))
 
     def visible(self) -> list:
-        """The rows shown, in the chosen order: all, or without the folders that hold no game file."""
+        """The rows shown, in the chosen order: all, or without the folders that hold no game file. A folder
+        that goes into another (planned merge) is shown below that one, not here."""
         from workbench_db import sort_rows
 
-        rows = [row for row in self.rows.values() if row.has_games or not self.hide_empty.get()]
+        rows = [row for row in self.rows.values() if (row.has_games or row.sources or not self.hide_empty.get())
+                and not getattr(row, "merged_into", None)]
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
     def sort_by(self, column: str) -> None:
@@ -858,7 +860,12 @@ class OverviewPanel:
             for row in rows:
                 self._group_of[row.folder] = group
                 self.tree.insert(group, "end", row.folder, text=self._label(row), values=self._values(row),
-                                 tags=self._tags(row))
+                                 tags=self._tags(row), open=True)
+                for source in getattr(row, "sources", None) or ():  # the folders that go into it
+                    if source in self.rows:
+                        self._group_of[source] = group
+                        self.tree.insert(row.folder, "end", source, text=self._label(self.rows[source]),
+                                         values=self._values(self.rows[source]), tags=self._tags(self.rows[source]))
         visible = [row for _label, rows in grouped for row in rows]  # in the order shown
         # A line above the total, as between the games of the list.
         self.tree.insert("", "end", self._LINE, text=_LINE_TEXT, values=(_LINE_TEXT,) * len(self._COLUMNS),
@@ -896,8 +903,8 @@ class OverviewPanel:
     def _label(row) -> str:
         """The folder's name; the system it holds after an arrow where the name is another (SFC → snes);
         a star for own settings."""
-        system = getattr(row, "shown_system", None)
-        return row.folder + (f"  → {system}" if system else "") + (" *" if row.has_own_config else "")
+        target = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
+        return row.folder + (f"  → {target}" if target else "") + (" *" if row.has_own_config else "")
 
     @staticmethod
     def _values(row) -> tuple:
@@ -984,9 +991,14 @@ class OverviewPanel:
             self.tree.see(group)  # right above the platform: both in view
 
     def shown(self) -> tuple:
-        """The platforms in the order shown (without the manufacturers' headings), then line and total."""
-        return tuple(item for top in self.tree.get_children()
-                     for item in (self.tree.get_children(top) if top.startswith(self._MAKER) else (top,)))
+        """The platforms in the order shown (without the manufacturers' headings; a folder that goes into
+        another right after that one), then line and total."""
+        def below(item):
+            return (item, *(child for child in self.tree.get_children(item)))
+
+        return tuple(shown for top in self.tree.get_children()
+                     for item in (self.tree.get_children(top) if top.startswith(self._MAKER) else (top,))
+                     for shown in below(item))
 
     def selected(self) -> str | None:
         selection = self.tree.selection() if self.tree.get_children() else ()
@@ -1980,7 +1992,7 @@ class ReviewWindow:
         if not self._in_collection():
             self.status.set(tr("game.only_collection"))
             return
-        names = [self._files[row][1].path.name for row in rows]
+        names = [self._files[row][1].path for row in rows]  # their own folders: a planned merge has several
         no_game = toggle_no_game(self.directory, names)
         self._game_info = load_game_info(self.directory)
         self._show_name_column()
@@ -2094,7 +2106,7 @@ class ReviewWindow:
         if panel is None:
             return
         try:
-            changed = edit_game(self.directory, panel.entry.path.name, panel.values())
+            changed = edit_game(panel.entry.path.parent, panel.entry.path.name, panel.values())
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("game.edit.error_title"), str(error), parent=self.root)
             return
@@ -2132,7 +2144,7 @@ class ReviewWindow:
                 self.status.set(tr("game.no_selection"))
                 return
             title, subtitle, blocks = game_blocks(*highlighted, self._game_info,
-                                                  lambda entry: format_kb(entry.size()))
+                                                  lambda entry: format_kb(entry.size()), self.directory)
         else:
             report = gamelist_report(self.directory)
             title, subtitle = tr("report.title", platform=self.directory.name), ""
@@ -2337,12 +2349,12 @@ class ReviewWindow:
         self._compact_changed()
 
     def _insert_file(self, group_id: str, parent: str, entry, sign: str, tag: str, moved_note: str) -> None:
-        from workbench_view import file_notes
+        from workbench_view import file_notes, shown_name
 
         notes = ([moved_note] if entry.moved else []) + file_notes(entry, self._game_info) + entry.notes
         tags = (tag, "moved") if entry.moved else (tag,)
         self.tree.insert(
-            parent, "end", self._file_ids[id(entry)], text=f"{sign} {entry.path.name}",
+            parent, "end", self._file_ids[id(entry)], text=f"{sign} {shown_name(entry, self.directory)}",
             values=("; ".join(notes), format_kb(entry.size()) + _CELL_GAP, "", "", "", ""),
             tags=self._tags(group_id, *tags),
         )
@@ -2802,6 +2814,15 @@ class ReviewWindow:
         if folder is None:
             return
         if self._merge_source is None:
+            row = self.overview_panel.rows.get(folder)
+            if getattr(row, "merged_into", None):  # j on a folder that goes into another: taken back
+                from workbench_db import unplan_merge
+
+                target = unplan_merge(self.collection_root, folder)
+                self.show_overview()
+                self.overview_panel.select(folder)
+                self.status.set(tr("merge.taken_back", source=folder, target=target))
+                return
             self._merge_source = folder
             self.status.set(tr("merge.choose_target", source=folder))
             return
@@ -2897,8 +2918,8 @@ class ReviewWindow:
         self._in_background(lambda report: export_plan(root, backend, folder, config, report), planned)
 
     def _normalize_key(self) -> None:
-        """v or Normalize... in the overview: brings the platform folders onto the standard names of their
-        systems, after a dry run and one question with a check box per folder."""
+        """v in the overview: plans that the folders of one system go into one (genesis and md into megadrive),
+        after one question with a check box per folder. The collection is not changed."""
         from workbench_db import normalize_plan, run_normalize
 
         if not self._overview_keys_work() or self._batch is not None or self._busy is not None:
@@ -2912,39 +2933,24 @@ class ReviewWindow:
                 messagebox.showerror(title, error, parent=self.root)
                 return
             if not plan.steps:
-                text = tr("normalize.nothing")
-                if plan.skipped:
-                    text += "\n\n" + tr("normalize.skipped", folders="\n".join(
-                        f"{folder}: {reason}" for folder, reason in plan.skipped))
-                messagebox.showinfo(title, text, parent=self.root)
+                messagebox.showinfo(title, tr("normalize.nothing"), parent=self.root)
                 return
-            go, ticked = self.ask("warning", title, plan.message(), (("normalize.go", True), ("settings.cancel", False)),
-                                  False, choices=plan.choices())
+            go, ticked = self.ask("question", title, plan.message(), (("normalize.go", True), ("settings.cancel", False)),
+                                  True, choices=plan.choices())
             if not go or not any(ticked):
                 self.status.set(tr("normalize.cancelled"))
                 return
-            self._in_background(lambda report: run_normalize(plan, ticked, report), done, writing=True)
-
-        def done(outcome, error) -> None:
-            if error is not None:
-                self.had_errors = True
-                messagebox.showerror(title, error, parent=self.root)
-            else:
-                message = outcome.message()
-                if outcome.errors:
-                    self.had_errors = True
-                    messagebox.showwarning(title, message, parent=self.root)
-                else:
-                    messagebox.showinfo(title, message, parent=self.root)
-                self.status.set(message.split("\n")[0])
+            done = run_normalize(plan, ticked)
             self.show_overview()
+            self.status.set(tr("normalize.done", merged=len(done)))
 
         self.status.set(tr("normalize.checking"))
         self._in_background(lambda report: normalize_plan(root, config), planned)
 
     def _rename_key(self) -> None:
-        """F2 or Rename... in the overview: asks for the new name, then for the go-ahead, and renames."""
-        from workbench_db import rename_plan, run_rename
+        """F2 or Rename... in the overview: the name a folder without a known system gets in the golden copy.
+        Only planned; an empty name takes it back. The collection is not changed."""
+        from workbench_db import plan_name
 
         if not self._overview_keys_work() or self._batch is not None:
             return
@@ -2953,76 +2959,38 @@ class ReviewWindow:
             return
         self._merge_source = None
         title = tr("rename.title")
+        row = self.overview_panel.rows.get(old)
+        if getattr(row, "system", None):
+            messagebox.showinfo(title, tr("rename.has_system", folder=old, system=row.system), parent=self.root)
+            return
+        now = getattr(row, "golden_name", None) or old
         ok, new = self.ask("question", title, tr("rename.prompt", old=old),
-                           (("dialog.ok", True), ("settings.cancel", False)), True, text=old)
-        if not ok or new is None or new.strip() == old:
+                           (("dialog.ok", True), ("settings.cancel", False)), True, text=now)
+        if not ok or new is None or new.strip() == now:
             self.status.set(tr("rename.cancelled"))
             return
-        root = self.collection_root
-        plan = rename_plan(root, old, new)
-        if plan.problem:
-            messagebox.showinfo(title, plan.problem, parent=self.root)
+        problem = plan_name(self.collection_root, old, new, self.config_loader())
+        if problem:
+            messagebox.showinfo(title, problem, parent=self.root)
             return
-        if not messagebox.askyesno(title, plan.message(), icon="warning", default="no", parent=self.root):
-            self.status.set(tr("rename.cancelled"))
-            return
-        try:
-            outcome = run_rename(plan)
-        except OSError as error:
-            self.had_errors = True
-            messagebox.showerror(title, tr("rename.failed", old=old, error=error), parent=self.root)
-            return
-        message = outcome.message(old, plan.new)
-        if outcome.errors:
-            self.had_errors = True
-            messagebox.showwarning(title, message, parent=self.root)
         self.show_overview()
-        self.overview_panel.select(plan.new)
-        self.status.set(message.split("\n")[0])
-        if outcome.gamelist_names_old:  # its paths name the old folder: written anew, they name the new one
-            self.write_gamelist(root / plan.new)
+        self.overview_panel.select(old)
+        new = new.strip()
+        self.status.set(tr("rename.planned", old=old, new=new) if new and new != old else
+                        tr("rename.taken_back", old=old))
 
     def merge_platforms(self, source: str, target: str) -> None:
-        """Checks in the background, asks with everything the merge does, then moves files and entries."""
-        from workbench_db import merge_plan, run_merge
+        """j on the target: plans that source goes into target in the golden copy; both are analysed as one
+        platform from now on. The collection is not changed; j on source takes it back."""
+        from workbench_db import plan_merge
 
-        root = self.collection_root
-
-        def planned(plan, error) -> None:
-            self.status.set("")
-            if error is not None:
-                messagebox.showerror(tr("merge.title"), error, parent=self.root)
-                return
-            if plan.problem:
-                messagebox.showinfo(tr("merge.title"), plan.problem, parent=self.root)
-                return
-            if not messagebox.askyesno(tr("merge.title"), plan.message(), icon="warning", default="no",
-                                       parent=self.root):
-                self.status.set(tr("merge.cancelled"))
-                return
-            self._in_background(lambda report: run_merge(plan, lambda done, total: report(
-                tr("merge.progress", done=done, total=total), done, total)),
-                lambda outcome, error: merged(plan, outcome, error), writing=True)
-
-        def merged(plan, outcome, error) -> None:
-            if error is not None:
-                self.had_errors = True
-                messagebox.showerror(tr("merge.title"), error, parent=self.root)
-                self.show_overview()
-                return
-            message = outcome.message(source, target)
-            if outcome.errors:
-                self.had_errors = True
-                messagebox.showwarning(tr("merge.title"), message, parent=self.root)
-            else:
-                messagebox.showinfo(tr("merge.title"), message, parent=self.root)
-            self.show_overview()
-            self.status.set(message.split("\n")[0])
-            if plan.kept_gamelists:  # the information of both is in the database: one gamelist.xml for the target
-                self.write_gamelist(root / target)
-
-        self._in_background(lambda report: merge_plan(root, root / source, root / target, lambda done, total: report(
-            tr("merge.checking", done=done, total=total), done, total)), planned)
+        problem = plan_merge(self.collection_root, source, target)
+        if problem:
+            messagebox.showinfo(tr("merge.title"), problem, parent=self.root)
+            return
+        self.show_overview()
+        self.overview_panel.select(target)
+        self.status.set(tr("merge.planned", source=source, target=target))
 
     def toggle_settings(self) -> str:
         """Settings... and s open the settings in place of the list, and a second time close them."""

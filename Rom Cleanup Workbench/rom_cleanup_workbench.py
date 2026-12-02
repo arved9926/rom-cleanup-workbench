@@ -1169,12 +1169,48 @@ def _entry_from_facts(directory: Path, facts: FileFacts, config: Config) -> Entr
 
 def decide(directory: Path, facts: list[FileFacts], config: Config) -> list[GroupResult]:
     """Applies the rules to the facts of a folder; reads no ZIP again."""
+    return decide_parts([(directory, facts)], config)
+
+
+def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config) -> list[GroupResult]:
+    """Applies the rules to the facts of several folders at once, as one platform: a planned merge
+    (famicom into nes) finds the duplicates across the folders. Each entry keeps the path of its folder."""
     groups: dict[str, list[Entry]] = {}
-    for item in facts:
-        entry = _entry_from_facts(directory, item, config)
-        groups.setdefault(game_key(entry.game), []).append(entry)
+    seen: dict[str, tuple[Path, FileFacts]] = {}  # name -> the first folder's file of that name
+    for directory, facts in parts:
+        for item in facts:
+            entry = _entry_from_facts(directory, item, config)
+            first = seen.setdefault(item.name.casefold(), (directory, item))
+            if first[0] != directory and not _same_file(first[0] / first[1].name, first[1], entry.path, item):
+                # Same name, other content: in the golden copy it gets "[folder]" in its name (as merging
+                # did in 0.24), and the rules treat it so: "Gradius (Japan) [famicom].nes" ties with the other.
+                entry.tags.append(directory.name)
+                entry.tag_groups.append([directory.name])
+            groups.setdefault(game_key(entry.game), []).append(entry)
     results = [analyze_group(entries, config) for entries in groups.values()]
     return sorted(results, key=lambda result: result.title.casefold())
+
+
+def _same_file(first: Path, first_facts: FileFacts, second: Path, second_facts: FileFacts) -> bool:
+    """Two files of the same name in two folders of a planned merge: the same content?"""
+    if first_facts.size != second_facts.size:
+        return False
+    if first_facts.sha256 and second_facts.sha256:
+        return first_facts.sha256 == second_facts.sha256
+    if first_facts.is_zip and first_facts.members is not None and second_facts.members is not None:
+        return [(member.name, member.sha256) for member in first_facts.members] == \
+            [(member.name, member.sha256) for member in second_facts.members]
+    digests = []
+    for path in (first, second):
+        digest = hashlib.sha256()
+        try:
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+        except OSError:
+            return False
+        digests.append(digest.hexdigest())
+    return digests[0] == digests[1]
 
 
 def known_checksums(results: list[GroupResult]) -> dict[str, str]:
