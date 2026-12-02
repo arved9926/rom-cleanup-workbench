@@ -530,6 +530,11 @@ _EN = {
     "keys.system": "which system the platform holds (by hand)",
     "keys.normalize": "plan to merge the folders of one system (genesis and md)",
     "keys.export": "export the golden copy for a target system into Targets",
+    "overview.subfolder_off": "not integrated",
+    "subfolder.integrated": "{folder} goes into {target}: its games are analysed with it and reach the golden copy. j takes it back.",
+    "subfolder.left_out": "{folder} is left out: its games do not reach the golden copy. j integrates it again.",
+    "subfolder.scanning": "Scanning {folder}: {done} of {total} files",
+    "subfolder.only_j": "{folder} is a collection subfolder: j integrates it into its platform or leaves it out; Enter opens its platform.",
 }
 
 _DE = {
@@ -1039,6 +1044,11 @@ _DE = {
     "keys.system": "welches System die Plattform enthält (von Hand)",
     "keys.normalize": "planen, dass die Ordner eines Systems in einem aufgehen (genesis und md)",
     "keys.export": "die Golden Copy für ein Zielsystem nach Targets exportieren",
+    "overview.subfolder_off": "nicht eingegliedert",
+    "subfolder.integrated": "{folder} geht in {target} auf: Seine Spiele werden mit analysiert und kommen in die Golden Copy. j nimmt das zurück.",
+    "subfolder.left_out": "{folder} bleibt draußen: Seine Spiele kommen nicht in die Golden Copy. j gliedert ihn wieder ein.",
+    "subfolder.scanning": "Scanne {folder}: {done} von {total} Dateien",
+    "subfolder.only_j": "{folder} ist ein Sammlungs-Unterordner: j gliedert ihn in seine Plattform ein oder lässt ihn draußen; Enter öffnet seine Plattform.",
 }
 
 _IT = {
@@ -1548,6 +1558,11 @@ _IT = {
     "keys.system": "quale sistema contiene la piattaforma (a mano)",
     "keys.normalize": "pianifica di unire le cartelle di un sistema (genesis e md)",
     "keys.export": "esporta la copia master per un sistema di destinazione in Targets",
+    "overview.subfolder_off": "non integrata",
+    "subfolder.integrated": "{folder} confluisce in {target}: i suoi giochi vengono analizzati insieme e arrivano nella copia master. j lo annulla.",
+    "subfolder.left_out": "{folder} resta fuori: i suoi giochi non arrivano nella copia master. j la integra di nuovo.",
+    "subfolder.scanning": "Scansione di {folder}: {done} di {total} file",
+    "subfolder.only_j": "{folder} è una sottocartella di raccolta: j la integra nella sua piattaforma o la lascia fuori; Invio apre la sua piattaforma.",
 }
 
 _ES = {
@@ -2055,6 +2070,11 @@ _ES = {
     "keys.system": "qué sistema contiene la plataforma (a mano)",
     "keys.normalize": "planificar unir las carpetas de un sistema (genesis y md)",
     "keys.export": "exportar la copia maestra para un sistema de destino a Targets",
+    "overview.subfolder_off": "no integrada",
+    "subfolder.integrated": "{folder} pasa a {target}: sus juegos se analizan juntos y llegan a la copia maestra. j lo deshace.",
+    "subfolder.left_out": "{folder} queda fuera: sus juegos no llegan a la copia maestra. j la integra de nuevo.",
+    "subfolder.scanning": "Escaneando {folder}: {done} de {total} archivos",
+    "subfolder.only_j": "{folder} es una subcarpeta de colección: j la integra en su plataforma o la deja fuera; Intro abre su plataforma.",
 }
 
 _FR = {
@@ -2564,6 +2584,11 @@ _FR = {
     "keys.system": "quel système contient la plateforme (à la main)",
     "keys.normalize": "prévoir de fusionner les dossiers d'un système (genesis et md)",
     "keys.export": "exporter la copie de référence pour un système cible dans Targets",
+    "overview.subfolder_off": "non intégré",
+    "subfolder.integrated": "{folder} rejoint {target} : ses jeux sont analysés avec et arrivent dans la copie de référence. j l'annule.",
+    "subfolder.left_out": "{folder} reste à part : ses jeux n'arrivent pas dans la copie de référence. j l'intègre à nouveau.",
+    "subfolder.scanning": "Analyse de {folder} : {done} sur {total} fichiers",
+    "subfolder.only_j": "{folder} est un sous-dossier de collection : j l'intègre à sa plateforme ou le laisse à part ; Entrée ouvre sa plateforme.",
 }
 
 _JA = {
@@ -3071,6 +3096,11 @@ _JA = {
     "keys.system": "プラットフォームのシステムを手で指定",
     "keys.normalize": "同じシステムのフォルダーの統合を計画 (genesis と md)",
     "keys.export": "ゴールデンコピーをターゲットシステム向けに Targets へエクスポート",
+    "overview.subfolder_off": "未統合",
+    "subfolder.integrated": "{folder} を {target} に統合します: ゲームは一緒に分析され、ゴールデンコピーに入ります。j で取り消します。",
+    "subfolder.left_out": "{folder} は除外されます: ゲームはゴールデンコピーに入りません。j で再び統合します。",
+    "subfolder.scanning": "{folder} をスキャン中: {total} 件中 {done} 件のファイル",
+    "subfolder.only_j": "{folder} はコレクションのサブフォルダーです: j でプラットフォームに統合または除外し、Enter でそのプラットフォームを開きます。",
 }
 
 LANGUAGES = {"en": _EN, "de": _DE, "it": _IT, "es": _ES, "fr": _FR, "ja": _JA}

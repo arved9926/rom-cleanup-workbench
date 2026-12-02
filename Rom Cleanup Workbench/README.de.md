@@ -309,6 +309,13 @@ Vorher plant das Programm im Hintergrund und fragt einmal: wohin, wie viele Date
 - In der Golden Copy landen beide in einem Ordner mit dem Standard-Namen des Ziels und einer gemeinsamen `gamelist.xml`. Eine Datei, die beide Ordner behalten, bekommt beim eingegliederten den Ordnernamen angehängt: `Zelda (USA) [famicom].nes`. Von einer markierten Kopie derselben Datei übernimmt der Eintrag fehlende Informationen und Medien; von Favorit, Spielzeit und Spielzähler gilt der größere Wert.
 - Es gelten die eigenen Einstellungen des Ziels.
 
+**Sammlungen in Unterordnern.** Manche Plattform-Ordner enthalten Unterordner mit einer eigenen Spielesammlung, etwa `famicom/# PT-BR #` (übersetzte Spiele) oder `famicom/top100` (`001 - Super Mario Bros. 3 (USA).zip` …). Als solche gilt ein Unterordner mit mindestens zwei verschiedenen Spielen, deren Dateien von der Art der Plattform sind (ihre ROM-Endungen, ZIP oder 7z); Medienordner wie `images` und Spielordner wie `Game.pc` oder ein Spiel auf mehreren Discs zählen nicht.
+
+- Die Übersicht zeigt sie eingerückt unter ihrer Plattform, zuerst mit `(nicht eingegliedert)`. So bleiben sie aus der Golden Copy draußen.
+- `j` auf einem solchen Unterordner gliedert ihn in seine Plattform ein und scannt ihn sofort; die Zeile zeigt dann `top100  → famicom`. Ein zweites `j` lässt ihn wieder draußen. `Enter` öffnet die Plattform; `n`, `t` und `F2` gelten für Unterordner nicht.
+- Eingegliedert werden seine Spiele zusammen mit denen der Plattform analysiert, wie bei `j` zwischen zwei Plattformen: Dieselbe Datei im Unterordner und in der Plattform wird im Unterordner markiert. In der Golden Copy landen sie im Ordner der Plattform; geht die Plattform selbst in einer anderen auf, gehen ihre Unterordner mit.
+- Sind die Dateien eines Unterordners fortlaufend nummeriert (`001`, `002`, `003` … ohne Lücke), fällt die Nummer in der Golden Copy weg: `001 - Super Mario Bros. 3 (USA).zip` wird `Super Mario Bros. 3 (USA).zip`, und beim Vergleich zählt sie nicht. Sonst bleibt sie, etwa bei `1943 - The Battle of Midway (U) (PT-BR).zip`.
+
 **Aus einer anderen Sammlung ergänzen.** `i` (oder `Ergänzen...`) in der Übersicht liest die `gamelist.xml` eines anderen `roms`-Ordners, etwa einer zweiten Sammlung oder eines alten gescrapten Bestands, und füllt damit, was hier fehlt. Den anderen Ordner wählst du mit der gewohnten Ordnerwahl; er wird nur gelesen, nie verändert.
 
 - **Plattformen** gehören zusammen, wenn ihre Ordner gleich heißen (Groß- und Kleinschreibung zählen nicht) oder gängige andere Namen desselben Systems tragen, etwa `genesis` und `megadrive`, `a2600` und `atari2600`, `tg16` und `pcengine`. Ordner ohne Partner nennt die Frage.

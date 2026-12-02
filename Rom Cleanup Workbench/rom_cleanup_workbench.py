@@ -743,6 +743,8 @@ def _sort_key(entry: Entry, config: Config):
         not has_leading_number(entry.game),
         len(config.version_key(entry.tags)),
         entry.is_zip != config.prefer_zip,  # the preferred form first (prefer_zip)
+        # The platform's own file before the copy in an integrated collection subfolder (famicom/top100).
+        len(entry.path.parts),
         entry.path.name.casefold(),
     )
 
@@ -1172,14 +1174,18 @@ def decide(directory: Path, facts: list[FileFacts], config: Config) -> list[Grou
     return decide_parts([(directory, facts)], config)
 
 
-def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config) -> list[GroupResult]:
+def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnumbered=()) -> list[GroupResult]:
     """Applies the rules to the facts of several folders at once, as one platform: a planned merge
-    (famicom into nes) finds the duplicates across the folders. Each entry keeps the path of its folder."""
+    (famicom into nes) finds the duplicates across the folders. Each entry keeps the path of its folder.
+    unnumbered: folders numbered through (a "top 100" collection subfolder): the number in front of a name
+    is no part of it there, it neither wins a tie nor reaches the golden copy."""
     groups: dict[str, list[Entry]] = {}
     seen: dict[str, tuple[Path, FileFacts]] = {}  # name -> the first folder's file of that name
     for directory, facts in parts:
         for item in facts:
             entry = _entry_from_facts(directory, item, config)
+            if directory in unnumbered:
+                entry.game = _FILE_NUMBER_RE.sub("", entry.game, count=1)
             first = seen.setdefault(item.name.casefold(), (directory, item))
             if first[0] != directory and not _same_file(first[0] / first[1].name, first[1], entry.path, item):
                 # Same name, other content: in the golden copy it gets "[folder]" in its name (as merging

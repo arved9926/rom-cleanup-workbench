@@ -820,7 +820,7 @@ class OverviewPanel:
         from workbench_db import sort_rows
 
         rows = [row for row in self.rows.values() if (row.has_games or row.sources or not self.hide_empty.get())
-                and not getattr(row, "merged_into", None)]
+                and not getattr(row, "merged_into", None) and not getattr(row, "parent", None)]
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
     def sort_by(self, column: str) -> None:
@@ -861,11 +861,12 @@ class OverviewPanel:
                 self._group_of[row.folder] = group
                 self.tree.insert(group, "end", row.folder, text=self._label(row), values=self._values(row),
                                  tags=self._tags(row), open=True)
-                for source in getattr(row, "sources", None) or ():  # the folders that go into it
-                    if source in self.rows:
-                        self._group_of[source] = group
-                        self.tree.insert(row.folder, "end", source, text=self._label(self.rows[source]),
-                                         values=self._values(self.rows[source]), tags=self._tags(self.rows[source]))
+                from workbench_db import rows_below
+
+                for below in rows_below(row, self.rows):  # folders that go into it, collection subfolders
+                    self._group_of[below.folder] = group
+                    self.tree.insert(row.folder, "end", below.folder, text=self._label(below),
+                                     values=self._values(below), tags=self._tags(below))
         visible = [row for _label, rows in grouped for row in rows]  # in the order shown
         # A line above the total, as between the games of the list.
         self.tree.insert("", "end", self._LINE, text=_LINE_TEXT, values=(_LINE_TEXT,) * len(self._COLUMNS),
@@ -903,6 +904,10 @@ class OverviewPanel:
     def _label(row) -> str:
         """The folder's name; the system it holds after an arrow where the name is another (SFC → snes);
         a star for own settings."""
+        if getattr(row, "parent", None):
+            from workbench_db import subfolder_label
+
+            return subfolder_label(row)
         target = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
         return row.folder + (f"  → {target}" if target else "") + (" *" if row.has_own_config else "")
 
@@ -1026,6 +1031,8 @@ class OverviewPanel:
         if self.rows[folder].state == "no_games":  # never scanned, never opened
             self.window.status.set(tr("overview.no_games_locked", platform=folder))
             return
+        if self.rows[folder].parent:  # a collection subfolder: its platform opens (with it, if integrated)
+            folder = self.rows[folder].merged_into or self.rows[folder].parent
         self.window.open_platform(folder, rescan=rescan, full=full)
 
     def toggle_no_games(self) -> None:
@@ -1034,6 +1041,9 @@ class OverviewPanel:
 
         folder = self.selected()
         if folder is None or (self.window._batch is not None or self.window._busy is not None):
+            return
+        if self.rows[folder].parent:
+            self.window.status.set(tr("subfolder.only_j", folder=folder))
             return
         self.rows[folder] = toggle_no_games(self.window.collection_root, folder, self.window.config_loader())
         self._fill()
@@ -2755,6 +2765,9 @@ class ReviewWindow:
         folder = self.overview_panel.selected()
         if folder is None:
             return
+        if self._merge_source is None and getattr(self.overview_panel.rows.get(folder), "parent", None):
+            self._integrate(folder)  # a collection subfolder: into its platform, or left out again
+            return
         if self._merge_source is None:
             row = self.overview_panel.rows.get(folder)
             if getattr(row, "merged_into", None):  # j on a folder that goes into another: taken back
@@ -2771,6 +2784,26 @@ class ReviewWindow:
         source, self._merge_source = self._merge_source, None
         self.merge_platforms(source, folder)
 
+    def _integrate(self, folder: str) -> None:
+        """j on a collection subfolder: it goes into its platform and is scanned (in the background), or it is
+        left out of the golden copy again."""
+        from workbench_db import integrate_subfolder
+
+        root = self.collection_root
+
+        def done(target, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                messagebox.showerror(tr("merge.title"), error, parent=self.root)
+                return
+            self.show_overview()
+            self.overview_panel.select(folder)
+            self.status.set(tr("subfolder.integrated", folder=folder, target=target) if target
+                            else tr("subfolder.left_out", folder=folder))
+
+        self._in_background(lambda report: integrate_subfolder(root, folder, lambda done, total: report(
+            tr("subfolder.scanning", folder=folder, done=done, total=total), done, total)), done)
+
     def _system_key(self) -> None:
         """t in the overview: which system the highlighted platform holds, by hand."""
         from workbench_db import assign_system
@@ -2782,6 +2815,9 @@ class ReviewWindow:
             return
         self._merge_source = None
         row = self.overview_panel.rows[folder]
+        if getattr(row, "parent", None):
+            self.status.set(tr("subfolder.only_j", folder=folder))
+            return
         now = getattr(row, "system", None) or tr("system.none")
         ok, name = self.ask("question", tr("system.title"), tr("system.prompt", platform=folder, now=now),
                             (("dialog.ok", True), ("settings.cancel", False)), True,
@@ -2912,6 +2948,9 @@ class ReviewWindow:
         self._merge_source = None
         title = tr("rename.title")
         row = self.overview_panel.rows.get(old)
+        if getattr(row, "parent", None):
+            self.status.set(tr("subfolder.only_j", folder=old))
+            return
         if getattr(row, "system", None):
             messagebox.showinfo(title, tr("rename.has_system", folder=old, system=row.system), parent=self.root)
             return

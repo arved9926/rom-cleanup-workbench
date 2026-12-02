@@ -9883,6 +9883,122 @@ class KnownWritePathsTests(OverviewWindowBase):
         self.assertFalse(hasattr(workbench_db, "write_all_gamelists"))
 
 
+class CollectionSubfolderTests(OverviewWindowBase):
+    """Collection subfolders (famicom/# PT-BR #, famicom/top100): left out until j integrates them into their
+    platform; a numbering that counts through loses its numbers in the golden copy."""
+
+    def setUp(self):
+        super().setUp()
+        (self.roms / "famicom").mkdir()
+        for folder in ("# PT-BR #", "top100", "images", "Game.pc"):
+            (self.roms / "famicom" / folder).mkdir()
+        self.write("famicom", "Contra (Japan).nes", b"contra")
+        self.write("famicom", "# PT-BR #/1943 - The Battle of Midway (U) (PT-BR).nes", b"1943")
+        self.write("famicom", "# PT-BR #/Abadox (U) (PT-BR).nes", b"abadox")
+        for number, (name, data) in enumerate([("Super Mario Bros. 3 (USA)", b"smb3"), ("Contra (Japan)", b"contra"),
+                                               ("Metroid (USA)", b"metroid")], 1):
+            self.write("famicom", f"top100/{number:03d} - {name}.nes", data)
+        self.write("famicom", "images/Contra (Japan)-image.png", b"png")
+        self.write("famicom", "Game.pc/run.bat", b"r")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+
+    def rows(self):
+        import workbench_db
+
+        return {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+
+    def golden(self):
+        import workbench_golden
+
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        self.assertEqual(outcome.errors, [])
+        folder = self.repository.folder / "Golden Copy" / "nes"
+        return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
+                      and path.suffix == ".nes")
+
+    def test_subfolders_are_found_and_left_out_at_first(self):
+        import workbench_db
+
+        self.assertEqual(workbench_db.collection_subfolders(self.roms / "famicom"), ["# PT-BR #", "top100"])
+        rows = self.rows()
+        self.assertEqual((rows["famicom/top100"].parent, rows["famicom/top100"].merged_into), ("famicom", None))
+        self.assertEqual(rows["famicom"].games, 1)
+        before = CollectionSnapshot(self.roms)
+        self.assertEqual(self.golden(), ["Contra (Japan).nes"])
+        assert_collection_unchanged(self, before)
+
+    def test_j_integrates_and_a_numbering_that_counts_through_goes(self):
+        import workbench_db
+
+        before = CollectionSnapshot(self.roms)
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/top100"), "famicom")
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/# PT-BR #"), "famicom")
+        rows = self.rows()
+        self.assertEqual((rows["famicom"].games, rows["famicom/top100"].merged_into), (5, "famicom"))
+        results = workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)
+        contra = next(result for result in results if result.title == "Contra")
+        self.assertEqual([entry.path.parent.name for entry in contra.marked], ["top100"])  # its own copy stays
+        # top100 counts 001, 002, 003: the numbers go; "1943 - The Battle of Midway" keeps its number.
+        self.assertEqual(self.golden(), ["1943 - The Battle of Midway (U) (PT-BR).nes", "Abadox (U) (PT-BR).nes",
+                                         "Contra (Japan).nes", "Metroid (USA).nes", "Super Mario Bros. 3 (USA).nes"])
+        assert_collection_unchanged(self, before)
+        self.assertIsNone(workbench_db.integrate_subfolder(self.roms, "famicom/top100"))  # j again: left out
+        self.assertEqual(self.golden(), ["1943 - The Battle of Midway (U) (PT-BR).nes", "Abadox (U) (PT-BR).nes",
+                                         "Contra (Japan).nes"])
+
+    def test_subfolders_follow_their_platform_into_a_merge(self):
+        import workbench_db
+
+        workbench_db.integrate_subfolder(self.roms, "famicom/top100")
+        workbench_db.plan_merge(self.roms, "famicom", "nes")
+        self.assertEqual(self.rows()["famicom/top100"].merged_into, "nes")
+        workbench_db.unplan_merge(self.roms, "famicom")
+        self.assertEqual(self.rows()["famicom/top100"].merged_into, "famicom")
+
+    def test_consecutive_numbers(self):
+        import workbench_golden
+
+        self.assertTrue(workbench_golden.consecutive_numbers(["001 - A.zip", "002 - B.zip", "003 - C.zip"]))
+        self.assertFalse(workbench_golden.consecutive_numbers(["1943 - A.zip", "B.zip", "C.zip"]))
+        self.assertFalse(workbench_golden.consecutive_numbers(["001 - A.zip", "005 - B.zip", "009 - C.zip"]))
+
+    def test_j_in_the_window_on_a_subfolder(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        self.assertEqual(panel.tree.parent("famicom/top100"), "famicom")
+        self.assertEqual(panel.tree.item("famicom/top100", "text"), "top100  (not integrated)")
+        panel.tree.selection_set("famicom/top100")
+        window._merge_key()
+        self.finish(window)
+        self.assertEqual(window.status.get(), "famicom/top100 goes into famicom: its games are analysed with it and "
+                                              "reach the golden copy. j takes it back.")
+        self.assertEqual(window.overview_panel.tree.item("famicom/top100", "text"), "top100  → famicom")
+        window.overview_panel.tree.selection_set("famicom/top100")
+        window._system_key()
+        self.assertIn("is a collection subfolder", window.status.get())
+
+
+class CollectionSubfolderTerminalTests(OverviewTerminalBase):
+
+    async def test_j_in_the_terminal_on_a_subfolder(self):
+        sub = self.roms / "nes" / "top100"
+        sub.mkdir()
+        for number, name in enumerate(["A (USA)", "B (USA)", "C (USA)"], 1):
+            (sub / f"{number:03d} - {name}.nes").write_bytes(name.encode())
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  (not integrated)")
+            table = app.screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("nes/top100"))
+            await pilot.press("j")
+            await self.settle(app, pilot)
+            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  → nes")
+
+
 class GameRepositoryTests(unittest.TestCase):
     """Step 1 of the golden copy: the database lives in the game repository, the collection is only read."""
 
