@@ -1889,8 +1889,20 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
                                   rows))
         for row, subfolders in zip(list(rows), found):
             for name in subfolders:
-                rows.append(_subfolder_row(collection, Path(root) / row.folder / name, row, config))
+                directory = Path(root) / row.folder / name
+                _join_same_name(collection, directory, row.folder)
+                rows.append(_subfolder_row(collection, directory, row, config))
         return rows
+
+
+def _join_same_name(collection: "Collection", directory: Path, platform: str) -> None:
+    """A subfolder named like its platform (mame/MAME, left over from moving one folder into the other)
+    is no collection of its own: it goes into its platform by itself, unless j took it out."""
+    key = collection.key(directory)
+    if (directory.name.casefold() != Path(platform).name.casefold() or collection.merge_target(key)
+            or collection.is_apart(key)):
+        return
+    collection.plan_merge(key, collection.merge_target(platform) or platform)
 
 
 def join_systems(collection: "Collection", folders, family: str, has_games=None) -> list[tuple[str, str]]:
@@ -1980,6 +1992,7 @@ def integrate_subfolder(root: Path, key: str, progress=None) -> str | None:
     with Collection(root) as collection:
         if collection.merge_target(key):
             collection.plan_merge(key, None)
+            collection.set_apart(key, True)  # stays out, also where it would go in by itself
             return None
         parent = key.rsplit("/", 1)[0]
         target = collection.merge_target(parent) or parent

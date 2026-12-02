@@ -317,6 +317,7 @@ Vorher plant das Programm im Hintergrund und fragt einmal: wohin, wie viele Date
 
 - Die Übersicht zeigt sie eingerückt unter ihrer Plattform, zuerst mit `(nicht eingegliedert)`. So bleiben sie aus der Golden Copy draußen.
 - `j` auf einem solchen Unterordner gliedert ihn in seine Plattform ein und scannt ihn sofort; die Zeile zeigt dann `top100  → famicom`. Ein zweites `j` lässt ihn wieder draußen. `Enter` öffnet die Plattform; `n`, `t` und `F2` gelten für Unterordner nicht.
+- Ein Unterordner, der wie seine Plattform heißt, nur in anderer Schreibweise (etwa `mame/MAME`, nach dem Verschieben des einen Ordners in den anderen), ist keine eigene Sammlung: Er geht von selbst in seine Plattform ein. Die Plattform zeigt dann `nicht gescannt`, bis du sie öffnest oder mit `r` scannst. `j` nimmt ihn heraus, und er bleibt draußen, bis ein neues `j` ihn wieder eingliedert.
 - Eingegliedert werden seine Spiele zusammen mit denen der Plattform analysiert, wie bei `j` zwischen zwei Plattformen: Dieselbe Datei im Unterordner und in der Plattform wird im Unterordner markiert. In der Golden Copy landen sie im Ordner der Plattform; geht die Plattform selbst in einer anderen auf, gehen ihre Unterordner mit.
 - Sind die Dateien eines Unterordners fortlaufend nummeriert (`001`, `002`, `003` … ohne Lücke), fällt die Nummer in der Golden Copy weg: `001 - Super Mario Bros. 3 (USA).zip` wird `Super Mario Bros. 3 (USA).zip`, und beim Vergleich zählt sie nicht. Sonst bleibt sie, etwa bei `1943 - The Battle of Midway (U) (PT-BR).zip`.
 
