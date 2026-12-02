@@ -1882,6 +1882,18 @@ class OverviewWindowTests(OverviewWindowBase):
         row = next(row for row in workbench_db.overview(self.roms, self.config) if row.folder == "nes")
         self.assertEqual((row.state, row.has_own_config), ("not_scanned", False))
 
+    def test_a_folder_in_another_spelling_is_gone(self):
+        import workbench_db
+
+        self.fill()
+        workbench_db.scan_all(self.roms)
+        with workbench_db.Collection(self.roms) as collection:
+            collection.plan_merge("NES", "snes")  # NES was moved into nes on Linux; Windows finds nes for it
+            collection.plan_merge("nes/Hacks", "snes")  # a subfolder that is not there
+            self.assertEqual(sorted(collection.forget_missing()), ["NES", "nes/Hacks"])
+            self.assertEqual(collection.members("snes"), ["snes"])
+            self.assertIsNotNone(collection.platform("nes").last_scan)  # the real one stays
+
     def test_nothing_is_dropped_while_the_roms_folder_is_out_of_reach(self):
         import workbench_db
 
