@@ -776,10 +776,13 @@ class OverviewPanel:
                              ("overview.scan", self.scan),
                              ("overview.scan_all", window.scan_all), ("overview.merge", window._merge_key),
                              ("overview.rename", window._rename_key),
-                             ("overview.enrich", window._enrich_key), ("export.button", window._export_key)):
+                             ("overview.enrich", window._enrich_key), ("golden.button", window.confirm_delete),
+                             ("export.button", window._export_key)):
             button = ttk.Button(self.controls, text=tr(key), command=command)
             self.controls.add(button)
             self.buttons.append(button)
+        self.golden_button, self.export_button = self.buttons[-2:]
+        self.refresh_export()
 
         self.sort_column, self.sort_descending = load_overview_sort(window.settings_path)
         self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
@@ -1065,6 +1068,15 @@ class OverviewPanel:
         for widget in self.buttons + [self.full_box]:
             widget.state(["disabled"] if scanning else ["!disabled"])
         self.controls.show(self.cancel_button, scanning)
+        if not scanning:
+            self.refresh_export()
+
+    def refresh_export(self) -> None:
+        """Export... stays grey until the golden copy has been made: it is what Export copies."""
+        from workbench_golden import golden_built
+
+        if not golden_built(self.window.collection_root):
+            self.export_button.state(["disabled"])
 
 
 def _count(value) -> str:
@@ -1305,6 +1317,8 @@ class ReviewWindow:
             return
         if self.overview_panel is not None and (self._questions or self.folder_panel is not None):
             return
+        if self._busy is not None or self._batch is not None:
+            return  # nothing else while work runs in the background
         known = known_repositories(self.settings_path) if self.config_loader is not None else []
         if len(known) >= 2:
             answer = self.ask("question", tr("repository.switch_title"), tr("repository.switch_question"),
@@ -1500,6 +1514,7 @@ class ReviewWindow:
                 answer.put(("error", str(error) or type(error).__name__))
 
         panel.set_scanning(True)
+        self._refresh_locks()
         self.progress_bar.configure(value=0, maximum=1)
         self.progress_bar.place(in_=panel.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
         self.progress_bar.lift()
@@ -1532,6 +1547,7 @@ class ReviewWindow:
             return
         self._batch = None
         self.progress_bar.place_forget()
+        self._refresh_locks()
         self._enable_gc_when_idle()
         self.show_overview()
         if state["only"] is not None and self.overview_panel is not None:
@@ -1782,9 +1798,7 @@ class ReviewWindow:
         self.status_label.pack(side="bottom", fill="x")
         self.status_label.bind("<Configure>", lambda event: self.status_label.configure(wraplength=event.width - 16))
         # No Close button: Esc or q close the window (in a platform of a collection: twice).
-        # "Clean up": Besides deleting, the button also confirms the suspected save files.
-        proceed = ttk.Button(bottom, text=tr("window.button.proceed"), command=self.confirm_delete)
-        proceed.pack(side="right")
+        # The golden copy is made in the overview (Golden Copy... or F12), not here.
         reanalyze = self.reanalyze_button = ttk.Button(bottom, text=tr("window.button.reanalyze"),
                                                        command=self.reanalyze)
         reanalyze.pack(side="right", padx=8)
@@ -1801,7 +1815,7 @@ class ReviewWindow:
         self._bind_search_entry()
         self.bottom_row = bottom
         # Everything that acts on the file list; locked while the settings take its place.
-        self._list_controls = [proceed, reanalyze, folder, self.search_entry]
+        self._list_controls = [reanalyze, folder, self.search_entry]
 
         # Above the green row, so that it stays the second-to-last row of the window.
         options = ttk.Frame(self.root, padding=(8, 8, 8, 0))
@@ -2658,13 +2672,13 @@ class ReviewWindow:
         if banner:
             banner_label = tk.Label(self.root, text=banner, bg="#b00020", fg="white", pady=6,
                                     font=("TkDefaultFont", 11, "bold"))
-            banner_label.place(in_=self.middle, relx=0, rely=0, relwidth=1, anchor="nw")
-            banner_label.lift()
+            banner_label.pack(before=self.middle, fill="x")  # above the overview, covering nothing
         self._busy = "writing" if writing else "reading"
         panel = self.overview_panel
         widgets = (panel.buttons + [panel.full_box]) if panel is not None else []
         for widget in widgets:
             widget.state(["disabled"])
+        self._refresh_locks()  # Folder... too
         bar = self.bottom_progress
         bar.configure(mode="indeterminate", value=0, maximum=100)
         bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
@@ -2701,6 +2715,9 @@ class ReviewWindow:
             for widget in widgets:
                 if widget.winfo_exists():
                     widget.state(["!disabled"])
+            if panel is not None and panel.frame.winfo_exists():
+                panel.refresh_export()
+            self._refresh_locks()
             self._enable_gc_when_idle()
             finished(result, error)
 
@@ -2909,7 +2926,12 @@ class ReviewWindow:
         """b or Export... in the overview: the target system, then the dry run asks."""
         from workbench_platforms import BACKENDS
 
+        from workbench_golden import golden_built, golden_folder
+
         if not self._overview_keys_work() or self._batch is not None or self._busy is not None:
+            return
+        if not golden_built(self.collection_root):
+            self.status.set(tr("export.no_golden", golden=golden_folder(self.collection_root)))
             return
         self._merge_source = None
         backend = self.ask("question", tr("export.title"), tr("export.choose_backend"),
@@ -3281,7 +3303,8 @@ class ReviewWindow:
             widget.state(["disabled"] if locked else ["!disabled"])
         self.settings_button.state(["disabled"] if self._questions or self.folder_panel or self.overview_panel
                                    else ["!disabled"])
-        self.folder_button.state(["disabled"] if self._questions or self.folder_panel or self.settings_panel
+        busy = self._busy is not None or self._batch is not None  # Enrich, F12, a scan in the background
+        self.folder_button.state(["disabled"] if self._questions or self.folder_panel or self.settings_panel or busy
                                  else ["!disabled"])
 
     def run(self) -> int:

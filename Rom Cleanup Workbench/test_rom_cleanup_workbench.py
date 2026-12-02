@@ -2202,7 +2202,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
                 await self.settle(app, pilot)
                 row = app.screen.query_one("#overview-buttons")
                 shown = [widget for widget in row.children if widget.display]
-                self.assertEqual(len(shown), 9)  # seven buttons and two switches; Cancel only while scanning
+                self.assertEqual(len(shown), 10)  # eight buttons and two switches; Cancel only while scanning
                 for widget in shown:
                     region = widget.region
                     self.assertGreaterEqual(region.x, row.region.x, (width, widget.id))
@@ -4041,7 +4041,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Title (Japan).bin")
         window = self.open_window()
         texts = [widget.cget("text") for widget in window.bottom_row.pack_slaves()]
-        self.assertIn("Bereinigen...", texts)
+        self.assertNotIn("Bereinigen...", texts)  # the golden copy is made in the overview
         self.assertIn("Dateinamen filtern:", texts)
         self.assertEqual(window.tree.heading("hint", "text"), "Hinweis")
         self.assertIn("Zum Löschen: 1 Datei(en)", window.status.get())
@@ -4058,10 +4058,10 @@ class ReviewWindowTests(RedundanzTestCase):
                 self.assertEqual(window.tree.item("g0", "text"), "Title")
                 window.root.destroy()
 
-    def test_delete_button_is_called_clean_up_and_there_is_no_close_button(self):
+    def test_there_is_no_clean_up_button_and_no_close_button(self):
         window = self.open_window()
         texts = [widget.cget("text") for widget in window.bottom_row.pack_slaves() if widget.winfo_class() == "TButton"]
-        self.assertIn("Clean up...", texts)
+        self.assertNotIn("Clean up...", texts)  # Golden Copy... in the overview
         self.assertNotIn("Delete...", texts)
         self.assertNotIn("Close", texts)  # Esc or q close the window
 
@@ -8261,17 +8261,26 @@ class EnrichTests(OverviewWindowBase):
         def banners():
             return [widget.cget("text") for widget in window.middle.place_slaves() if isinstance(widget, tk.Label)]
 
+        def banners():  # above the overview, not over it
+            return [widget.cget("text") for widget in window.root.pack_slaves() if isinstance(widget, tk.Label)
+                    and widget.cget("text").startswith("Enrich")]
+
         with mock.patch.object(workbench_enrich, "enrich_plan", slow_plan), \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showerror"):
             window.enrich_from(donor)
             window.root.update()
             self.assertEqual(banners(), ["Enrich can take several minutes to hours. Please be patient."])
+            self.assertIn("disabled", window.folder_button.state())  # nothing else meanwhile
+            with mock.patch.object(window, "ask", side_effect=AssertionError("asked")):
+                window.choose_directory()
+            self.assertIsNone(window.folder_panel)
             release.set()
             deadline = time.monotonic() + 10
             while window._busy is not None and time.monotonic() < deadline:
                 window.root.update()
                 time.sleep(0.01)
         self.assertEqual(banners(), [])
+        self.assertNotIn("disabled", window.folder_button.state())
 
     def test_enriching_again_offers_to_discard(self):
         import workbench_db
@@ -10336,6 +10345,48 @@ class ScanInOverviewTests(OverviewWindowBase):
             collection.plan_merge("famicom", "nes")
         finished = workbench_db.scan_all(self.roms, only="famicom")
         self.assertEqual([key for key, _files, _read in finished], ["nes", "famicom"])
+
+
+class GoldenButtonTests(OverviewWindowBase):
+    """Golden Copy... next to Export... in the overview; Export stays grey until the golden copy exists."""
+
+    def test_export_waits_for_the_golden_copy(self):
+        import workbench_db
+
+        self.fill()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        texts = [button.cget("text") for button in panel.buttons]
+        self.assertEqual(texts[-2:], ["Golden Copy...", "Export..."])
+        self.assertIn("disabled", panel.export_button.state())
+        self.assertNotIn("disabled", panel.golden_button.state())
+        with mock.patch.object(window, "ask", side_effect=AssertionError("asked")):
+            window._export_key()  # b does nothing either, but says why
+        self.assertIn("There is no golden copy in", window.status.get())
+        workbench_db.scan_all(self.roms)
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True),                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo"):
+            panel.golden_button.invoke()
+            for _ in range(3):
+                deadline = time.monotonic() + 10
+                while window._busy is not None and time.monotonic() < deadline:
+                    window.root.update()
+                    time.sleep(0.01)
+                window.root.update()
+        self.assertNotIn("disabled", window.overview_panel.export_button.state())
+
+
+class GoldenButtonTerminalTests(OverviewTerminalBase):
+    async def test_export_waits_for_the_golden_copy(self):
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            screen = app.screen
+            self.assertTrue(screen.query_one("#overview-export").disabled)
+            self.assertFalse(screen.query_one("#overview-golden").disabled)
+            (self.repository.folder / "Golden Copy" / "nes").mkdir(parents=True)
+            screen.set_scanning(False)
+            self.assertFalse(screen.query_one("#overview-export").disabled)
 
 
 class ScanInOverviewTerminalTests(OverviewTerminalBase):
