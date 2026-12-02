@@ -450,8 +450,25 @@ class Collection:
         dropped while the roms folder itself cannot be reached (a share that is offline, say)."""
         if not self.root.is_dir():
             return []
-        gone = [folder for (folder,) in self._db.execute("SELECT folder FROM platforms")
-                if not (self.root / folder).is_dir()]
+        listings: dict[Path, set[str]] = {}
+
+        def present(folder: str) -> bool:
+            """By its exact name, part by part: on Windows SFC would otherwise be found as sfc (a folder
+            moved into sfc on Linux), and its files counted twice."""
+            parent = self.root
+            for part in folder.split("/"):
+                if parent not in listings:
+                    try:
+                        with os.scandir(parent) as entries:
+                            listings[parent] = {entry.name for entry in entries if entry.is_dir()}
+                    except OSError:
+                        listings[parent] = set()
+                if part not in listings[parent]:
+                    return False
+                parent = parent / part
+            return True
+
+        gone = [folder for (folder,) in self._db.execute("SELECT folder FROM platforms") if not present(folder)]
         if gone:
             with self._db:  # files, zip members, saves and changes by hand go with it (ON DELETE CASCADE)
                 self._db.executemany("DELETE FROM platforms WHERE folder = ?", [(folder,) for folder in gone])
