@@ -42,10 +42,11 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 11  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 12  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
 # 9: platforms.system; 10: golden_files, golden_platforms (the golden copy);
-# 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection)
+# 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection);
+# 12: platforms.apart (a folder of a system that stays a platform of its own, taken back with j)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -65,7 +66,8 @@ CREATE TABLE IF NOT EXISTS platforms (
     info_points INTEGER,  -- the metadata points of all games together, for the overview (see METADATA_WEIGHTS)
     system TEXT,  -- the system assigned by hand (a standard name of workbench_platforms); NULL: recognized
     merge_into TEXT,  -- planned (j, v): the folder this one goes into in the golden copy; NULL: none
-    golden_name TEXT  -- planned (F2): the folder's name in the golden copy; NULL: by its system or its own
+    golden_name TEXT,  -- planned (F2): the folder's name in the golden copy; NULL: by its system or its own
+    apart INTEGER NOT NULL DEFAULT 0  -- 1: not joined with the other folders of its system (taken back with j)
 );
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -389,6 +391,12 @@ class Collection:
                     if column not in columns:
                         self._db.execute(f"ALTER TABLE platforms ADD COLUMN {column} TEXT")
                 self._db.execute("UPDATE schema_info SET version = 11")
+        if version < 12:  # folders kept apart from their system's; a table created above has the column already
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(platforms)")}
+            with self._db:
+                if "apart" not in columns:
+                    self._db.execute("ALTER TABLE platforms ADD COLUMN apart INTEGER NOT NULL DEFAULT 0")
+                self._db.execute("UPDATE schema_info SET version = 12")
 
     def close(self) -> None:
         self._db.close()
@@ -1156,6 +1164,8 @@ class Collection:
         with self._db:
             self._db.execute("UPDATE platforms SET merge_into = ?, summary_key = NULL WHERE id = ?",
                              (target, platform_id))
+            if target is not None:  # merged again: no longer kept apart
+                self._db.execute("UPDATE platforms SET apart = 0 WHERE id = ?", (platform_id,))
             if target is None and before is not None:  # its integrated collection subfolders come back with it
                 self._db.execute("UPDATE platforms SET merge_into = ?, summary_key = NULL WHERE merge_into = ? "
                                  "AND substr(folder, 1, ?) = ?", (folder, before, len(folder) + 1, folder + "/"))
@@ -1165,6 +1175,16 @@ class Collection:
                 self._platform_id(target)
             self._db.execute("UPDATE platforms SET summary_key = NULL WHERE folder = ? OR folder = ?",
                              (target or "", folder))
+
+    def is_apart(self, folder: str) -> bool:
+        row = self._db.execute("SELECT apart FROM platforms WHERE folder = ?", (folder,)).fetchone()
+        return bool(row and row[0])
+
+    def set_apart(self, folder: str, apart: bool) -> None:
+        platform_id = self._platform_id(folder, create=apart)
+        if platform_id is not None:
+            with self._db:
+                self._db.execute("UPDATE platforms SET apart = ? WHERE id = ?", (int(apart), platform_id))
 
     def merge_target(self, folder: str) -> str | None:
         row = self._db.execute("SELECT merge_into FROM platforms WHERE folder = ?", (folder,)).fetchone()
@@ -1828,6 +1848,7 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
         with ThreadPoolExecutor(max_workers=8) as pool:
             stamps = list(pool.map(lambda directory: (_stamps(directory), _gamelist_stamp(directory)), folders))
         family = family_of(directory.name for directory in folders)
+        join_systems(collection, folders, family, [has_game_files(stamp[0]) for stamp in stamps])
         rows = [_overview_row(collection, directory, config, *stamp, family=family)
                 for directory, stamp in zip(folders, stamps)]
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -1837,6 +1858,41 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
             for name in subfolders:
                 rows.append(_subfolder_row(collection, Path(root) / row.folder / name, row, config))
         return rows
+
+
+def join_systems(collection: "Collection", folders, family: str, has_games=None) -> list[tuple[str, str]]:
+    """Folders whose system has one standard name are one platform by themselves (ATOMISWAVE and atomiswave,
+    sms and mastersystem): they are planned into the folder that has the standard name, else the first by
+    name. Folders kept apart (j took their merge back), merged by hand elsewhere, without games, of no known
+    system or with a name of their own (F2) stay as they are. Returns the merges planned now."""
+    from workbench_platforms import BATOCERA, system_of, target_name
+
+    groups: dict[str, list[str]] = {}
+    for number, directory in enumerate(folders):
+        name = directory.name
+        games = has_games[number] if has_games is not None else has_game_files(_stamps(directory))
+        if collection.is_no_games(name) or collection.golden_name(name) or not games:
+            continue
+        system = collection.assigned_system(name) or system_of(name, family)
+        if system is None:
+            continue
+        groups.setdefault((target_name(system, BATOCERA) or system).casefold(), []).append(name)
+    planned = []
+    for standard, names in groups.items():
+        if len(names) < 2:
+            continue
+        names = [name for name in names if not collection.is_apart(name)]
+        names.sort(key=lambda name: (name.casefold() != standard, name != standard, name.casefold()))
+        heads = [name for name in names if not collection.merge_target(name)]
+        if not heads:
+            continue
+        head = heads[0]
+        for name in names:
+            if name == head or collection.merge_target(name):
+                continue  # the folder that receives, or one merged by hand already
+            collection.plan_merge(name, head)
+            planned.append((name, head))
+    return planned
 
 
 def collection_subfolders(directory: Path) -> list[str]:
@@ -2109,10 +2165,12 @@ def plan_merge(root: Path, source: str, target: str) -> str | None:
 
 
 def unplan_merge(root: Path, source: str) -> str | None:
-    """j on a folder that goes into another: the merge is taken back. Returns the folder it went into."""
+    """j on a folder that goes into another: the merge is taken back, and the folder stays a platform of its
+    own (also where it would join the folders of its system by itself). Returns the folder it went into."""
     with Collection(root) as collection:
         target = collection.merge_target(source)
         collection.plan_merge(source, None)
+        collection.set_apart(source, True)
     return target
 
 
