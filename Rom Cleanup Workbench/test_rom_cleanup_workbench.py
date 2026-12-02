@@ -1633,7 +1633,7 @@ class OverviewWindowTests(OverviewWindowBase):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         self.assertEqual(shown(window), ["Enter", "Open", "r", "Scan", "a", "Scan all", "F1 / ?", "Help: more keys",
-                                         "F12", "Clean up all"])
+                                         "F12", "Update golden copy"])
         window.overview_panel.open()
         self.wait(window)
         self.assertEqual(shown(window), ["x", "Delete", "k", "Keep", "Enter", "Game info", "F12", "Update the golden copy",
