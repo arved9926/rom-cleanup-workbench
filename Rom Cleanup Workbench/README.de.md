@@ -189,13 +189,17 @@ Die Tests laufen mit `python -m unittest`.
 
 Meist liegen die Spiele nach Plattformen getrennt in einem gemeinsamen Ordner, etwa `roms/nes`, `roms/snes`, `roms/n64`. Wählst du diesen `roms`-Ordner oder sein Game-Repository (siehe unten), zeigt das Programm die **Übersicht** aller Plattformen. Ab dann startet es ohne Ordner immer mit der Übersicht des zuletzt verwendeten Game-Repositorys, auch wenn zuletzt eine Plattform offen war oder du einen Plattform-Ordner direkt gewählt hast; gemerkt wird es beim Wählen und bei jedem Schließen. Ein einzelner Ordner ohne Sammlung öffnet wieder sich selbst. Als `roms`-Ordner gilt ein Ordner, der schon ein Game-Repository oder eine Datenbank der Version 0.24 hat oder selbst keine ROM-Dateien, aber Unterordner enthält. Beipack-Dateien wie `info.txt`, Bilder oder PDFs zählen dabei nicht als ROM-Dateien. Jeder andere Ordner wird wie bisher allein analysiert, ohne Datenbank.
 
-**Das Game-Repository.** Das Programm schreibt nichts mehr in deine Sammlung, um sie zu verwalten. Seine Datenbank liegt in einem eigenen Ordner neben ihr, dem Game-Repository, im Unterordner `Database`:
+**Das Game-Repository.** Das Programm schreibt nichts in deine Sammlung. Alles, was es schreibt, liegt in einem eigenen Ordner neben ihr, dem Game-Repository:
 
 ```
 Game-Repository/
-+--- Originals/   deine Sammlung (der roms-Ordner); darf auch irgendwo anders liegen
-+--- Database/    repository.json (wo die Sammlung liegt) und die Datenbank
++--- Originals/     deine Sammlung (der roms-Ordner); wird nur gelesen, darf auch irgendwo anders liegen
++--- Database/      repository.json (wo die Sammlung liegt) und die Datenbank mit Scans, Markierungen und Plan
++--- Golden Copy/   vom Programm gebaut (F12): nur Behaltenes, Standard-Namen, neue gamelist.xml
++--- Targets/       nur auf Wunsch (b): Batocera/roms, Anbernic Linux/Roms, Anbernic Android/ROMs
 ```
+
+**Der Plan.** Was du festlegst, steht als Plan in der Datenbank und wirkt erst in der Golden Copy: Markierungen (`x`, `k`), Zusammenführen (`j`, `v`), Namen (`F2`), Systeme (`t`), bearbeitete (`e`) und ergänzte (`i`) Spielinformationen. Jeder Teil lässt sich zurücknehmen: `x`/`k` erneut, `j` auf dem eingegliederten Ordner, `F2` mit leerem Feld, `t` mit leerem Feld, `i` auf dieselbe Sammlung mit *Verwerfen*. `F12` baut daraus die Golden Copy, `b` aus ihr die Exporte.
 
 Wählst du einen `roms`-Ordner, der noch kein Game-Repository hat, fragt das Programm, ob es eines anlegen soll, und schlägt einen Ordner neben der Sammlung vor: `Game-Repository` (oder `Game-Repository <Name>`, wenn es den schon gibt). Heißt der `roms`-Ordner `Originals`, ist es der Ordner um ihn herum. `Anlegen` übernimmt den Vorschlag, `Anderswo...` wählt einen anderen Ordner, `Abbrechen` legt nichts an. In der Sammlung selbst darf das Game-Repository nicht liegen. Liegt die Sammlung im Game-Repository, steht ihr Pfad relativ in `repository.json`, sonst vollständig; so kann sie auch auf einem anderen Laufwerk liegen. Die Kopfzeile der Übersicht nennt beide Ordner: `Game-Repository: …   Sammlung: …`.
 

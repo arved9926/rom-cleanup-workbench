@@ -1636,7 +1636,7 @@ class OverviewWindowTests(OverviewWindowBase):
                                          "F12", "Clean up all"])
         window.overview_panel.open()
         self.wait(window)
-        self.assertEqual(shown(window), ["x", "Delete", "k", "Keep", "Enter", "Game info", "F12", "Run the cleanup",
+        self.assertEqual(shown(window), ["x", "Delete", "k", "Keep", "Enter", "Game info", "F12", "Update the golden copy",
                                          "F1 / ?", "Help: more keys"])
         self.assertEqual(window.info.get(), "nes")
 
@@ -1658,7 +1658,7 @@ class OverviewWindowTests(OverviewWindowBase):
         window.overview_panel.open()
         self.wait(window)
         window.toggle_keys()  # in the list: its keys, F12 runs the cleanup
-        self.assertIn(("F12", "Run the cleanup"), window.keys_panel.key_labels)
+        self.assertIn(("F12", "Update the golden copy"), window.keys_panel.key_labels)
         self.assertIn(("q  Esc", "Back to the overview / close"), window.keys_panel.key_labels)
         self.assertTrue(window._list_locked())
         window.toggle_keys()
@@ -3634,7 +3634,7 @@ class ReviewWindowTests(RedundanzTestCase):
             self.assertTrue(translations.tr("window.no_folder").endswith("(f)"), language)
         translations.set_language("de")
         rows = dict(row for _title, section in workbench_keys.key_sections("list", True, False) for row in section)
-        self.assertEqual(rows["F12"], "Bereinigung durchführen")
+        self.assertEqual(rows["F12"], "Golden Copy aktualisieren")
         translations.set_language("en")
 
     def test_number_keys_choose_the_view(self):
@@ -7071,13 +7071,13 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(110, 30)) as pilot:
             await self.analyzed(app, pilot)
             self.assertEqual(str(app.query_one("#short-keys").render()),
-                             "x Delete   k Keep   Enter Game info   F12 Run the cleanup   F1 / ? Help: more keys")
+                             "x Delete   k Keep   Enter Game info   F12 Update the golden copy   F1 / ? Help: more keys")
             for key in ("f1", "question_mark"):
                 await pilot.press(key)
                 await pilot.pause()
                 self.assertTrue(app.keys_open(), key)
                 texts = " ".join(str(column.render()) for column in app.screen.query(".keys-column"))
-                self.assertIn("Run the cleanup", texts)
+                self.assertIn("Update the golden copy", texts)
                 await pilot.press("x", "q")  # nothing acts behind the keys, and q does not quit
                 await pilot.pause()
                 self.assertTrue(app.is_running)
@@ -9646,7 +9646,7 @@ class TutorialCollectionTests(unittest.TestCase):
     def marked(self, platform, config):
         import workbench_db
 
-        roms = self.target / "roms"
+        roms = self.target / "Originals"
         results = workbench_db.open_platform(roms, roms / platform, config)
         return {result.title: sorted(entry.path.name for entry in result.marked) for result in results}, results
 
@@ -9655,7 +9655,9 @@ class TutorialCollectionTests(unittest.TestCase):
         import workbench_enrich
 
         self.assertEqual(self.make(), 0)
-        roms = self.target / "roms"
+        roms = self.target / "Originals"
+        self.assertEqual(sorted(path.name for path in self.target.iterdir() if not path.name.startswith(".")),
+                         ["Database", "Originals", "other_roms", "tutorial_config.json"])
         config = self.config()
         self.assertEqual(json.loads((self.target / "tutorial_config.json").read_text(encoding="utf-8"))["language"], "de")
         workbench_db.scan_all(roms, config=config)
@@ -9701,9 +9703,9 @@ class TutorialCollectionTests(unittest.TestCase):
         (self.target / "mine.txt").unlink()
         self.assertEqual(self.make(), 0)
         self.assertEqual(self.make(), 1)  # already there: only with --replace
-        (self.target / "roms" / "nes" / "Contra (USA).nes").unlink()
+        (self.target / "Originals" / "nes" / "Contra (USA).nes").unlink()
         self.assertEqual(self.make("--replace"), 0)
-        self.assertTrue((self.target / "roms" / "nes" / "Contra (USA).nes").is_file())
+        self.assertTrue((self.target / "Originals" / "nes" / "Contra (USA).nes").is_file())
 
 
 class CollectionUnchangedHelperTests(unittest.TestCase):
