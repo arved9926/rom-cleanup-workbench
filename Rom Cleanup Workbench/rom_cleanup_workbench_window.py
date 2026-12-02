@@ -773,7 +773,7 @@ class OverviewPanel:
         self.controls.add(self.full_box)
         self.buttons = []
         for key, command in (("overview.open", self.open),
-                             ("overview.scan", lambda: self.open(rescan=True, full=self.full.get())),
+                             ("overview.scan", self.scan),
                              ("overview.scan_all", window.scan_all), ("overview.merge", window._merge_key),
                              ("overview.rename", window._rename_key),
                              ("overview.enrich", window._enrich_key), ("export.button", window._export_key)):
@@ -1035,6 +1035,18 @@ class OverviewPanel:
             folder = self.rows[folder].merged_into or self.rows[folder].parent
         self.window.open_platform(folder, rescan=rescan, full=full)
 
+    def scan(self) -> None:
+        """r, F5 and Scan: the highlighted platform is scanned here, in the overview; Enter opens it."""
+        folder = self.selected()
+        if folder is None or (self.window._batch is not None or self.window._busy is not None):
+            return
+        if self.rows[folder].state == "no_games":
+            self.window.status.set(tr("overview.no_games_locked", platform=folder))
+            return
+        if self.rows[folder].parent:  # a collection subfolder: its platform, with it if integrated
+            folder = self.rows[folder].merged_into or self.rows[folder].parent
+        self.window.scan_all(only=folder)
+
     def toggle_no_games(self) -> None:
         """Key n: the highlighted folder holds no games (or does again)."""
         from workbench_db import toggle_no_games
@@ -1272,8 +1284,8 @@ class ReviewWindow:
         return messagebox.askyesno(tr("window.discard_title"), question, default="no", parent=self.root)
 
     def reanalyze(self) -> None:
-        if self._overview_keys_work():  # r and F5 in the overview scan the highlighted platform
-            self.overview_panel.open(rescan=True, full=self.overview_panel.full.get())
+        if self._overview_keys_work():  # r and F5 in the overview scan the highlighted platform, there
+            self.overview_panel.scan()
         elif not self._list_locked() and self._may_discard_changes(tr("window.discard_reanalyze")):
             self.start_analysis(rescan=True)
 
@@ -1434,13 +1446,15 @@ class ReviewWindow:
 
     def _hint_case_twins(self, rows) -> None:
         """Once per run and game repository: folders whose names differ only in case (mame and MAME)."""
-        from workbench_db import case_twins, twins_text
+        from workbench_db import case_hint
 
-        twins = case_twins(row.folder for row in rows)
-        if not twins or self.collection_root in self._case_hints:
+        if self.collection_root in self._case_hints:
+            return
+        message = case_hint(rows)
+        if message is None:
             return
         self._case_hints.add(self.collection_root)
-        messagebox.showwarning(tr("overview.case_title"), tr("overview.case_twins", pairs=twins_text(twins)),
+        messagebox.showwarning(tr("overview.case_title"), message,
                                parent=self.root)
 
     def close_overview(self) -> None:
@@ -1452,14 +1466,15 @@ class ReviewWindow:
         self._show_short_keys()
         self._hide_panel()
 
-    def scan_all(self) -> None:
-        """Scans every platform in the background; each is saved at once; nothing is deleted."""
+    def scan_all(self, only: str | None = None) -> None:
+        """Scans every platform in the background (with only: that one, r); each is saved at once; nothing
+        is deleted. The overview stays."""
         from workbench_db import ScanCancelled, scan_all
 
         panel = self.overview_panel
         if panel is None or self._batch is not None or self._busy is not None:
             return
-        answer, cancel, state = queue.Queue(), threading.Event(), {"rows": queue.Queue()}
+        answer, cancel, state = queue.Queue(), threading.Event(), {"rows": queue.Queue(), "only": only}
         self._batch = (answer, cancel)
         full = panel.full.get()
         root = self.collection_root
@@ -1478,7 +1493,7 @@ class ReviewWindow:
         def work():
             try:
                 answer.put(("done", scan_all(root, full=full, progress=report, config=config,
-                                             finished_row=state["rows"].put)))
+                                             finished_row=state["rows"].put, only=only)))
             except ScanCancelled:
                 answer.put(("cancelled", None))
             except Exception as error:  # every error must reach the window
@@ -1519,6 +1534,8 @@ class ReviewWindow:
         self.progress_bar.place_forget()
         self._enable_gc_when_idle()
         self.show_overview()
+        if state["only"] is not None and self.overview_panel is not None:
+            self.overview_panel.select(state["only"])
         if outcome == "error":
             messagebox.showerror(tr("window.analysis_failed_title"), value, parent=self.root)
         elif outcome == "cancelled":
@@ -2628,14 +2645,21 @@ class ReviewWindow:
             raise outcome["error"]
         return outcome.get("value")
 
-    def _in_background(self, work, finished, writing: bool = False) -> None:
+    def _in_background(self, work, finished, writing: bool = False, banner: str | None = None) -> None:
         """Runs work(report) in a thread, so that the window keeps answering and redrawing.
 
         report(text, done, total) shows the progress at the bottom, in the green row, with a bar.
         finished(result, error) follows in the main thread. writing: files are moved or deleted, so
-        the window cannot be closed meanwhile. Tk is only touched here, never in the thread.
+        the window cannot be closed meanwhile. banner: a red line across the top of the middle while it
+        runs (Enrich: it can take hours). Tk is only touched here, never in the thread.
         """
         answer, state = queue.Queue(), {}
+        banner_label = None
+        if banner:
+            banner_label = tk.Label(self.root, text=banner, bg="#b00020", fg="white", pady=6,
+                                    font=("TkDefaultFont", 11, "bold"))
+            banner_label.place(in_=self.middle, relx=0, rely=0, relwidth=1, anchor="nw")
+            banner_label.lift()
         self._busy = "writing" if writing else "reading"
         panel = self.overview_panel
         widgets = (panel.buttons + [panel.full_box]) if panel is not None else []
@@ -2672,6 +2696,8 @@ class ReviewWindow:
             self._busy = None
             bar.stop()
             bar.place_forget()
+            if banner_label is not None:
+                banner_label.destroy()
             for widget in widgets:
                 if widget.winfo_exists():
                     widget.state(["!disabled"])
@@ -2784,7 +2810,8 @@ class ReviewWindow:
             if not messagebox.askyesno(tr("enrich.title"), plan.message(), default="no", parent=self.root):
                 return
             self._in_background(lambda report: apply_enrich(plan, lambda done, total: report(
-                tr("enrich.progress", done=done, total=total), done, total)), enriched, writing=True)
+                tr("enrich.progress", done=done, total=total), done, total)), enriched, writing=True,
+                banner=tr("enrich.patience"))
 
         def enriched(outcome, error) -> None:
             if error is not None:
@@ -2801,7 +2828,8 @@ class ReviewWindow:
             self.status.set(outcome.message().split("\n")[0])
 
         self._in_background(lambda report: enrich_plan(root, donor, config, lambda platform, done, total, phase: report(
-            tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned)
+            tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned,
+            banner=tr("enrich.patience"))
 
     def _merge_key(self) -> None:
         """j or Merge... in the overview: first on the platform to merge, then on the target."""

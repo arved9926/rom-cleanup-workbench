@@ -1327,6 +1327,26 @@ def twins_text(twins: list[list[str]]) -> str:
     return ", ".join(" / ".join(group) for group in twins)
 
 
+CASE_FILES_SHOWN = 8  # files named in the hint; the rest are counted
+
+
+def case_hint(rows) -> str | None:
+    """The overview's hint on folders and files that differ only in case; None if there are none."""
+    from translations import tr
+
+    parts = []
+    folders = case_twins(row.folder for row in rows)
+    if folders:
+        parts.append(tr("overview.case_twins", pairs=twins_text(folders)))
+    files = [f"{row.folder}: {' / '.join(group)}" for row in rows for group in row.file_twins]
+    if files:
+        shown = "; ".join(files[:CASE_FILES_SHOWN])
+        if len(files) > CASE_FILES_SHOWN:
+            shown += " " + tr("overview.case_more", count=len(files) - CASE_FILES_SHOWN)
+        parts.append(tr("overview.case_files", files=shown))
+    return "\n\n".join(parts) or None
+
+
 def remember_folder(settings_path: Path, collection: Path | None, directory: Path | None) -> None:
     """On leaving: the game repository in use opens at the next start without a folder. A folder on its
     own is not remembered: it is no longer opened. Never stops the program from closing."""
@@ -1439,21 +1459,19 @@ def quick_scan_facts(directory: Path, old: list[FileFacts], progress=None) -> tu
     Returns the facts and how many files were read. progress(done, total) counts all files.
     """
     known = {item.name: item for item in old}
-    files = rom_files(directory)
+    # Size and time from the listing, as the state of the overview has them: on Windows a call by name
+    # finds either of two files that differ only in case, and the platform stayed "changed" for ever.
+    files = rom_files_with_stat(directory)
     if progress:
         progress(0, len(files))
     facts, read = [], 0
-    for done, path in enumerate(files, 1):
-        try:
-            stat = path.stat()
-            stamp = (stat.st_size, stat.st_mtime_ns)
-        except OSError:
-            stamp = (None, None)
+    for done, (path, stat) in enumerate(files, 1):
+        stamp = (stat.st_size, stat.st_mtime_ns)
         item = known.get(path.name)
         if item is not None and (item.size, item.mtime_ns) == stamp and stamp != (None, None):
             facts.append(item)
         else:
-            facts.append(read_facts(path))
+            facts.append(read_facts(path, stat))
             read += 1
         if progress:
             progress(done, len(files))
@@ -1844,6 +1862,7 @@ class OverviewRow:
     merged_into: str | None = None  # planned (j, v): the folder it goes into; its games are counted there
     parent: str | None = None  # a collection subfolder (famicom/# PT-BR #): the platform folder it lies in
     sources: list = field(default_factory=list)  # planned: the folders that go into this one
+    file_twins: list = field(default_factory=list)  # files differing only in case (QIX.zip, Qix.zip)
     golden_name: str | None = None  # planned (F2): its name in the golden copy
 
     @property
@@ -1899,16 +1918,28 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
             stamps = list(pool.map(lambda directory: (_stamps(directory), _gamelist_stamp(directory)), folders))
         family = family_of(directory.name for directory in folders)
         join_systems(collection, folders, family, [has_game_files(stamp[0]) for stamp in stamps])
-        rows = [_overview_row(collection, directory, config, *stamp, family=family)
-                for directory, stamp in zip(folders, stamps)]
+        # Every folder is listed once, side by side; the rows share the listings (a platform's row also
+        # needs those of the folders that go into it). Listing them again cost seconds on a NAS.
+        listings = {directory.name: stamp[0] for directory, stamp in zip(folders, stamps)}
+        no_games = {directory.name for directory in folders if collection.is_no_games(directory.name)}
         with ThreadPoolExecutor(max_workers=8) as pool:
-            found = list(pool.map(lambda row: [] if row.state == NO_GAMES else collection_subfolders(root / row.folder),
-                                  rows))
-        for row, subfolders in zip(list(rows), found):
-            for name in subfolders:
-                directory = Path(root) / row.folder / name
-                _join_same_name(collection, directory, row.folder)
-                rows.append(_subfolder_row(collection, directory, row, config))
+            found = list(pool.map(lambda directory: [] if directory.name in no_games
+                                  else collection_subfolders(directory), folders))
+        subfolders = [(directory, Path(root) / directory.name / name)
+                      for directory, names in zip(folders, found) for name in names]
+        for directory, subfolder in subfolders:
+            _join_same_name(collection, subfolder, directory.name)  # before the rows: they count it
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for (_directory, subfolder), listing in zip(subfolders, pool.map(
+                    lambda pair: _stamps(pair[1]), subfolders)):
+                listings[collection.key(subfolder)] = listing
+        rows = [_overview_row(collection, directory, config, *stamp, family=family, listings=listings)
+                for directory, stamp in zip(folders, stamps)]
+        by_folder = {row.folder: row for row in rows}
+        for directory, subfolder in subfolders:
+            rows.append(_subfolder_row(collection, subfolder, by_folder[directory.name], config, listings))
+        for row in rows:
+            row.file_twins = case_twins(listings.get(row.folder) or {})
         return rows
 
 
@@ -1961,22 +1992,39 @@ def collection_subfolders(directory: Path) -> list[str]:
     """The subfolders of a platform folder that hold a collection of games of their own (famicom/# PT-BR #,
     famicom/top100): not hidden, no media folder, no game folder (Game.pc, a multi-disc game), at least two
     games, and only files of the kinds the platform holds (its own ROM types, ZIP or 7z)."""
-    from rom_cleanup_workbench import game_key, parse_filename, rom_files
+    from rom_cleanup_workbench import _HIDDEN_ATTRIBUTE, _NO_ROM_PREFIX, game_key, parse_filename, rom_files
     from workbench_export import _MEDIA_FOLDERS
     from workbench_gamelist import category_of
 
     directory = Path(directory)
+    # One reading of the folder: on Windows its listing already says what is a folder and what is hidden.
+    # A call per entry took 20 s for the overview of a collection on a NAS (mame alone has 30,000 files).
+    own, names = set(), []
     try:
-        own = {path.suffix.casefold() for path in rom_files(directory)} - PLATFORM_SIDE_EXTENSIONS
-        children = sorted((child for child in directory.iterdir() if child.is_dir()), key=lambda path: path.name.casefold())
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                try:
+                    is_dir = entry.is_dir()
+                    hidden = getattr(entry.stat(), "st_file_attributes", 0) & _HIDDEN_ATTRIBUTE
+                except OSError:
+                    continue
+                if hidden:
+                    continue
+                if is_dir:
+                    names.append(name)
+                elif not name.casefold().startswith(_NO_ROM_PREFIX):
+                    own.add(Path(name).suffix.casefold())
     except OSError:
         return []
+    own -= PLATFORM_SIDE_EXTENSIONS
     kinds = own | {".zip", ".7z"}
     found = []
-    for child in children:
-        name = child.name
-        if (name.startswith(".") or _is_hidden(child) or category_of(name) or name.casefold() in _MEDIA_FOLDERS
-                or Path(name).suffix):
+    for name in sorted(names, key=str.casefold):
+        child = directory / name
+        if category_of(name) or name.casefold() in _MEDIA_FOLDERS or Path(name).suffix:
             continue
         try:
             files = [path for path in rom_files(child) if path.suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS]
@@ -1990,13 +2038,14 @@ def collection_subfolders(directory: Path) -> list[str]:
     return found
 
 
-def _subfolder_row(collection: "Collection", directory: Path, parent: OverviewRow, config: Config) -> OverviewRow:
+def _subfolder_row(collection: "Collection", directory: Path, parent: OverviewRow, config: Config,
+                   listings: dict | None = None) -> OverviewRow:
     """The row of a collection subfolder: integrated (it goes into its platform, its games counted there) or
     not (left out of the golden copy)."""
     key = collection.key(directory)
     target = collection.merge_target(key)
-    stamps = _stamps(directory)
-    state = collection.state(directory, stamps)
+    stamps = (listings or {}).get(key)
+    state = collection.state(directory, stamps if stamps is not None else _stamps(directory))
     row = collection.platform(key)
     return OverviewRow(key, state, row.files if target else None, last_scan=row.last_scan if target else None,
                        has_games=True, merged_into=target, parent=parent.folder)
@@ -2040,10 +2089,11 @@ def _set_system(collection: "Collection", row: OverviewRow, family: str | None) 
 
 
 def _overview_row(collection: "Collection", directory: Path, config: Config, stamps: dict | None = None,
-                  gamelist_stamp=_UNREAD, family: str | None = None) -> OverviewRow:
+                  gamelist_stamp=_UNREAD, family: str | None = None, listings: dict | None = None) -> OverviewRow:
     """One platform's row; numbers computed with other settings are computed again (no scan). family: that
     of the collection's folder names (see workbench_platforms.family_of), found out if not given."""
-    row = _set_system(collection, _numbers_row(collection, directory, config, stamps, gamelist_stamp), family)
+    row = _set_system(collection, _numbers_row(collection, directory, config, stamps, gamelist_stamp, listings),
+                      family)
     row.golden_name = collection.golden_name(row.folder)
     row.golden = golden_state(collection, row, config)
     return row
@@ -2063,7 +2113,7 @@ def golden_state(collection: "Collection", row: OverviewRow, config: Config) -> 
 
 
 def _numbers_row(collection: "Collection", directory: Path, config: Config, stamps: dict | None,
-                 gamelist_stamp) -> OverviewRow:
+                 gamelist_stamp, listings: dict | None = None) -> OverviewRow:
     """The numbers of a platform. A folder that goes into another (planned merge) has only its files and
     its state: its games are counted with the folder that receives it, which shows the whole platform
     and the worst state of its folders."""
@@ -2081,7 +2131,8 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
     root = collection.root
     folders = [folder for folder in collection.members(name)
                if (root / folder).is_dir() and not collection.is_no_games(folder)]
-    states = [state] + [collection.state(root / folder) for folder in folders[1:]]
+    listings = listings or {}
+    states = [state] + [collection.state(root / folder, listings.get(folder)) for folder in folders[1:]]
     for worst in (NOT_SCANNED, CHANGED):
         if worst in states:
             state = worst
@@ -2113,8 +2164,9 @@ class ScanCancelled(Exception):
 
 
 def scan_all(root: Path, full: bool = False, progress=None, config: Config | None = None,
-             finished_row=None) -> list[tuple[str, int, int]]:
-    """Scans every platform folder one after the other and saves each at once.
+             finished_row=None, only: str | None = None) -> list[tuple[str, int, int]]:
+    """Scans every platform folder one after the other and saves each at once; with only, the folders
+    analysed together with that one (r in the overview: the folders that go into it, its subfolders).
 
     progress(platform, number, count, done, total) reports the state; it may raise ScanCancelled.
     With a configuration, finished_row(OverviewRow) gets each platform's numbers as soon as it is done.
@@ -2122,13 +2174,17 @@ def scan_all(root: Path, full: bool = False, progress=None, config: Config | Non
     """
     finished = []
     with Collection(root) as collection:
-        folders = [directory for directory in collection.platform_folders()
-                   if not collection.is_no_games(directory.name)]
-        # Integrated collection subfolders (famicom/# PT-BR #) are scanned right after their platform.
-        integrated = sorted(key for key in collection.merges() if "/" in key and (Path(root) / key).is_dir())
-        folders = [path for directory in folders
-                   for path in (directory, *(Path(root) / key for key in integrated
-                                            if key.split("/", 1)[0] == directory.name))]
+        if only is not None:
+            folders = [Path(root) / key for key in collection.members(only) if (Path(root) / key).is_dir()]
+        else:
+            folders = [directory for directory in collection.platform_folders()
+                       if not collection.is_no_games(directory.name)]
+            # Integrated collection subfolders (famicom/# PT-BR #) are scanned right after their platform.
+            integrated = sorted(key for key in collection.merges()
+                                if "/" in key and (Path(root) / key).is_dir())
+            folders = [path for directory in folders
+                       for path in (directory, *(Path(root) / key for key in integrated
+                                                if key.split("/", 1)[0] == directory.name))]
         for number, directory in enumerate(folders, 1):
             key = collection.key(directory)
 
