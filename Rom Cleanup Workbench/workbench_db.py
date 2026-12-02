@@ -1522,12 +1522,10 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
     info = members_info(collection, folders)
     prefer_known_twin(results, info)
     apply_played(results, info, config.prefer_played)
-    checksums = known_checksums(results)
-    for directory, _facts in parts:
-        own = {entry.path.name for result in results for entry in result.keep + result.marked
-               if entry.path.parent == directory}
-        collection.update_checksums(directory.name, {name: value for name, value in checksums.items()
-                                                     if name in own})
+    for directory, _facts in parts:  # each folder only its own: a same name in the other folder may differ
+        collection.update_checksums(directory.name, {
+            entry.path.name: entry._sha256 for result in results for entry in result.keep + result.marked
+            if entry.path.parent == directory and not entry.is_zip and entry._sha256})
     collection.save_summary(folders[0], *summary_of(results, members_points(collection, folders)),
                             key=members_summary_key(collection, folders, config))
     for directory, facts in parts:
