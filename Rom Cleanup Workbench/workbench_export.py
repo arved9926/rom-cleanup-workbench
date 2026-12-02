@@ -12,20 +12,21 @@
 # You should have received a copy of the GNU General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
-"""Export: the collection, laid out anew for a target system in another folder (an SD card, say).
+"""Export: the golden copy, laid out anew for a target system in Targets/<target system> of the game repository.
 
-The collection itself (the golden copy) is only read. Each platform goes into the folder the target
-system expects for its system (snes -> SFC on Anbernic's stock Linux); systems the target does not know
-are left out. Where the target keeps several systems in one folder (nes and famicom in FC), a file of
-the same name and other content gets the source folder's name added, as when merging. A file the target
-holds already, with the same size and time, is not copied again, so a second export copies only what
-changed. Files in the target that the export does not name stay. On the same drive the files are hard
-links: no space is used twice.
+The golden copy is only read, the collection not at all. Each platform of the golden copy goes into the
+folder the target system expects for its system (snes -> SFC on Anbernic's stock Linux); systems the target
+does not know, and folders without a known system, are left out. Where the target keeps several systems in
+one folder (nes and famicom in FC), a file of the same name and other content gets the source folder's name
+added. A file the target holds already, with the same size and time, is not copied again, so a second export
+copies only what changed. Files in the target that the export does not name stay. Always real copies (a
+change on a copy never reaches the golden copy); the dry run names the space needed and stops without it.
 
-Game information and media go along in the form of the target: Knulli and Batocera get the gamelist.xml
-and the media in the platform folder, as in the collection; Anbernic's stock Linux one picture per game,
-Imgs/<ROM name>.png, and no gamelist; Android (ES-DE) ES-DE/gamelists/<system>/gamelist.xml and the media
-in ES-DE/downloaded_media/<system>/<covers, screenshots ...>, named like the ROM.
+Game information and media go along in the form of the target, read from the golden copy's gamelist.xml:
+Knulli and Batocera get the gamelist.xml and the media in the platform folder, as in the golden copy;
+Anbernic's stock Linux one picture per game, Imgs/<ROM name>.png, and no gamelist; Android (ES-DE)
+ES-DE/gamelists/<system>/gamelist.xml and the media in ES-DE/downloaded_media/<system>/<covers, screenshots
+...>, named like the ROM.
 """
 from __future__ import annotations
 
@@ -38,6 +39,9 @@ from workbench_platforms import ANBERNIC_ANDROID, ANBERNIC_LINUX, BATOCERA, BACK
 
 # The folder below the target that holds the platform folders.
 ROOT_FOLDERS = {BATOCERA: "roms", ANBERNIC_LINUX: "Roms", ANBERNIC_ANDROID: "ROMs"}
+TARGETS_FOLDER = "Targets"  # in the game repository, beside Golden Copy
+# The folder of each target system in Targets (Knulli takes the one of Batocera).
+TARGET_FOLDERS = {BATOCERA: "Batocera", ANBERNIC_LINUX: "Anbernic Linux", ANBERNIC_ANDROID: "Anbernic Android"}
 # Folders of a platform that hold media, not games: the games' media go along by the database instead.
 _MEDIA_FOLDERS = {"media", "downloaded_images", "downloaded_media", "imgs", "art", "artwork"}
 # Anbernic's stock Linux shows one picture per game: the first category a game has, in this order.
@@ -87,6 +91,8 @@ class ExportPlan:
     skipped: list  # [(folder, reason)]
     problem: str | None = None
     gamelists: list = field(default_factory=list)  # [(path, text)]: new or changed gamelist.xml files
+    outdated: list = field(default_factory=list)  # platform folders whose golden copy is missing or out of date
+    free: int | None = None  # bytes free on the drive of the target
 
     @property
     def files(self) -> int:
@@ -126,6 +132,8 @@ class ExportPlan:
             lines.append(tr("export.renamed", count=len(renamed), example=PurePosixPath(renamed[0][1]).name))
         if self.skipped:
             lines.append(tr("export.skipped", folders="\n".join(f"{folder}: {reason}" for folder, reason in self.skipped)))
+        if self.free is not None:
+            lines.append(tr("golden.space", needed=_megabytes(self.size), free=_megabytes(self.free)))
         lines.append(tr("export.rules"))
         return "\n\n".join(lines)
 
@@ -134,13 +142,15 @@ def _megabytes(size: int) -> str:
     return f"{size / 1024 / 1024:,.0f} MB" if size >= 1024 * 1024 else f"{size / 1024:,.0f} KB"
 
 
-def target_folder(chosen: Path, backend: str) -> Path:
-    """The folder that receives the platform folders: the chosen one if it is a roms folder already
-    (roms, Roms, ROMs), else that folder below it which the target system expects."""
-    chosen = Path(chosen)
-    if chosen.name.casefold() == "roms":
-        return chosen
-    return chosen / ROOT_FOLDERS[backend]
+def target_folder(root: Path, backend: str) -> Path | None:
+    """The folder that receives the platform folders: Targets/<target system>/<roms, Roms or ROMs> of the
+    game repository of the roms folder root; None without one."""
+    from workbench_db import repository_of
+
+    repository = repository_of(Path(root))
+    if repository is None:
+        return None
+    return repository.folder / TARGETS_FOLDER / TARGET_FOLDERS[backend] / ROOT_FOLDERS[backend]
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -181,56 +191,77 @@ def _unchanged(source: Path, target: Path) -> bool:
     return first.st_size == second.st_size and abs(first.st_mtime - second.st_mtime) <= 2
 
 
-def export_plan(root: Path, backend: str, chosen: Path, config, progress=None) -> ExportPlan:
-    """Plans the export of every platform with a known system; reads, changes nothing.
+def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """The platform folders of the golden copy with their systems, and the platform folders of the collection
+    whose golden copy is missing or out of date."""
+    from workbench_db import NO_GAMES, golden_target, overview
+    from workbench_golden import GOLDEN_MISSING, GOLDEN_OUTDATED
+    from workbench_platforms import system_of
+
+    platforms: dict[str, str | None] = {}
+    outdated = []
+    for row in overview(root, config):
+        if row.merged_into or row.state == NO_GAMES:
+            continue
+        if row.golden in (GOLDEN_MISSING, GOLDEN_OUTDATED):
+            outdated.append(row.folder)
+        system = row.system
+        if system is None and not row.has_games:
+            system = system_of(row.folder)  # only game folders (DOS, ScummVM): recognized by the name
+        platforms.setdefault(golden_target(row), system)
+    return sorted(platforms.items(), key=lambda item: item[0].casefold()), outdated
+
+
+def export_plan(root: Path, backend: str, config, progress=None) -> ExportPlan:
+    """Plans the export of the golden copy of the roms folder root for backend; reads, changes nothing.
     progress(text, done, total) counts the platforms."""
     from translations import tr
-    from workbench_db import NO_GAMES, _same_content, overview
+    from workbench_db import _same_content
+    from workbench_golden import _free_space, golden_folder
 
     root = Path(root)
-    target = target_folder(chosen, backend)
-    plan = ExportPlan(root, backend, target, [], [])
+    golden = golden_folder(root)
+    target = target_folder(root, backend)
+    plan = ExportPlan(golden or root, backend, target or root, [], [])
     if backend not in BACKENDS:
         plan.problem = tr("export.unknown_backend", backend=backend)
         return plan
-    if _inside(target, root) or _inside(root, target):
-        plan.problem = tr("export.inside", target=str(target), root=str(root))
+    if golden is None:
+        plan.problem = tr("repository.missing", roms=root)
         return plan
-    from workbench_platforms import system_of
-
-    rows = [row for row in overview(root, config) if row.state != NO_GAMES]
-    for row in rows:
-        if row.system is None and not row.has_games:
-            row.system = system_of(row.folder)  # only game folders (DOS, ScummVM): recognized by the name
+    platforms, plan.outdated = golden_platforms(root, config)
+    platforms = [(name, system) for name, system in platforms if (golden / name).is_dir()]
+    if not platforms:
+        plan.problem = tr("export.no_golden", golden=str(golden))
+        return plan
     planned: dict[str, dict[str, str]] = {}  # target folder -> {relative path casefolded: source folder}
     # The folder of the standard name first: its files keep their names where two share a target folder.
-    rows.sort(key=lambda row: (row.folder != row.system, row.folder.casefold()))
-    for number, row in enumerate(rows, 1):
+    platforms.sort(key=lambda item: (item[0] != item[1], item[0].casefold()))
+    for number, (folder, system) in enumerate(platforms, 1):
         if progress:
-            progress(tr("export.checking", platform=row.folder), number, len(rows))
-        if not row.has_games and (row.system is None or not _game_files(root / row.folder)):
-            continue  # bios, themes and the like
-        if row.system is None:
-            plan.skipped.append((row.folder, tr("export.no_system")))
+            progress(tr("export.checking", platform=folder), number, len(platforms))
+        source_dir = golden / folder
+        if not _game_files(source_dir):
+            continue  # nothing but media and the gamelist.xml
+        if system is None:
+            plan.skipped.append((folder, tr("export.no_system")))
             continue
-        name = target_name(row.system, backend)
+        name = target_name(system, backend)
         if name is None:
-            plan.skipped.append((row.folder, tr("export.not_known", system=row.system,
-                                                backend=backend_label(backend))))
+            plan.skipped.append((folder, tr("export.not_known", system=system, backend=backend_label(backend))))
             continue
-        platform = ExportPlatform(row.folder, row.system, name)
+        platform = ExportPlatform(folder, system, name)
         taken = planned.setdefault(name.casefold(), {})
-        source_dir = root / row.folder
         for relative in _game_files(source_dir):
             destination = relative
             owner = taken.get(relative.casefold())
-            if owner is not None and owner != row.folder:
-                if _same_content(source_dir / relative, root / owner / relative):
+            if owner is not None and owner != folder:
+                if _same_content(source_dir / relative, golden / owner / relative):
                     continue  # the other platform brings the very same file
                 path = PurePosixPath(relative)
-                destination = str(path.with_name(f"{path.stem} [{row.folder}]{path.suffix}"))
+                destination = str(path.with_name(f"{path.stem} [{folder}]{path.suffix}"))
                 platform.renamed.append((relative, destination))
-            taken[destination.casefold()] = row.folder
+            taken[destination.casefold()] = folder
             platform.names[relative] = destination
             if _unchanged(source_dir / relative, target / name / destination):
                 platform.current += 1
@@ -242,7 +273,26 @@ def export_plan(root: Path, backend: str, chosen: Path, config, progress=None) -
                 pass
         plan.platforms.append(platform)
     _plan_information(plan)
+    plan.free = _free_space(target)
+    if plan.free is not None and plan.size > plan.free:
+        plan.problem = tr("golden.no_space", needed=_megabytes(plan.size), free=_megabytes(plan.free))
     return plan
+
+
+def _golden_info(directory: Path) -> list[dict]:
+    """The entries of a platform folder's gamelist.xml in the golden copy, as workbench_db.game_info gives
+    them (the golden copy wrote it from the database)."""
+    from workbench_gamelist import GAMELIST_NAME, read_gamelist
+
+    gamelist = read_gamelist(directory / GAMELIST_NAME, directory, set(), any_rom=True)
+    entries = []
+    for entry in gamelist.entries:
+        media: dict[str, list] = {}
+        for category, path in entry.media:
+            media.setdefault(category, []).append(path)
+        entries.append(dict(entry.values, kind=entry.kind, rom=entry.rom, media=media, extra=entry.extra,
+                            xml_id=entry.xml_id))
+    return entries
 
 
 def can_convert() -> bool:
@@ -260,39 +310,38 @@ def _source_of(root: Path, folder: str, path: str) -> Path:
 
 
 def _plan_information(plan: ExportPlan) -> None:
-    """The game information and media of every platform, in the target's form (see the module's text)."""
-    from workbench_db import Collection
+    """The game information and media of every platform, in the target's form (see the module's text), from
+    the golden copy's gamelist.xml files: they hold what the database knew when the golden copy was built."""
     from workbench_gamelist import build_gamelist
 
     converting = can_convert()
     gamelists: dict[Path, list] = {}  # target gamelist.xml -> entries
     used: dict[Path, Path] = {}  # target medium -> its source: two sources for one name get the folder's name
-    with Collection(plan.root) as collection:
-        for platform in plan.platforms:
-            names = {relative.casefold(): destination for relative, destination in platform.names.items()}
-            for item in collection.game_info(platform.folder).values():
-                if item["kind"] not in ("game", "folder"):
-                    continue
-                rom = names.get(item["rom"].removeprefix("./").casefold())
-                if rom is None:
-                    continue  # its file is not exported (deleted since, say)
-                media = {category: [path for path in paths if _source_of(plan.root, platform.folder, path).is_file()]
-                         for category, paths in (item.get("media") or {}).items()}
-                media = {category: paths for category, paths in media.items() if paths}
-                entry = dict(item, rom=rom, media={})
-                if plan.backend == BATOCERA:
-                    for category, paths in media.items():
-                        for path in paths:
-                            target = _batocera_medium(plan, platform, category, path, used)
-                            entry["media"].setdefault(category, []).append(
-                                target.relative_to(plan.target / platform.target).as_posix())
-                    gamelists.setdefault(plan.target / platform.target / "gamelist.xml", []).append(entry)
-                elif plan.backend == ANBERNIC_LINUX:
-                    _anbernic_picture(plan, platform, rom, media, converting)
-                else:
-                    _esde_media(plan, platform, rom, media, used)
-                    gamelists.setdefault(plan.target.parent / "ES-DE" / "gamelists" / platform.target / "gamelist.xml",
-                                         []).append(entry)
+    for platform in plan.platforms:
+        names = {relative.casefold(): destination for relative, destination in platform.names.items()}
+        for item in _golden_info(plan.root / platform.folder):
+            if item["kind"] not in ("game", "folder"):
+                continue
+            rom = names.get(item["rom"].removeprefix("./").casefold())
+            if rom is None:
+                continue  # its file is not exported
+            media = {category: [path for path in paths if _source_of(plan.root, platform.folder, path).is_file()]
+                     for category, paths in (item.get("media") or {}).items()}
+            media = {category: paths for category, paths in media.items() if paths}
+            entry = dict(item, rom=rom, media={})
+            if plan.backend == BATOCERA:
+                for category, paths in media.items():
+                    for path in paths:
+                        target = _batocera_medium(plan, platform, category, path, used)
+                        entry["media"].setdefault(category, []).append(
+                            target.relative_to(plan.target / platform.target).as_posix())
+                gamelists.setdefault(plan.target / platform.target / "gamelist.xml", []).append(entry)
+            elif plan.backend == ANBERNIC_LINUX:
+                _anbernic_picture(plan, platform, rom, media, converting)
+            else:
+                _esde_media(plan, platform, rom, media, used)
+                gamelists.setdefault(plan.target.parent / "ES-DE" / "gamelists" / platform.target / "gamelist.xml",
+                                     []).append(entry)
     for path, entries in sorted(gamelists.items()):
         text = build_gamelist(entries, None, path.parent.name)
         try:
@@ -368,7 +417,6 @@ def _esde_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dic
 @dataclass
 class ExportOutcome:
     copied: int = 0
-    linked: int = 0
     converted: int = 0
     gamelists: int = 0
     errors: list = field(default_factory=list)
@@ -376,8 +424,7 @@ class ExportOutcome:
     def message(self, plan: ExportPlan) -> str:
         from translations import tr
 
-        text = tr("export.done", files=self.copied + self.linked + self.converted, linked=self.linked,
-                  target=str(plan.target))
+        text = tr("export.done", files=self.copied + self.converted, target=str(plan.target))
         if self.gamelists or self.converted:
             text += "\n" + tr("export.done_information", gamelists=self.gamelists, converted=self.converted)
         if self.errors:
@@ -386,13 +433,14 @@ class ExportOutcome:
 
 
 def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
-    """Copies the planned files; on the same drive as hard links. The collection is only read. A file that
-    cannot be copied is named and the others go on. progress(text, done, total) counts the files."""
+    """Copies the planned files, always as real copies. The golden copy is only read. A file that cannot be
+    copied is named and the others go on. progress(text, done, total) counts the files."""
     from translations import tr
 
     outcome = ExportOutcome()
+    if plan.problem is not None:
+        return outcome
     total, done = plan.files, 0
-    same_drive = None
     for platform in plan.platforms:
         source_dir, target_dir = plan.root / platform.folder, plan.target / platform.target
         jobs = [(source_dir / relative, target_dir / destination, False) for relative, destination in platform.copies]
@@ -402,10 +450,8 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                 progress(tr("export.copying", platform=platform.folder, done=done, total=total), done, total)
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                if same_drive is None:
-                    same_drive = os.stat(plan.root).st_dev == os.stat(target.parent).st_dev
                 if target.exists():
-                    target.unlink()  # an older copy: replaced, never written into (it may be a hard link)
+                    target.unlink()  # an older copy: replaced, never written into
                 if convert:
                     from PIL import Image
 
@@ -413,13 +459,6 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                         picture.save(target, "PNG")
                     outcome.converted += 1
                     continue
-                if same_drive:
-                    try:
-                        os.link(source, target)
-                        outcome.linked += 1
-                        continue
-                    except OSError:
-                        same_drive = False  # the file system has no hard links: copy from now on
                 shutil.copy2(source, target)
                 outcome.copied += 1
             except Exception as error:  # OSError, or a picture Pillow cannot read

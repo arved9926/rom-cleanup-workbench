@@ -135,6 +135,7 @@ Acht Schritte (0 bis 7), jeder lauffähig, getestet, lokal committet; nach jedem
 - Keine Hardlinks mehr, nur Kopien; Platzprüfung.
 - Fehlt die Golden Copy oder ist sie veraltet, bietet `b` an, sie zuerst zu aktualisieren.
 - Fertig, wenn: die drei Zielsysteme dieselben Ordner, Bilder und gamelists bekommen wie mit 0.24, nur ohne Gelöschtes.
+- **Erledigt (2026-12-02):** `export_plan(root, backend, config)` liest die Golden Copy (`golden_platforms`: je Golden-Copy-Ordner das System; Infos aus ihrer `gamelist.xml`, `_golden_info`) und schreibt nach `Targets/Batocera/roms`, `Targets/Anbernic Linux/Roms`, `Targets/Anbernic Android/ROMs` (+ `ES-DE`). Keine Hardlinks, Platzprüfung wie bei der Golden Copy. `b` fragt nur das Zielsystem; fehlt die Golden Copy einer gescannten Plattform oder ist sie veraltet, fragt es: Erst aktualisieren / So exportieren / Abbrechen. Nebenbei: Plattformen nur mit Spielordnern (DOS `Game.pc`) kommen jetzt in die Golden Copy. 732 Tests.
 
 ### Schritt 6: Texte und Hinweise
 

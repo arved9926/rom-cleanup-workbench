@@ -9227,7 +9227,7 @@ class NormalizeTerminalTests(OverviewTerminalBase):
 
 
 class ExportTests(OverviewWindowBase):
-    """Stage 3 of the backends: the collection laid out anew for a target system, in another folder."""
+    """Step 5 of the golden copy: the export lays the golden copy out anew for a target system, in Targets."""
 
     def setUp(self):
         super().setUp()
@@ -9238,96 +9238,130 @@ class ExportTests(OverviewWindowBase):
         self.write("famicom", "A (USA).nes", b"other")  # same name, other content: gets [famicom]
         self.write("famicom", "B (Japan).nes", b"b")
         self.write("snes", "C (USA).sfc", b"c")
-        (self.roms / "snes" / "images").mkdir()
-        self.write("snes", "images/C (USA).png", b"p")
         self.write("ps2", "D (USA).iso", b"d")
         (self.roms / "dos" / "Game.pc").mkdir()
         self.write("dos", "Game.pc/run.bat", b"r")
-        self.target = self.roms.parent / "card"
-        self.target.mkdir()
+        self.build()
+        self.targets = self.repository.folder / "Targets"
+
+    def build(self):
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.scan_all(self.roms)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        self.assertEqual(outcome.errors, [])
 
     def plan(self, backend="anbernic_linux"):
         import workbench_export
 
-        return workbench_export.export_plan(self.roms, backend, self.target, self.config)
+        return workbench_export.export_plan(self.roms, backend, self.config)
 
     def exported(self):
-        return sorted(path.relative_to(self.target).as_posix() for path in self.target.rglob("*") if path.is_file())
+        return sorted(path.relative_to(self.targets).as_posix() for path in self.targets.rglob("*") if path.is_file())
 
     def test_the_dry_run_names_everything_and_copies_nothing(self):
         plan = self.plan()
-        self.assertEqual(plan.target, self.target / "Roms")
+        self.assertEqual(plan.target, self.targets / "Anbernic Linux" / "Roms")
+        self.assertEqual(plan.root, self.repository.folder / "Golden Copy")
         self.assertEqual([(platform.folder, platform.target) for platform in plan.platforms],
-                         [("dos", "DOS"), ("nes", "FC"), ("snes", "SFC"), ("famicom", "FC")])
+                         [("dos", "DOS"), ("nes", "FC"), ("snes", "SFC")])
         self.assertEqual(plan.files, 5)
+        self.assertEqual(plan.outdated, [])
         message = plan.message()
-        self.assertIn("FC: nes, famicom", message)
-        self.assertIn("A (USA) [famicom].nes", message)
         self.assertIn("ps2: Anbernic Linux does not know ps2", message)
-        self.assertEqual(self.exported(), [])
+        self.assertIn("Space needed: ", message)
+        self.assertFalse(self.targets.exists())
 
-    def test_the_games_go_into_the_targets_folders(self):
+    def test_the_games_go_into_the_targets_folder_as_real_copies(self):
         import workbench_export
 
-        plan = self.plan()
-        outcome = workbench_export.run_export(plan)
+        before = CollectionSnapshot(self.roms)
+        golden = CollectionSnapshot(self.repository.folder / "Golden Copy")
+        outcome = workbench_export.run_export(self.plan())
         self.assertEqual(outcome.errors, [])
-        self.assertEqual(self.exported(), ["Roms/DOS/Game.pc/run.bat", "Roms/FC/A (USA) [famicom].nes",
-                                           "Roms/FC/A (USA).nes", "Roms/FC/B (Japan).nes", "Roms/SFC/C (USA).sfc"])
-        self.assertEqual((self.target / "Roms/FC/A (USA).nes").read_bytes(), b"a")
-        self.assertTrue((self.roms / "famicom" / "A (USA).nes").exists())  # the collection stays as it is
+        self.assertEqual(self.exported(), [
+            "Anbernic Linux/Roms/DOS/Game.pc/run.bat", "Anbernic Linux/Roms/FC/A (USA) [famicom].nes",
+            "Anbernic Linux/Roms/FC/A (USA).nes", "Anbernic Linux/Roms/FC/B (Japan).nes",
+            "Anbernic Linux/Roms/SFC/C (USA).sfc"])
+        exported = self.targets / "Anbernic Linux" / "Roms" / "FC" / "A (USA).nes"
+        self.assertEqual(exported.read_bytes(), b"a")
+        golden_file = self.repository.folder / "Golden Copy" / "nes" / "A (USA).nes"
+        self.assertFalse(os.path.samefile(exported, golden_file))  # no hard link
+        assert_collection_unchanged(self, before)
+        assert_collection_unchanged(self, golden)
         self.assertEqual(self.plan().files, 0)  # a second export copies nothing
 
     def test_a_second_export_copies_only_what_changed(self):
         import workbench_export
 
         workbench_export.run_export(self.plan())
-        (self.roms / "snes" / "C (USA).sfc").unlink()  # a hard link: replaced, never written into
         self.write("snes", "C (USA).sfc", b"changed")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        plan = self.plan()
+        self.assertEqual(plan.outdated, ["snes"])  # scanned anew: the golden copy is behind
+        self.build()
         plan = self.plan()
         self.assertEqual([(platform.folder, platform.copies) for platform in plan.platforms if platform.copies],
                          [("snes", [("C (USA).sfc", "C (USA).sfc")])])
         workbench_export.run_export(plan)
-        self.assertEqual((self.target / "Roms/SFC/C (USA).sfc").read_bytes(), b"changed")
+        self.assertEqual((self.targets / "Anbernic Linux/Roms/SFC/C (USA).sfc").read_bytes(), b"changed")
 
     def test_batocera_and_android_names(self):
         self.assertEqual([(platform.folder, platform.target) for platform in self.plan("batocera").platforms],
-                         [("dos", "dos"), ("nes", "nes"), ("ps2", "ps2"), ("snes", "snes"), ("famicom", "nes")])
-        self.assertEqual(self.plan("batocera").target, self.target / "roms")
-        self.assertEqual(self.plan("anbernic_android").target, self.target / "ROMs")
+                         [("dos", "dos"), ("nes", "nes"), ("ps2", "ps2"), ("snes", "snes")])
+        self.assertEqual(self.plan("batocera").target, self.targets / "Batocera" / "roms")
+        self.assertEqual(self.plan("anbernic_android").target, self.targets / "Anbernic Android" / "ROMs")
 
-    def test_a_roms_folder_is_taken_as_it_is(self):
+    def test_without_a_golden_copy_there_is_nothing_to_export(self):
+        import shutil
+
+        shutil.rmtree(self.repository.folder / "Golden Copy")
+        self.assertIn("There is no golden copy in", self.plan().problem)
+
+    def test_too_little_space_stops_it(self):
         import workbench_export
 
-        self.assertEqual(workbench_export.target_folder(self.target / "ROMS", "anbernic_linux"), self.target / "ROMS")
+        with mock.patch("workbench_golden._free_space", return_value=1):
+            plan = self.plan()
+        self.assertIn("not enough", plan.problem.casefold())
+        self.assertEqual(workbench_export.run_export(plan).copied, 0)
+        self.assertFalse(self.targets.exists())
 
-    def test_never_into_the_collection(self):
-        import workbench_export
-
-        plan = workbench_export.export_plan(self.roms, "batocera", self.roms / "nes", self.config)
-        self.assertIn("lies inside the collection", plan.problem)
-        plan = workbench_export.export_plan(self.roms, "batocera", self.roms.parent, self.config)
-        self.assertIn("lies inside the collection", plan.problem)  # parent/roms is the collection itself
-
-    def test_b_in_the_window_chooses_system_and_folder_then_exports(self):
+    def test_b_in_the_window_chooses_the_system_then_exports(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
-        with mock.patch.object(window, "ask", return_value="anbernic_linux"):
-            window._export_key()
-        self.assertIsNotNone(window.folder_panel)
-        self.assertEqual(window._choosing_export, "anbernic_linux")
-        with mock.patch.object(window, "ask", return_value=True) as ask, \
+        with mock.patch.object(window, "ask", side_effect=["anbernic_linux", True]) as ask, \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
-            window.folder_chosen(self.target)
+            window._export_key()
             self.finish(window)
             self.finish(window)
+        self.assertIsNone(window.folder_panel)  # no folder to choose any more
         self.assertIn("Export for Anbernic Linux", ask.call_args.args[2])
         self.assertTrue(info.call_args.args[1].startswith("5 file(s) exported"))
-        self.assertIn("Roms/SFC/C (USA).sfc", self.exported())
+        self.assertIn("Anbernic Linux/Roms/SFC/C (USA).sfc", self.exported())
+
+    def test_an_outdated_golden_copy_is_offered_to_be_updated_first(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        self.write("snes", "E (USA).sfc", b"e")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        with mock.patch.object(window, "ask", side_effect=["batocera", "update", True]) as ask, \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo"):
+            window._export_key()
+            for _ in range(4):
+                self.finish(window)
+        self.assertIn("The golden copy of 1 platform(s) is missing or out of date (snes)", ask.call_args_list[1].args[2])
+        self.assertTrue((self.repository.folder / "Golden Copy" / "snes" / "E (USA).sfc").is_file())
+        self.assertIn("Batocera/roms/snes/E (USA).sfc", self.exported())
 
 
 class ExportInformationTests(OverviewWindowBase):
-    """Stage 4 of the backends: game information and media go along in the form of the target."""
+    """Game information and media go along in the form of the target, from the golden copy's gamelist.xml."""
 
     def setUp(self):
         super().setUp()
@@ -9342,74 +9376,81 @@ class ExportInformationTests(OverviewWindowBase):
             "<image>./images/C (USA)-image.png</image><thumbnail>./images/C (USA)-boxart.jpg</thumbnail>"
             "<video>./videos/C (USA).mp4</video></game></gameList>", encoding="utf-8")
         import workbench_db
+        import workbench_golden
 
         workbench_db.scan_all(self.roms)
-        self.target = self.roms.parent / "card"
-        self.target.mkdir()
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        self.targets = self.repository.folder / "Targets"
 
     def export(self, backend):
         import workbench_export
 
-        plan = workbench_export.export_plan(self.roms, backend, self.target, self.config)
+        plan = workbench_export.export_plan(self.roms, backend, self.config)
         outcome = workbench_export.run_export(plan)
         self.assertEqual(outcome.errors, [])
-        again = workbench_export.export_plan(self.roms, backend, self.target, self.config)
+        again = workbench_export.export_plan(self.roms, backend, self.config)
         self.assertEqual(again.files, 0)  # everything is there: a second export writes nothing
         return plan
 
     def exported(self):
-        return sorted(path.relative_to(self.target).as_posix() for path in self.target.rglob("*") if path.is_file())
+        return sorted(path.relative_to(self.targets).as_posix() for path in self.targets.rglob("*") if path.is_file())
 
     def test_knulli_and_batocera_get_gamelist_and_media_in_the_platform_folder(self):
         plan = self.export("batocera")
         self.assertIn("3 medium/media to copy, 0 there already; 1 gamelist.xml file(s) to write.", plan.message())
-        self.assertEqual(self.exported(), ["roms/snes/C (USA).sfc", "roms/snes/D (USA).sfc", "roms/snes/gamelist.xml",
-                                           "roms/snes/images/C (USA)-boxart.jpg", "roms/snes/images/C (USA)-image.png",
-                                           "roms/snes/videos/C (USA).mp4"])
-        text = (self.target / "roms/snes/gamelist.xml").read_text(encoding="utf-8")
+        self.assertEqual(self.exported(), [
+            "Batocera/roms/snes/C (USA).sfc", "Batocera/roms/snes/D (USA).sfc", "Batocera/roms/snes/gamelist.xml",
+            "Batocera/roms/snes/images/C (USA)-boxart.jpg", "Batocera/roms/snes/images/C (USA)-image.png",
+            "Batocera/roms/snes/videos/C (USA).mp4"])
+        text = (self.targets / "Batocera/roms/snes/gamelist.xml").read_text(encoding="utf-8")
         self.assertIn("<image>./images/C (USA)-image.png</image>", text)
         self.assertIn("<desc>Text</desc>", text)
 
     def test_anbernic_linux_gets_one_png_per_game(self):
         self.export("anbernic_linux")
-        self.assertEqual(self.exported(), ["Roms/SFC/C (USA).sfc",
-                                           "Roms/SFC/D (USA).sfc", "Roms/SFC/Imgs/C (USA).png"])
-        self.assertEqual((self.target / "Roms/SFC/Imgs/C (USA).png").read_bytes(), b"png")
+        self.assertEqual(self.exported(), ["Anbernic Linux/Roms/SFC/C (USA).sfc", "Anbernic Linux/Roms/SFC/D (USA).sfc",
+                                           "Anbernic Linux/Roms/SFC/Imgs/C (USA).png"])
+        self.assertEqual((self.targets / "Anbernic Linux/Roms/SFC/Imgs/C (USA).png").read_bytes(), b"png")
 
     def test_a_picture_that_is_no_png_is_counted(self):
+        import workbench_db
         import workbench_export
+        import workbench_golden
 
         (self.roms / "snes" / "images" / "C (USA)-image.png").unlink()  # only the JPG is left
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
         with mock.patch.object(workbench_export, "can_convert", return_value=False):
-            plan = workbench_export.export_plan(self.roms, "anbernic_linux", self.target, self.config)
+            plan = workbench_export.export_plan(self.roms, "anbernic_linux", self.config)
         self.assertIn("1 picture(s) are no PNG and are left out", plan.message())
 
     def test_android_gets_the_media_of_es_de(self):
         self.export("anbernic_android")
-        self.assertEqual(self.exported(), ["ES-DE/downloaded_media/snes/covers/C (USA).jpg",
-                                           "ES-DE/downloaded_media/snes/screenshots/C (USA).png",
-                                           "ES-DE/downloaded_media/snes/videos/C (USA).mp4",
-                                           "ES-DE/gamelists/snes/gamelist.xml", "ROMs/snes/C (USA).sfc",
-                                           "ROMs/snes/D (USA).sfc"])
-        text = (self.target / "ES-DE/gamelists/snes/gamelist.xml").read_text(encoding="utf-8")
+        self.assertEqual(self.exported(), ["Anbernic Android/ES-DE/downloaded_media/snes/covers/C (USA).jpg",
+                                           "Anbernic Android/ES-DE/downloaded_media/snes/screenshots/C (USA).png",
+                                           "Anbernic Android/ES-DE/downloaded_media/snes/videos/C (USA).mp4",
+                                           "Anbernic Android/ES-DE/gamelists/snes/gamelist.xml",
+                                           "Anbernic Android/ROMs/snes/C (USA).sfc", "Anbernic Android/ROMs/snes/D (USA).sfc"])
+        text = (self.targets / "Anbernic Android/ES-DE/gamelists/snes/gamelist.xml").read_text(encoding="utf-8")
         self.assertIn("<path>./C (USA).sfc</path>", text)
         self.assertNotIn("<image>", text)  # ES-DE finds the media by the ROM's name
 
 
 class ExportTerminalTests(OverviewTerminalBase):
 
-    async def test_b_in_the_terminal_chooses_system_and_folder_then_exports(self):
-        target = self.roms.parent / "card"
-        target.mkdir()
+    async def test_b_in_the_terminal_chooses_the_system_then_exports(self):
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        target = self.repository.folder / "Targets" / "Anbernic Linux"
         app = self.app(self.roms)
         async with app.run_test(size=(140, 40)) as pilot:
             await self.settle(app, pilot)
             await pilot.press("b")
             await pilot.pause()
             app.screen.query_one("#answer-1").press()  # Anbernic Linux
-            await self.settle(app, pilot)
-            self.assertIsInstance(app.screen, self.tui.FolderScreen)
-            app.screen.dismiss(target)
             await self.settle(app, pilot)
             self.assertIn("Export for Anbernic Linux", str(app.screen.query_one("#question-text").render()))
             app.screen.query_one("#answer-0").press()

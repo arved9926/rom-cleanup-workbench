@@ -151,6 +151,12 @@ def _key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
+def _game_files(directory: Path) -> list[str]:
+    from workbench_export import _game_files as game_files
+
+    return game_files(directory)
+
+
 def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, jobs: dict) -> dict:
     """The kept game files of one folder under name, with the planned renames. results may be those of a
     planned merge (several folders): only folder's own files are taken here."""
@@ -320,8 +326,8 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
             plan.platforms.append((row.folder, row.folder))
             built.add(row.folder)
             continue
-        if not row.has_games and not row.sources:
-            continue  # an empty folder or only side files: nothing to copy
+        if not row.has_games and not row.sources and not _game_files(root / row.folder):
+            continue  # an empty folder or only side files: nothing to copy (game folders such as DOS's count)
         members = [row.folder, *row.sources]
         if row.state == NOT_SCANNED:
             plan.not_scanned += members

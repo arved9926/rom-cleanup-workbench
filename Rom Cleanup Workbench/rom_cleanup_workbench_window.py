@@ -1083,7 +1083,6 @@ class ReviewWindow:
         self._batch = None  # the running scan of all platforms: (queue, cancel flag)
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
         self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
-        self._choosing_export = None  # b in the overview: the folder choice picks the export's target (backend)
         self._choosing_repository = None  # a roms folder without one: the folder choice picks its game repository
         self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
         self._waiting = False  # _wait_for: a short job runs in a thread, the window only redraws meanwhile
@@ -1284,12 +1283,10 @@ class ReviewWindow:
         panel.tree.focus_set()
 
     def folder_chosen(self, folder: Path) -> None:
-        donor, export, repository_for = self._choosing_donor, self._choosing_export, self._choosing_repository
+        donor, repository_for = self._choosing_donor, self._choosing_repository
         self.close_folder_panel()
         if repository_for is not None:
             self.create_repository(folder, repository_for)
-        elif export is not None:
-            self.export_to(export, folder)
         elif donor:
             self.enrich_from(folder)
         else:
@@ -1495,7 +1492,6 @@ class ReviewWindow:
         self.folder_panel.frame.destroy()
         self.folder_panel = None
         self._choosing_donor = False
-        self._choosing_export = None
         self._choosing_repository = None
         self._hide_panel()
         if self.review is None and self._analysis is None and self.collection_root is not None:
@@ -2801,7 +2797,7 @@ class ReviewWindow:
         self.status.set(message)
 
     def _export_key(self) -> None:
-        """b or Export... in the overview: the target system, then the folder, then the dry run asks."""
+        """b or Export... in the overview: the target system, then the dry run asks."""
         from workbench_platforms import BACKENDS
 
         if not self._overview_keys_work() or self._batch is not None or self._busy is not None:
@@ -2813,16 +2809,13 @@ class ReviewWindow:
         if backend is None:
             self.status.set(tr("export.cancelled"))
             return
-        self.close_overview()
-        self._choosing_export = backend
-        panel = self.folder_panel = FolderPanel(self, self.collection_root.parent)
-        self._show_panel(panel.frame)
-        self.status.set(tr("export.choose_folder"))
-        panel.tree.focus_set()
+        self.export_to(backend)
 
-    def export_to(self, backend: str, folder: Path) -> None:
-        """The dry run in the background, one question with its result, then the copies."""
+    def export_to(self, backend: str, asked: bool = False) -> None:
+        """The dry run in the background, one question with its result, then the copies into Targets. A
+        golden copy that is missing or out of date is offered to be updated first."""
         from workbench_export import export_plan, run_export
+        from workbench_golden import golden_plan, run_golden
 
         root, title = self.collection_root, tr("export.title")
         if root is None or self.overview_panel is None:
@@ -2838,6 +2831,19 @@ class ReviewWindow:
             if error is not None or plan.problem:
                 messagebox.showerror(title, error or plan.problem, parent=self.root)
                 return
+            if plan.outdated and not asked:
+                answer = self.ask("question", title, tr("export.outdated", count=len(plan.outdated),
+                                                        folders=", ".join(plan.outdated)),
+                                  (("export.update_first", "update"), ("export.as_it_is", "go"),
+                                   ("settings.cancel", None)), "update")
+                if answer is None:
+                    self.status.set(tr("export.cancelled"))
+                    return
+                if answer == "update":
+                    self._in_background(lambda report: run_golden(golden_plan(root, config), report),
+                                        lambda _outcome, error: self.export_to(backend, asked=True) if error is None
+                                        else messagebox.showerror(title, error, parent=self.root), writing=True)
+                    return
             if not plan.files:
                 messagebox.showinfo(title, tr("export.nothing") + "\n\n" + plan.message(), parent=self.root)
                 return
@@ -2861,7 +2867,7 @@ class ReviewWindow:
                     messagebox.showinfo(title, message, parent=self.root)
                 self.status.set(message.split("\n")[0])
 
-        self._in_background(lambda report: export_plan(root, backend, folder, config, report), planned)
+        self._in_background(lambda report: export_plan(root, backend, config, report), planned)
 
     def _normalize_key(self) -> None:
         """v in the overview: plans that the folders of one system go into one (genesis and md into megadrive),
