@@ -1809,7 +1809,7 @@ class ReviewWindow:
             "x": self.demote_selected, "k": self.promote_selected, "s": self.toggle_settings,
             "f": self.choose_directory, "r": self.reanalyze, "c": self.show_credits, "q": self._quit_key,
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
-            "n": self._no_games_key, "g": self.toggle_report, "w": self._write_key,
+            "n": self._no_games_key, "g": self.toggle_report,
             "e": self._edit_key, "z": self.toggle_compact,
             "j": self._merge_key, "i": self._enrich_key, "t": self._system_key, "v": self._normalize_key,
             "b": self._export_key,
@@ -2008,53 +2008,6 @@ class ReviewWindow:
         self.tree.focus(row)
         self.open_info("game")
         return "break"
-
-    def _write_key(self) -> None:
-        """w: the gamelist.xml of the highlighted platform (overview) or of the open one (list)."""
-        if self._overview_keys_work():
-            folder = self.overview_panel.selected()
-            if folder is not None and self._batch is None:
-                self.write_gamelist(self.collection_root / folder)
-        elif self.review is not None and not self._list_locked():
-            self.write_gamelist(self.directory)
-
-    def write_gamelist(self, directory) -> bool:
-        """Asks, then writes the platform's gamelist.xml from the database. Returns whether it was written."""
-        from workbench_db import collection_root, platform_row, writable_entries, write_gamelist
-        from workbench_gamelist import GAMELIST_NAME
-
-        directory = Path(directory)
-        if collection_root(directory) is None:
-            self.status.set(tr("game.only_collection"))
-            return False
-        count = writable_entries(directory)
-        if not count:
-            messagebox.showinfo(tr("gamelist.write_title"), tr("gamelist.nothing_to_write",
-                                                               platform=directory.name), parent=self.root)
-            return False
-        question = tr("gamelist.write_question", platform=directory.name, count=count)
-        from workbench_db import gamelist_path
-
-        target = gamelist_path(directory)
-        if target.parent != directory:  # ES-DE or RetroPie keep it outside the platform folder
-            question += "\n\n" + tr("gamelist.from", path=target)
-        if target.exists():
-            question += "\n\n" + tr("gamelist.backup_note")
-        if not messagebox.askyesno(tr("gamelist.write_title"), question, parent=self.root):
-            return False
-        try:
-            written, _backup = write_gamelist(directory)
-        except (OSError, ValueError) as error:
-            messagebox.showerror(tr("gamelist.write_title"), tr("gamelist.write_failed", error=error), parent=self.root)
-            return False
-        self.status.set(tr("gamelist.written", platform=directory.name, count=written))
-        if self.overview_panel is not None and self.collection_root is not None:
-            self.overview_panel.set_row(platform_row(self.collection_root, directory.name, self.config_loader()))
-        elif self.review is not None:
-            from workbench_db import platform_label
-
-            self._show_directory(platform_label(self.directory) or None)
-        return True
 
     def toggle_game_view(self) -> None:
         self._toggle_info("game")
@@ -2738,8 +2691,9 @@ class ReviewWindow:
         panel.tree.focus_set()
 
     def enrich_from(self, donor: Path) -> None:
-        """The dry run, one question with its result, then the enrichment and the offer to write the gamelists."""
-        from workbench_enrich import apply_enrich, enrich_plan
+        """The dry run, one question with its result, then the enrichment. Enriched from this donor before:
+        first the offer to discard what it gave."""
+        from workbench_enrich import apply_enrich, discard_enrichment, enrich_plan, enriched_from
 
         root = self.collection_root
         if root is None or self.overview_panel is None:
@@ -2752,6 +2706,19 @@ class ReviewWindow:
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("enrich.title"), str(error), parent=self.root)
             return
+        games, media = enriched_from(root, donor)
+        if games or media:
+            answer, _text = self.ask("question", tr("enrich.title"),
+                                     tr("enrich.again", donor=donor, games=games, media=media),
+                                     (("enrich.again_run", "run"), ("enrich.discard", "discard"),
+                                      ("settings.cancel", None)), "run")
+            if answer is None:
+                return
+            if answer == "discard":
+                games, media = discard_enrichment(root, donor)
+                self.show_overview()
+                self.status.set(tr("enrich.discarded", games=games, media=media))
+                return
 
         def planned(plan, error) -> None:
             self.status.set("")
@@ -2781,30 +2748,9 @@ class ReviewWindow:
                 messagebox.showinfo(tr("enrich.title"), outcome.message(), parent=self.root)
             self.show_overview()
             self.status.set(outcome.message().split("\n")[0])
-            self._offer_enriched_gamelists(outcome.changed)
 
         self._in_background(lambda report: enrich_plan(root, donor, config, lambda platform, done, total, phase: report(
             tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned)
-
-    def _offer_enriched_gamelists(self, folders) -> None:
-        from workbench_db import writable_entries, write_gamelist
-
-        folders = [folder for folder in folders if writable_entries(folder)]
-        if not folders or not messagebox.askyesno(
-                tr("gamelist.write_title"),
-                tr("enrich.gamelists", count=len(folders), names=", ".join(folder.name for folder in folders)),
-                parent=self.root):
-            return
-        errors = []
-        for folder in folders:
-            try:
-                write_gamelist(folder)
-            except (OSError, ValueError) as error:
-                errors.append(f"{folder.name}: {error}")
-        if errors:
-            messagebox.showerror(tr("gamelist.write_title"), tr("gamelist.write_failed", error="\n".join(errors)),
-                                 parent=self.root)
-        self.show_overview()
 
     def _merge_key(self) -> None:
         """j or Merge... in the overview: first on the platform to merge, then on the target."""

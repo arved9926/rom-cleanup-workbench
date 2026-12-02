@@ -1452,9 +1452,6 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--scan-all", action="store_true",
                       help="without window: scan every platform folder of the collection into the database of its "
                            "game repository (give the game repository or the roms folder)")
-    mode.add_argument("--write-gamelists", action="store_true",
-                      help="without window: write the gamelist.xml of every platform of the collection from the "
-                           "database of its game repository (each old file is kept as gamelist.xml.<date>.bak)")
     mode.add_argument(
         "--review", choices=[REVIEW_ALL],
         help="open the window with all marked games, whatever view was chosen last",
@@ -1577,26 +1574,6 @@ def _scan_all_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentPar
     return 0
 
 
-def _write_gamelists_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """--write-gamelists: the gamelist.xml of every platform with information, from the database."""
-    from workbench_db import write_all_gamelists
-
-    if args.directory is None:
-        parser.error("--write-gamelists needs the game repository or the roms folder")
-    roms = _collection_in_terminal(args.directory)
-    if roms is None:
-        return 1
-    try:
-        written = write_all_gamelists(roms)
-    except (OSError, ValueError) as error:
-        print(tr("gamelist.write_failed", error=error), file=sys.stderr)
-        return 1
-    for platform, count, _backup in written:
-        print(tr("terminal.gamelist_written", platform=platform, count=count))
-    print(tr("terminal.gamelists_done", count=len(written)))
-    return 0
-
-
 def _config_path(args: argparse.Namespace) -> Path | None:
     if args.config is not None:
         return args.config
@@ -1660,8 +1637,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.scan_all:
         return _scan_all_in_terminal(args, parser)
-    if args.write_gamelists:
-        return _write_gamelists_in_terminal(args, parser)
 
     if args.yes:
         return _golden_in_terminal(args, parser, load_config)

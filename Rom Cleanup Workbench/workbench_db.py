@@ -687,19 +687,6 @@ class Collection:
                  json.dumps([item.as_dict() for item in gamelist.problems], ensure_ascii=False),
                  json.dumps([item.as_dict() for item in gamelist.notes], ensure_ascii=False)))
 
-    def mark_gamelist_written(self, folder: str, stamp: tuple, sha256: str, entries: int, provider: list) -> None:
-        """The gamelist.xml was written from the database: it counts as read, without problems."""
-        platform_id = self._platform_id(folder)
-        moment = datetime.now().isoformat(timespec="seconds")
-        with self._db:
-            self._db.execute(
-                "INSERT INTO gamelist_files (platform_id, size, mtime_ns, sha256, imported_at, provider_json, entries, "
-                "problems_json, notes_json) VALUES (?, ?, ?, ?, ?, ?, ?, '[]', '[]') ON CONFLICT (platform_id) DO UPDATE "
-                "SET size = excluded.size, mtime_ns = excluded.mtime_ns, sha256 = excluded.sha256, "
-                "imported_at = excluded.imported_at, provider_json = excluded.provider_json, entries = excluded.entries, "
-                "problems_json = '[]', notes_json = '[]'",
-                (platform_id, stamp[0], stamp[1], sha256, moment, json.dumps(provider, ensure_ascii=False), entries))
-
     def touch_gamelist(self, folder: str, stamp: tuple) -> None:
         """The gamelist.xml has a new change time but the same content: only the stamp is new."""
         platform_id = self._platform_id(folder)
@@ -718,8 +705,10 @@ class Collection:
         gone = [rom for rom, kind in rows
                 if ((not (directory / rom).is_dir()) if kind == "folder" else rom not in rom_names)]
         known = {rom for rom, _kind in rows} - set(gone)
-        media = self._db.execute("SELECT rom, category, path FROM media WHERE platform_id = ?",
-                                 (platform_id,)).fetchall()
+        media = self._db.execute("SELECT rom, category, path FROM media WHERE platform_id = ? "
+                                 "AND origin <> 'donor'", (platform_id,)).fetchall()
+        donor_media = self._db.execute("SELECT rom, category, path FROM media WHERE platform_id = ? "
+                                       "AND origin = 'donor'", (platform_id,)).fetchall()
         listings: dict[Path, set] = {}
 
         def present(path: str) -> bool:  # one listing per folder, not a call per file (network drives)
@@ -737,6 +726,7 @@ class Collection:
 
         lost = [(rom, category, path) for rom, category, path in media
                 if (rom is not None and rom not in known) or not present(path)]
+        lost += [(rom, category, path) for rom, category, path in donor_media if rom is not None and rom not in known]
         if not gone and not lost:
             return
         with self._db:
@@ -1057,12 +1047,13 @@ class Collection:
 
     # Enriching from another collection -----------------------------------------------------------
 
-    def enrich(self, folder: str, rom: str, values: dict, genreid: str | None, media: list, source: str) -> None:
+    def enrich(self, folder: str, rom: str, values: dict, genreid: str | None, media: list, source: str,
+               origin: str = "found") -> None:
         """Fills empty fields of a ROM's entry (creating it if needed) and records where they came from.
 
-        values: column -> value; genreid: the genre number for the extra tags; media: [(category, path)]
-        of copied files, relative to the platform folder. The caller commits (one transaction per
-        platform: on a network drive every commit costs time).
+        values: column -> value; genreid: the genre number for the extra tags; media: [(category, path)],
+        relative to the platform folder or absolute (a file in the donor, origin "donor"). The caller
+        commits (one transaction per platform: on a network drive every commit costs time).
         """
         platform_id = self._platform_id(folder)
         row = self._db.execute("SELECT extra_json, donor_json FROM game_info WHERE platform_id = ? AND rom = ?",
@@ -1087,8 +1078,59 @@ class Collection:
                           bool(values or genreid is not None), platform_id, rom))
         for category, path in media:
             self._db.execute("INSERT OR IGNORE INTO media (platform_id, rom, category, path, origin) "
-                             "VALUES (?, ?, ?, ?, 'found')", (platform_id, rom, category, path))
+                             "VALUES (?, ?, ?, ?, ?)", (platform_id, rom, category, path, origin))
         self._db.execute("UPDATE platforms SET summary_key = NULL WHERE id = ?", (platform_id,))
+
+    def _donor_rows(self, name: str, folder: str):
+        """The fields (rowid, platform, rom, donor dict, its columns from the donor) and the media rows
+        (rowid) that enriching from the donor folder (its name, its absolute path) left."""
+        prefix = name + "/"
+        fields = []
+        for rowid, platform_id, rom, donor_json in self._db.execute(
+                "SELECT rowid, platform_id, rom, donor_json FROM game_info WHERE donor_json IS NOT NULL"):
+            donor = json.loads(donor_json or "{}")
+            columns = [column for column, source in donor.items() if str(source).startswith(prefix)]
+            if columns:
+                fields.append((rowid, platform_id, rom, donor, columns))
+        start = folder.replace("\\", "/").rstrip("/").casefold() + "/"
+        media = [rowid for rowid, path in self._db.execute(
+            "SELECT rowid, path FROM media WHERE origin = 'donor'")
+            if path.replace("\\", "/").casefold().startswith(start)]
+        return fields, media
+
+    def enrichment_of(self, name: str, folder: str) -> tuple[int, int]:
+        fields, media = self._donor_rows(name, folder)
+        return len(fields), len(media)
+
+    def discard_enrichment(self, name: str, folder: str) -> tuple[int, int]:
+        from workbench_gamelist import title_of
+
+        fields, media = self._donor_rows(name, folder)
+        with self._db:
+            for rowid, platform_id, rom, donor, columns in fields:
+                row = self._db.execute("SELECT created, extra_json, edited_json FROM game_info WHERE rowid = ?",
+                                       (rowid,)).fetchone()
+                edited = set(json.loads(row[2] or "[]"))
+                extra = json.loads(row[1] or "[]")
+                values = {}
+                for column in columns:
+                    del donor[column]
+                    if column in edited:
+                        continue
+                    if column == "genreid":
+                        extra = [item for item in extra if item[0] != "genreid"]
+                    elif column == "name":  # only an entry it created got its name: the file's title again
+                        values[column] = title_of(rom)
+                        values["created"] = 1
+                    else:
+                        values[column] = None
+                assignments = "".join(f"{column} = ?, " for column in values)
+                self._db.execute(f"UPDATE game_info SET {assignments}extra_json = ?, donor_json = ? WHERE rowid = ?",
+                                 (*values.values(), json.dumps(extra, ensure_ascii=False) if extra else None,
+                                  json.dumps(donor, ensure_ascii=False) if donor else None, rowid))
+                self._db.execute("UPDATE platforms SET summary_key = NULL WHERE id = ?", (platform_id,))
+            self._db.executemany("DELETE FROM media WHERE rowid = ?", [(rowid,) for rowid in media])
+        return len(fields), len(media)
 
     # Merging two platforms -----------------------------------------------------------------------
 
@@ -2259,69 +2301,6 @@ def gamelist_report(directory: Path | None) -> dict | None:
 
 # Stage 5: writing the gamelist.xml ------------------------------------------------------------------
 
-def writable_entries(directory: Path) -> int:
-    """How many games and folders a written gamelist.xml would hold (BIOS files and no games not)."""
-    return sum(1 for item in load_game_info(directory).values() if item["kind"] in ("game", "folder"))
-
-
-def write_gamelist(directory: Path, when: datetime | None = None) -> tuple[int, str | None]:
-    """Writes the platform's gamelist.xml from the database; only when the user asks for it.
-
-    The file there is first copied to gamelist.xml.<date_time>.bak (the last three copies stay).
-    The new file is written under another name and then put in place, so that a break never leaves
-    half a gamelist.xml. Afterwards it counts as read. Returns (entries written, backup name or None).
-    """
-    import shutil
-
-    from workbench_gamelist import BACKUP_RE, BACKUPS_KEPT, GAMELIST_NAME, build_gamelist
-
-    directory = Path(directory)
-    root = collection_root(directory)
-    if root is None:
-        from translations import tr
-
-        raise ValueError(tr("game.only_collection"))
-    name = directory.name
-    with Collection(root) as collection:
-        entries = [item for item in collection.game_info(name).values() if item["kind"] in ("game", "folder")]
-        if not entries:
-            return 0, None
-        record = collection.gamelist_record(name)
-        provider = (record or {}).get("provider")
-        text = build_gamelist(entries, provider, name)
-        # Where it was read (ES-DE or RetroPie keep it outside), else in the platform folder.
-        path = Path(record["source"]) if record and record.get("source") else directory / GAMELIST_NAME
-        place = path.parent
-        backup = None
-        if path.exists():
-            backup = f"{GAMELIST_NAME}.{(when or datetime.now()).strftime('%Y-%m-%d_%H%M%S')}.bak"
-            shutil.copy2(path, place / backup)
-        temporary = place / (GAMELIST_NAME + ".tmp")
-        temporary.write_bytes(text.encode("utf-8"))
-        os.replace(temporary, path)
-        backups = sorted(item for item in os.listdir(place) if BACKUP_RE.match(item))
-        for old in backups[:-BACKUPS_KEPT]:
-            try:
-                (place / old).unlink()
-            except OSError:
-                pass
-        stat = path.stat()
-        from workbench_gamelist import SOFTWARE, WEB
-
-        lines = [list(item) for item in (provider or [])]
-        tags = [tag for tag, _text in lines]
-        for tag, value in (("system", name), ("software", SOFTWARE), ("web", WEB)):
-            if tag in tags:
-                if tag != "system":
-                    lines[tags.index(tag)][1] = value
-            else:
-                lines.append([tag, value])
-        collection.mark_gamelist_written(name, (stat.st_size, stat.st_mtime_ns),
-                                         hashlib.sha256(text.encode("utf-8")).hexdigest(), len(entries), lines)
-        collection.set_gamelist_source(name, _source_of(directory, path))
-    return len(entries), backup
-
-
 def assign_system(root: Path, folder: str, name: str, config: Config) -> tuple[OverviewRow | None, str]:
     """Key t in the overview: the system a platform folder holds, by hand. name: a standard name or any
     known spelling (SFC, genesis); empty: recognize it by the folder's name again. Returns the platform's
@@ -2348,20 +2327,6 @@ def platform_row(root: Path, folder: str, config: Config) -> OverviewRow:
     with Collection(root) as collection:
         return _overview_row(collection, Path(root) / folder, config)
 
-
-def write_all_gamelists(root: Path) -> list[tuple[str, int, str | None]]:
-    """--write-gamelists: every platform with information; (platform, entries, backup) for each written."""
-    written = []
-    with Collection(root) as collection:
-        folders = [directory for directory in collection.platform_folders() if not collection.is_no_games(directory.name)]
-    for directory in folders:
-        count, backup = write_gamelist(directory)
-        if count:
-            written.append((directory.name, count, backup))
-    return written
-
-
-# Stage 6: editing the game information ------------------------------------------------------------
 
 def edit_game(directory: Path, rom: str, form: dict) -> list[str]:
     """Saves a filled-in edit form for a ROM; ValueError if a value is wrong. Returns the changed columns."""
