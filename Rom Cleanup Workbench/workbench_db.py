@@ -201,6 +201,10 @@ class NoRepository(ValueError):
 class Repository:
     folder: Path
     originals: Path
+    name: str = ""  # the name the user gave it; the folder's name where it has none
+
+    def __post_init__(self):
+        object.__setattr__(self, "name", self.name or Path(self.folder).name)  # frozen
 
     @property
     def database(self) -> Path:
@@ -232,7 +236,8 @@ def read_repository(folder: Path) -> Repository | None:
     originals = data.get("originals") if isinstance(data, dict) else None
     if not isinstance(originals, str) or not originals:
         return None
-    repository = Repository(folder, folder / originals)  # an absolute path replaces the folder
+    name = data.get("name") if isinstance(data.get("name"), str) else ""
+    repository = Repository(folder, folder / originals, name.strip())  # an absolute path replaces the folder
     _repositories[_same_key(repository.originals)] = folder
     return repository
 
@@ -260,7 +265,7 @@ def old_database(roms: Path) -> Path | None:
     return path if path.is_file() else None
 
 
-def create_repository(folder: Path, originals: Path) -> tuple[Repository, bool]:
+def create_repository(folder: Path, originals: Path, name: str | None = None) -> tuple[Repository, bool]:
     """Makes folder the game repository of the roms folder originals; nothing is written into originals.
 
     A database of version 0.24 in the roms folder is copied (it stays where it is). Returns the
@@ -281,7 +286,8 @@ def create_repository(folder: Path, originals: Path) -> tuple[Repository, bool]:
     else:
         reference = str(originals.absolute())
     with open(database / REPOSITORY_FILE, "w", encoding="utf-8") as handle:
-        json.dump({"originals": reference}, handle, indent=2)
+        json.dump({"originals": reference, "name": (name or "").strip() or folder.name}, handle, indent=2,
+                  ensure_ascii=False)
         handle.write("\n")
     taken_over = False
     old = old_database(originals)
@@ -296,6 +302,15 @@ def create_repository(folder: Path, originals: Path) -> tuple[Repository, bool]:
         taken_over = True
     repository = read_repository(folder)
     return repository, taken_over
+
+
+def proposed_name(roms: Path) -> str:
+    """The name proposed for a new game repository: the roms folder's, or the folder around it where the
+    roms folder has a general name (roms, Originals)."""
+    roms = Path(roms)
+    if roms.name.casefold() in ("roms", ORIGINALS.casefold()) and roms.parent.name:
+        return roms.parent.name
+    return roms.name
 
 
 def proposed_repository(roms: Path) -> Path:
@@ -1277,12 +1292,30 @@ def collection_root(directory: Path) -> Path | None:
     return parent if repository_of(parent) is not None else None
 
 
+def case_twins(folders) -> list[list[str]]:
+    """The folders whose names differ only in upper and lower case (mame and MAME), each group sorted.
+
+    Windows does not keep such folders apart on a network drive: it shows the files of one with the size
+    or date of the other, so they count as changed after every scan. The program only points this out;
+    the collection is not changed."""
+    groups: dict[str, list[str]] = {}
+    for folder in folders:
+        groups.setdefault(folder.casefold(), []).append(folder)
+    # lower case first: mame / MAME
+    return [sorted(group, key=str.swapcase) for _key, group in sorted(groups.items()) if len(group) > 1]
+
+
+def twins_text(twins: list[list[str]]) -> str:
+    """mame / MAME, fbneo / FBNEO: the groups of case_twins for a message."""
+    return ", ".join(" / ".join(group) for group in twins)
+
+
 def remember_folder(settings_path: Path, collection: Path | None, directory: Path | None) -> None:
-    """On leaving: the roms folder in use (or the folder on its own) opens at the next start without a
-    folder. Never stops the program from closing."""
+    """On leaving: the game repository in use opens at the next start without a folder. A folder on its
+    own is not remembered: it is no longer opened. Never stops the program from closing."""
     from workbench_state import save_last_collection
 
-    folder = start_folder(collection or directory)
+    folder = start_folder(collection) if collection is not None else None
     if folder is None:
         return
     try:

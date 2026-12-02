@@ -156,3 +156,10 @@ Acht Schritte (0 bis 7), jeder lauffähig, getestet, lokal committet; nach jedem
 
 - **Ordner desselben Systems von selbst vereinen.** Wenn `sms` in der Golden Copy zu `mastersystem` wird, muss auch `ATOMISWAVE` mit `atomiswave` vereint werden; alles andere ergibt keinen Sinn (Wunsch des Nutzers). Heute landen beide zwar im selben Golden-Copy-Ordner, werden aber nur nach `j` oder `v` gemeinsam analysiert (Doppel über die Ordner hinweg). Künftig sollen Ordner, die auf denselben Standard-Namen führen, ohne eigenen Schritt als eine Plattform gelten (Ziel: der Ordner mit dem Standard-Namen, sonst der erste); `v` wird dann für diesen Fall überflüssig. Offen: ob man das für einen Ordner abschalten kann (eigene Plattform bleiben).
 - **Erledigt (2026-12-02):** `join_systems` plant beim Laden der Übersicht die Ordner, die auf denselben Standard-Namen führen, in den Ordner mit diesem Namen (sonst den ersten). Abschalten: `j` nimmt es zurück und merkt sich `platforms.apart` (Schema 12); `v` oder ein neues `j` hebt das auf. Dazu im Katalog `pspminis` → `psp` (Sony) und `VARCADE` → `arcade`. Das Tutorial (Lektion 2 erklärt noch `j` für famicom → nes) wird beim nächsten Doku-Abgleich nachgezogen. 739 Tests.
+
+## Ordnerwahl und Hinweise (2026-12-02)
+
+- **Keine Analyse einzelner Ordner mehr.** Ein Ordner ohne Sammlung wird mit einer Meldung abgelehnt (`folder.no_collection`); gemerkt werden beim Schließen nur noch Game-Repositorys.
+- **Name des Game-Repositorys.** Beim Anlegen fragt das Programm nach einem Namen (Vorschlag: der `roms`-Ordner bzw. der Ordner um `roms`/`Originals`); er steht in `repository.json` (`name`).
+- **Wechseln.** Jedes geöffnete Game-Repository steht in den Einstellungen (`repositories`); ab zwei bekannten zeigt `f` in der Übersicht ein Menü mit den Namen und `Anderes...`.
+- **Ordner in anderer Schreibweise.** `mame`/`MAME`, `fbneo`/`FBNEO`, `atomiswave`/`ATOMISWAVE` auf dem NAS: Windows (SMB) hält sie nicht auseinander und mischt Größe und Datum, sodass sie nach jedem Scan gelb sind. Abhilfe nur auf dem NAS; die Übersicht weist einmal je Start und Repository darauf hin (`case_twins`).

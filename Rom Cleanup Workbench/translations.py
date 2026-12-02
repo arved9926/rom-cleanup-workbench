@@ -535,6 +535,14 @@ _EN = {
     "subfolder.left_out": "{folder} is left out: its games do not reach the golden copy. j integrates it again.",
     "subfolder.scanning": "Scanning {folder}: {done} of {total} files",
     "subfolder.only_j": "{folder} is a collection subfolder: j integrates it into its platform or leaves it out; Enter opens its platform.",
+    "folder.no_collection": "{folder} is no roms folder and no game repository. Choose the folder that holds the platform folders (nes, snes …) or a game repository; a folder on its own is no longer analysed.",
+    "folder.only_overview": "Another game repository is chosen in the overview: Esc, then f.",
+    "repository.name_prompt": "Name of the game repository (shown in the title row and in the menu of f):",
+    "repository.switch_title": "Game repository",
+    "repository.switch_question": "Which game repository should open?",
+    "repository.other": "Other...",
+    "overview.case_title": "Folders in another spelling",
+    "overview.case_twins": "These folders differ only in upper and lower case: {pairs}. Windows does not keep such folders apart on a network drive: it shows the files of one with the size or date of the other. That is why they count as changed after every scan, and the games of one may show up in the other. Rename one of them on the NAS, or move their games into one folder there. The program does not change the collection.",
 }
 
 _DE = {
@@ -1049,6 +1057,14 @@ _DE = {
     "subfolder.left_out": "{folder} bleibt draußen: Seine Spiele kommen nicht in die Golden Copy. j gliedert ihn wieder ein.",
     "subfolder.scanning": "Scanne {folder}: {done} von {total} Dateien",
     "subfolder.only_j": "{folder} ist ein Sammlungs-Unterordner: j gliedert ihn in seine Plattform ein oder lässt ihn draußen; Enter öffnet seine Plattform.",
+    "folder.no_collection": "{folder} ist weder ein roms-Ordner noch ein Game-Repository. Wähle den Ordner mit den Plattform-Ordnern (nes, snes …) oder ein Game-Repository; einzelne Ordner werden nicht mehr analysiert.",
+    "folder.only_overview": "Ein anderes Game-Repository wählst du in der Übersicht: Esc, dann f.",
+    "repository.name_prompt": "Name des Game-Repositorys (steht in der Kopfzeile und im Menü von f):",
+    "repository.switch_title": "Game-Repository",
+    "repository.switch_question": "Welches Game-Repository soll sich öffnen?",
+    "repository.other": "Anderes...",
+    "overview.case_title": "Ordner in anderer Schreibweise",
+    "overview.case_twins": "Diese Ordner unterscheiden sich nur in Groß- und Kleinschreibung: {pairs}. Windows hält solche Ordner auf einem Netzlaufwerk nicht auseinander: Es zeigt die Dateien des einen mit Größe oder Datum des anderen. Deshalb gelten sie nach jedem Scan als geändert, und Spiele des einen können im anderen auftauchen. Benenne einen davon auf dem NAS um oder verschiebe ihre Spiele dort in einen Ordner. Das Programm ändert die Sammlung nicht.",
 }
 
 _IT = {
@@ -1563,6 +1579,14 @@ _IT = {
     "subfolder.left_out": "{folder} resta fuori: i suoi giochi non arrivano nella copia master. j la integra di nuovo.",
     "subfolder.scanning": "Scansione di {folder}: {done} di {total} file",
     "subfolder.only_j": "{folder} è una sottocartella di raccolta: j la integra nella sua piattaforma o la lascia fuori; Invio apre la sua piattaforma.",
+    "folder.no_collection": "{folder} non è né una cartella roms né un repository di giochi. Scegli la cartella che contiene le cartelle di piattaforma (nes, snes …) o un repository di giochi; le cartelle singole non vengono più analizzate.",
+    "folder.only_overview": "Un altro repository di giochi si sceglie nella panoramica: Esc, poi f.",
+    "repository.name_prompt": "Nome del repository di giochi (compare nella riga del titolo e nel menu di f):",
+    "repository.switch_title": "Repository di giochi",
+    "repository.switch_question": "Quale repository di giochi aprire?",
+    "repository.other": "Altro...",
+    "overview.case_title": "Cartelle con un'altra grafia",
+    "overview.case_twins": "Queste cartelle differiscono solo per maiuscole e minuscole: {pairs}. Su un'unità di rete Windows non distingue tali cartelle: mostra i file dell'una con la dimensione o la data dell'altra. Per questo risultano modificate dopo ogni scansione e i giochi dell'una possono comparire nell'altra. Rinomina una delle due sul NAS o sposta lì i loro giochi in un'unica cartella. Il programma non modifica la raccolta.",
 }
 
 _ES = {
@@ -2075,6 +2099,14 @@ _ES = {
     "subfolder.left_out": "{folder} queda fuera: sus juegos no llegan a la copia maestra. j la integra de nuevo.",
     "subfolder.scanning": "Escaneando {folder}: {done} de {total} archivos",
     "subfolder.only_j": "{folder} es una subcarpeta de colección: j la integra en su plataforma o la deja fuera; Intro abre su plataforma.",
+    "folder.no_collection": "{folder} no es una carpeta roms ni un repositorio de juegos. Elige la carpeta que contiene las carpetas de plataforma (nes, snes …) o un repositorio de juegos; las carpetas sueltas ya no se analizan.",
+    "folder.only_overview": "Otro repositorio de juegos se elige en el resumen: Esc, luego f.",
+    "repository.name_prompt": "Nombre del repositorio de juegos (aparece en la fila de título y en el menú de f):",
+    "repository.switch_title": "Repositorio de juegos",
+    "repository.switch_question": "¿Qué repositorio de juegos se abre?",
+    "repository.other": "Otro...",
+    "overview.case_title": "Carpetas con otra grafía",
+    "overview.case_twins": "Estas carpetas solo se diferencian en mayúsculas y minúsculas: {pairs}. En una unidad de red Windows no distingue esas carpetas: muestra los archivos de una con el tamaño o la fecha de la otra. Por eso cuentan como modificadas después de cada escaneo y los juegos de una pueden aparecer en la otra. Cambia el nombre de una de ellas en el NAS o mueve allí sus juegos a una sola carpeta. El programa no modifica la colección.",
 }
 
 _FR = {
@@ -2589,6 +2621,14 @@ _FR = {
     "subfolder.left_out": "{folder} reste à part : ses jeux n'arrivent pas dans la copie de référence. j l'intègre à nouveau.",
     "subfolder.scanning": "Analyse de {folder} : {done} sur {total} fichiers",
     "subfolder.only_j": "{folder} est un sous-dossier de collection : j l'intègre à sa plateforme ou le laisse à part ; Entrée ouvre sa plateforme.",
+    "folder.no_collection": "{folder} n'est ni un dossier roms ni un dépôt de jeux. Choisissez le dossier qui contient les dossiers de plateforme (nes, snes …) ou un dépôt de jeux ; un dossier seul n'est plus analysé.",
+    "folder.only_overview": "Un autre dépôt de jeux se choisit dans la vue d'ensemble : Échap, puis f.",
+    "repository.name_prompt": "Nom du dépôt de jeux (affiché dans la ligne de titre et dans le menu de f) :",
+    "repository.switch_title": "Dépôt de jeux",
+    "repository.switch_question": "Quel dépôt de jeux ouvrir ?",
+    "repository.other": "Autre...",
+    "overview.case_title": "Dossiers dans une autre graphie",
+    "overview.case_twins": "Ces dossiers ne diffèrent que par les majuscules et minuscules : {pairs}. Sur un lecteur réseau, Windows ne distingue pas de tels dossiers : il montre les fichiers de l'un avec la taille ou la date de l'autre. C'est pourquoi ils comptent comme modifiés après chaque analyse, et les jeux de l'un peuvent apparaître dans l'autre. Renommez l'un d'eux sur le NAS ou regroupez-y leurs jeux dans un seul dossier. Le programme ne modifie pas la collection.",
 }
 
 _JA = {
@@ -3101,6 +3141,14 @@ _JA = {
     "subfolder.left_out": "{folder} は除外されます: ゲームはゴールデンコピーに入りません。j で再び統合します。",
     "subfolder.scanning": "{folder} をスキャン中: {total} 件中 {done} 件のファイル",
     "subfolder.only_j": "{folder} はコレクションのサブフォルダーです: j でプラットフォームに統合または除外し、Enter でそのプラットフォームを開きます。",
+    "folder.no_collection": "{folder} は roms フォルダーでもゲームリポジトリでもありません。プラットフォームフォルダー (nes、snes …) を含むフォルダーかゲームリポジトリを選んでください。単独のフォルダーは分析しなくなりました。",
+    "folder.only_overview": "別のゲームリポジトリは概要で選びます: Esc、次に f。",
+    "repository.name_prompt": "ゲームリポジトリの名前 (タイトル行と f のメニューに表示):",
+    "repository.switch_title": "ゲームリポジトリ",
+    "repository.switch_question": "どのゲームリポジトリを開きますか?",
+    "repository.other": "その他...",
+    "overview.case_title": "表記違いのフォルダー",
+    "overview.case_twins": "次のフォルダーは大文字と小文字だけが異なります: {pairs}。Windows はネットワークドライブ上でこのようなフォルダーを区別できず、一方のファイルをもう一方のサイズや日付で表示します。そのためスキャンのたびに変更ありと判定され、一方のゲームがもう一方に現れることがあります。NAS 上でどちらかの名前を変えるか、ゲームを一つのフォルダーにまとめてください。プログラムはコレクションを変更しません。",
 }
 
 LANGUAGES = {"en": _EN, "de": _DE, "it": _IT, "es": _ES, "fr": _FR, "ja": _JA}
@@ -3121,6 +3169,12 @@ def set_language(language: str) -> None:
 
 def current_language() -> str:
     return _current
+
+
+def label(key: str) -> str:
+    """A button's text: the text of key, or key itself where it is no key (a game repository's name)."""
+    texts = LANGUAGES[_current]
+    return texts[key] if key in texts else key
 
 
 def tr(key: str, /, **values) -> str:

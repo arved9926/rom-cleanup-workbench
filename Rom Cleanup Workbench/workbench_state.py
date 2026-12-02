@@ -31,6 +31,7 @@ SETTINGS_PATH = Path(__file__).with_name("rom_cleanup_workbench_settings.json")
 _SCOPE_KEY = "scope"
 _CONFIRMED_KEY = "confirmed_save_files"
 _COLLECTION_KEY = "last_collection"
+_REPOSITORIES_KEY = "repositories"  # every game repository opened, for the menu of f
 _HIDE_EMPTY_KEY = "hide_empty_folders"
 _LIST_SORT_KEY = "list_sort"
 _COMPACT_KEY = "only_game_names"
@@ -97,7 +98,9 @@ def folder_line(directory: Path | None, collection_root: Path | None, empty: str
 
         repository = repository_of(collection_root)
         if repository is not None:
-            return tr("window.repository", folder=repository.folder, originals=collection_root)
+            shown = repository.folder if repository.name == Path(repository.folder).name else \
+                f"{repository.name} ({repository.folder})"
+            return tr("window.repository", folder=shown, originals=collection_root)
     return tr("window.folder", directory=directory)
 
 
@@ -109,7 +112,26 @@ def load_last_collection(path: Path) -> Path | None:
 
 
 def save_last_collection(path: Path, folder: Path) -> None:
-    _save_settings(path, **{_COLLECTION_KEY: str(folder)})
+    values = {_COLLECTION_KEY: str(folder)}
+    from workbench_db import is_repository
+
+    if is_repository(folder):
+        known = [entry for entry in _load_settings(path).get(_REPOSITORIES_KEY, []) if isinstance(entry, str)]
+        if not any(Path(entry) == Path(folder) for entry in known):
+            values[_REPOSITORIES_KEY] = known + [str(folder)]
+    _save_settings(path, **values)
+
+
+def known_repositories(path: Path) -> list:
+    """The game repositories opened so far that are still there, as workbench_db.Repository."""
+    from workbench_db import read_repository
+
+    found = []
+    for entry in _load_settings(path).get(_REPOSITORIES_KEY, []):
+        repository = read_repository(Path(entry)) if isinstance(entry, str) else None
+        if repository is not None and all(Path(other.folder) != Path(repository.folder) for other in found):
+            found.append(repository)
+    return found
 
 
 SORT_COLUMNS = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")

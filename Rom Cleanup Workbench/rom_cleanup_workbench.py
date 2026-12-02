@@ -1636,7 +1636,7 @@ def main(argv: list[str] | None = None) -> int:
 
         root = collection_root(directory)
         if root is None:
-            return Review(scan_directory(directory, config, progress), config, source)
+            raise ValueError(tr("folder.no_collection", folder=directory))
         config = platform_config(root, directory, config)  # a platform's own settings, if it has them
         results = open_platform(root, directory, config, progress, rescan=rescan, full=full)
         return Review(results, config, source, collection_root=root, directory=directory)

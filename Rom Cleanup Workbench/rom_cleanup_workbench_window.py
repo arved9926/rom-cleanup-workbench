@@ -1092,6 +1092,7 @@ class ReviewWindow:
         self.overview_panel = None
         self._batch = None  # the running scan of all platforms: (queue, cancel flag)
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
+        self._case_hints: set[Path] = set()  # roms folders whose hint on case twins was shown in this run
         self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
         self._choosing_repository = None  # a roms folder without one: the folder choice picks its game repository
         self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
@@ -1283,7 +1284,25 @@ class ReviewWindow:
             messagebox.showinfo(tr("credits.title"), message, parent=self.root)
 
     def choose_directory(self) -> None:
-        """Folder... and f choose the folder in place of the list; the analysis starts once it is chosen."""
+        """Folder... and f in the overview: another game repository. With two or more known a small menu
+        offers them by name; "Other..." (or the only one) chooses the folder in place of the list."""
+        from workbench_state import known_repositories
+
+        if self.config_loader is not None and self.overview_panel is None and self.review is not None:
+            self.status.set(tr("folder.only_overview"))  # in a platform: Esc leads to the overview first
+            return
+        if self.overview_panel is not None and (self._questions or self.folder_panel is not None):
+            return
+        known = known_repositories(self.settings_path) if self.config_loader is not None else []
+        if len(known) >= 2:
+            answer = self.ask("question", tr("repository.switch_title"), tr("repository.switch_question"),
+                              (*((repository.name, repository.folder) for repository in known),
+                               ("repository.other", "other"), ("settings.cancel", None)), known[0].folder)
+            if answer is None:
+                return
+            if answer != "other":
+                self.open_folder(Path(answer))
+                return
         if self.overview_panel is not None and not self._questions and self.folder_panel is None:
             self.close_overview()
         elif self._list_locked() or not self._may_discard_changes(tr("window.discard_folder")):
@@ -1296,18 +1315,19 @@ class ReviewWindow:
         donor, repository_for = self._choosing_donor, self._choosing_repository
         self.close_folder_panel()
         if repository_for is not None:
-            self.create_repository(folder, repository_for)
+            self.create_repository(folder, repository_for, getattr(self, "_repository_name", None))
         elif donor:
             self.enrich_from(folder)
         else:
             self.open_folder(folder)
 
     def open_folder(self, folder: Path) -> None:
-        """A game repository or a roms folder opens its overview; any other folder is analyzed on its own.
+        """A game repository or a roms folder opens its overview; any other folder is refused with a note
+        (there is no analysis of a folder on its own any more).
 
         A roms folder without a game repository first gets one (a question). A platform folder of a
         collection opens as part of it, so that Esc leads to its overview. The next start without a
-        folder opens the game repository (its overview) or the folder on its own.
+        folder opens the game repository (its overview).
         """
         from workbench_db import collection_root, is_collection, originals_of, start_folder
 
@@ -1322,6 +1342,12 @@ class ReviewWindow:
                                          parent=self.root)
                     return
                 folder = originals
+            if not is_collection(folder) and collection_root(folder) is None:
+                messagebox.showinfo(tr("repository.title"), tr("folder.no_collection", folder=folder),
+                                    parent=self.root)
+                self.directory = None
+                self.status.set(tr("window.choose_folder_status"))
+                return
             # a platform of a collection: the game repository, for the overview
             save_last_collection(self.settings_path, start_folder(folder))
         if self.config_loader is not None and is_collection(folder):
@@ -1335,14 +1361,21 @@ class ReviewWindow:
 
     def offer_repository(self, roms: Path) -> None:
         """A roms folder without a game repository: create one next to it, choose where, or nothing."""
-        from workbench_db import proposed_repository
+        from workbench_db import proposed_name, proposed_repository
 
         proposed = proposed_repository(roms)
         answer = self.ask("question", tr("repository.title"), tr("repository.question", roms=roms, folder=proposed),
                           (("repository.create", "create"), ("repository.elsewhere", "elsewhere"),
                            ("settings.cancel", None)), "create")
+        if answer in ("create", "elsewhere"):
+            ok, name = self.ask("question", tr("repository.title"), tr("repository.name_prompt"),
+                                (("dialog.ok", True), ("settings.cancel", False)), True, text=proposed_name(roms))
+            if not ok or not (name or "").strip():
+                self.status.set(tr("window.choose_folder_status"))
+                return
+            self._repository_name = name.strip()
         if answer == "create":
-            self.create_repository(proposed, roms)
+            self.create_repository(proposed, roms, self._repository_name)
         elif answer == "elsewhere":
             self._choosing_repository = roms
             panel = self.folder_panel = FolderPanel(self, roms.parent)
@@ -1352,12 +1385,12 @@ class ReviewWindow:
         else:
             self.status.set(tr("window.choose_folder_status"))
 
-    def create_repository(self, folder: Path, roms: Path) -> None:
+    def create_repository(self, folder: Path, roms: Path, name: str | None = None) -> None:
         """Creates the game repository (a 0.24 database is copied, with a note) and opens its overview."""
         from workbench_db import DATABASE_FOLDER, create_repository
 
         try:
-            repository, taken_over = create_repository(folder, roms)
+            repository, taken_over = create_repository(folder, roms, name)
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("repository.title"), str(error), parent=self.root)
             return
@@ -1397,6 +1430,18 @@ class ReviewWindow:
         self._show_panel(panel.frame)
         self._refresh_overview_button()
         panel.tree.focus_set()
+        self._hint_case_twins(rows)
+
+    def _hint_case_twins(self, rows) -> None:
+        """Once per run and game repository: folders whose names differ only in case (mame and MAME)."""
+        from workbench_db import case_twins, twins_text
+
+        twins = case_twins(row.folder for row in rows)
+        if not twins or self.collection_root in self._case_hints:
+            return
+        self._case_hints.add(self.collection_root)
+        messagebox.showwarning(tr("overview.case_title"), tr("overview.case_twins", pairs=twins_text(twins)),
+                               parent=self.root)
 
     def close_overview(self) -> None:
         if self.overview_panel is None:
@@ -3126,8 +3171,10 @@ class ReviewWindow:
         row = ttk.Frame(frame)
         row.grid(row=3, column=1, sticky="w")
         widgets = []
+        from translations import label
+
         for index, (key, _value) in enumerate(buttons):
-            button = ttk.Button(row, text=tr(key), command=lambda index=index: answer.set(index))
+            button = ttk.Button(row, text=label(key), command=lambda index=index: answer.set(index))
             button.pack(side="left", padx=(0, 8))
             # "break": Enter answers the question and must not also reach the window's Enter (execute).
             button.bind("<Return>", lambda _event, index=index: answer.set(index) or "break")
