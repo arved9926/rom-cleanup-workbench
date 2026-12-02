@@ -82,7 +82,7 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
             *([("keys.section.game", [("Enter", "keys.game_view_window" if window else "keys.game_view"),
                                       ("e", "keys.edit_game"), ("n", "keys.no_game"), ("g", "keys.report")])]
               if collection else []),
-            ("keys.section.program", [("r  F5", "keys.analyze_again"), ("f", "keys.folder"), ("s", "keys.settings"),
+            ("keys.section.program", [("r  F5", "keys.analyze_again"), ("s", "keys.settings"),
                                       *back, (f"q  {esc}", "keys.back_or_close" if collection else "keys.close"),
                                       ("c", "keys.credits"), ("F1  ?", "keys.this_overview")]),
         ]

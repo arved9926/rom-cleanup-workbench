@@ -129,6 +129,15 @@ def golden_folder(root: Path) -> Path | None:
     return None if repository is None else repository.folder / GOLDEN_FOLDER
 
 
+def golden_built(root: Path | None) -> bool:
+    """Whether the game repository of root has a golden copy with anything in it: Export needs one."""
+    folder = golden_folder(root) if root is not None else None
+    try:
+        return folder is not None and any(folder.iterdir())
+    except OSError:
+        return False
+
+
 def _stamp(path: Path) -> tuple[int, int] | None:
     try:
         status = path.stat()

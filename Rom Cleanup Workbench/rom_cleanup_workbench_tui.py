@@ -765,6 +765,7 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
+            yield Button(tr("golden.button"), id="overview-golden", compact=True)
             yield Button(tr("export.button"), id="overview-export", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
                            DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
@@ -784,6 +785,7 @@ class OverviewScreen(Screen):
         self._show_sort_arrow()
         self.query_one("#overview-cancel", Button).display = False
         self.query_one("#overview-progress", ProgressBar).display = False
+        self.refresh_export()
         self._fill(self.message)
         table.focus()
         self.call_after_refresh(self._wrap_buttons)
@@ -1001,7 +1003,7 @@ class OverviewScreen(Screen):
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
                    "overview-merge": self.action_merge, "overview-enrich": self.action_enrich,
                    "overview-rename": self.action_rename,
-                   "overview-export": self.action_export}
+                   "overview-golden": self.action_cleanup_all, "overview-export": self.action_export}
         actions[event.button.id]()
 
     def _full(self) -> bool:
@@ -1094,11 +1096,22 @@ class OverviewScreen(Screen):
         self.merge_source = None
         self.app.rename_platform(self, platform)
 
+    def refresh_export(self) -> None:
+        """Export... stays grey until the golden copy has been made: it is what Export copies."""
+        from workbench_golden import golden_built
+
+        if not golden_built(self.root_folder):
+            self.query_one("#overview-export", Button).disabled = True
+
     def action_export(self) -> None:
         """b or Export...: the target system; the dry run asks afterwards."""
+        from workbench_golden import golden_built, golden_folder
         from workbench_platforms import BACKENDS
 
         if self.scanning:
+            return
+        if not golden_built(self.root_folder):
+            self.show_status(tr("export.no_golden", golden=golden_folder(self.root_folder)))
             return
         self.merge_source = None
 
@@ -1140,8 +1153,10 @@ class OverviewScreen(Screen):
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
         for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-export",
-                          "#overview-enrich", "#overview-full"):
+                          "#overview-enrich", "#overview-golden", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
+        if not scanning:
+            self.refresh_export()
         self.query_one("#overview-cancel", Button).display = scanning
         self.call_after_refresh(self._wrap_buttons)
 
