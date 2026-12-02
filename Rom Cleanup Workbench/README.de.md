@@ -11,7 +11,7 @@ Findet doppelte ROM-Dateien in einem Verzeichnis anhand des Spielnamens und legt
 Braucht Python 3.10 oder neuer. Das Fenster braucht keine zusätzlichen Pakete; die Terminal-Version für Linux braucht Textual (siehe [Terminal-Version (Linux)](#terminal-version-linux)).
 Das Programm spricht Englisch, Deutsch, Italienisch, Spanisch, Französisch und Japanisch (siehe [Sprache](#sprache)).
 
-**Wichtig:** Das Programm liest deine Sammlung nur; was es schreibt, landet im Game-Repository daneben (Datenbank, Golden Copy). Zusammenführen (`j`), Umbenennen (`F2`) und Vereinheitlichen (`v`) werden nur geplant und erst in der Golden Copy ausgeführt; Ergänzen (`i`) merkt sich Informationen und Medien in der Datenbank. In die Sammlung schreibt das Programm nichts mehr. Der Export (`b`) liest in dieser Zwischenversion noch die Sammlung; er wird im nächsten Schritt auf die Golden Copy umgestellt.
+**Wichtig:** Das Programm liest deine Sammlung nur; was es schreibt, landet im Game-Repository daneben (Datenbank, Golden Copy). Zusammenführen (`j`), Umbenennen (`F2`) und Vereinheitlichen (`v`) werden nur geplant und erst in der Golden Copy ausgeführt; Ergänzen (`i`) merkt sich Informationen und Medien in der Datenbank. Der Export (`b`) liest die Golden Copy. In die Sammlung schreibt das Programm nichts.
 
 ## Installation
 
@@ -216,7 +216,7 @@ Wählst du einen `roms`-Ordner, der noch kein Game-Repository hat, fragt das Pro
 | `Umbenennen...` | `F2` | den Namen planen, den ein Ordner ohne erkanntes System in der Golden Copy bekommt (siehe unten) |
 | | `t` | festlegen, welches System die markierte Plattform enthält (siehe unten) |
 | | `v` | planen, dass die Ordner eines Systems in einem aufgehen (`genesis` und `md`), nach einer Frage (siehe unten) |
-| `Exportieren...` | `b` | die Sammlung als Kopie für ein Zielsystem in einen anderen Ordner legen, etwa auf eine SD-Karte (siehe unten) |
+| `Exportieren...` | `b` | die Golden Copy für ein Zielsystem nach `Targets` im Game-Repository kopieren (siehe unten) |
 | `Ergänzen...` | `i` | Spielinformationen und Medien aus den `gamelist.xml` eines anderen `roms`-Ordners ergänzen (siehe unten) |
 | `Leere ausblenden` | `h` | Schalter (roter Punkt): Ordner ohne Spieldatei ausblenden, etwa `bios` oder einen Ordner nur mit `info.txt`; Beipack-Dateien zählen nicht als Spieldatei; die Wahl bleibt gespeichert |
 | `Ordner...` | `f` | ein anderes Game-Repository oder einen anderen `roms`-Ordner wählen |
@@ -277,15 +277,15 @@ Vorher plant das Programm im Hintergrund und fragt einmal: wohin, wie viele Date
 - Varianten wie `snesh`, Ordner ohne erkanntes System und Ordner, die schon in einem anderen aufgehen, bleiben außen vor. Wo das erkannte System nicht stimmt (etwa `amiga`, das als `amiga500` gilt), ordne es vorher mit `t` zu.
 - Auch ohne `v` landen Ordner desselben Systems in der Golden Copy in einem Ordner; erst das Zusammenführen findet aber die Doppel über die Ordner hinweg.
 
-**Exportieren.** `b` (oder `Exportieren...`) legt die Sammlung für ein Zielsystem neu an, als Kopie in einem anderen Ordner, etwa auf einer SD-Karte. Die Sammlung selbst wird dabei nur gelesen. Zuerst wählst du das Zielsystem, dann den Zielordner; ein Probelauf nennt danach, was kopiert wird, und erst `Exportieren` kopiert.
+**Exportieren.** `b` (oder `Exportieren...`) legt die Golden Copy für ein Zielsystem neu an, als Kopie im Ordner `Targets` des Game-Repositorys. Golden Copy und Sammlung werden dabei nur gelesen. Du wählst nur das Zielsystem; ein Probelauf nennt danach, was kopiert wird, wie viel Platz das braucht und wie viel frei ist, und erst `Exportieren` kopiert. Reicht der Platz nicht, wird nichts kopiert. Von dort kopierst du den Ordner des Zielsystems auf die SD-Karte.
 
-| Zielsystem | Ordner im Ziel | Plattform-Ordner |
+| Zielsystem | Ordner in `Targets` | Plattform-Ordner |
 | --- | --- | --- |
-| Knulli / Batocera | `roms` | Standard-Namen (`snes`, `megadrive`) |
-| Anbernic Linux | `Roms` | Großbuchstaben der Stock-Firmware (`SFC`, `MD`, `PS`) |
-| Anbernic Android | `ROMs` | ES-DE-Namen (`snes`, `genesis`), die auch Daijišhō und der RGLauncher nehmen |
+| Knulli / Batocera | `Batocera/roms` | Standard-Namen (`snes`, `megadrive`) |
+| Anbernic Linux | `Anbernic Linux/Roms` | Großbuchstaben der Stock-Firmware (`SFC`, `MD`, `PS`) |
+| Anbernic Android | `Anbernic Android/ROMs` und `Anbernic Android/ES-DE` | ES-DE-Namen (`snes`, `genesis`), die auch Daijišhō und der RGLauncher nehmen |
 
-- Wählst du einen Ordner, der schon `roms`, `Roms` oder `ROMs` heißt, gehen die Plattformen direkt hinein; sonst in den Unterordner, den das Zielsystem erwartet.
+- Fehlt die Golden Copy einer Plattform oder ist sie veraltet, fragt `b` zuerst: *Erst aktualisieren* (wie `F12`, danach der Export), *So exportieren* oder *Abbrechen*. Ohne jede Golden Copy gibt es nichts zu exportieren.
 - Systeme, die das Ziel nicht kennt (etwa `ps2` bei Anbernic Linux), werden ausgelassen und im Probelauf genannt, ebenso Ordner ohne erkanntes System.
 - Legt das Ziel mehrere Systeme in einen Ordner (Anbernic Linux: `nes` und `famicom` in `FC`, `ngp` und `ngpc` in `NGP`), werden sie dort zusammengelegt. Dieselbe Datei kommt nur einmal hinein; gleicher Name mit anderem Inhalt bekommt den Namen des Quellordners angehängt, etwa `A (USA) [famicom].nes`. Der Ordner mit dem Standard-Namen hat Vorrang.
 - Kopiert werden die Spiele, also die Dateien und Spielordner jeder Plattform (etwa `Game.pc` bei DOS), und ihre Spielinformationen und Medien aus der Datenbank, in der Form des Ziels:
@@ -293,9 +293,9 @@ Vorher plant das Programm im Hintergrund und fragt einmal: wohin, wie viele Date
   - **Anbernic Linux:** keine `gamelist.xml`, dafür ein Bild je Spiel als `Imgs/<ROM-Name>.png`, so wie es die Stock-Firmware und ihr Tiny Scraper ablegen. Genommen wird das erste vorhandene von Boxart, Cover, 3D-Box, Bild, Screenshot, Thumbnail, Mix, Titelbild, Marquee und Logo. Die Firmware zeigt nur PNG; ein JPG wird umgewandelt, wenn Pillow installiert ist (`pip install pillow`), sonst ausgelassen und im Probelauf gezählt. Videos zeigt die Stock-Firmware nicht.
   - **Anbernic Android:** `ES-DE/gamelists/<System>/gamelist.xml` und die Medien in `ES-DE/downloaded_media/<System>/covers`, `screenshots`, `titlescreens`, `marquees`, `videos`, `manuals` und so weiter, jeweils mit dem Namen der ROM, wie ES-DE sie sucht.
 - Eine `gamelist.xml` im Ziel wird ersetzt, wenn sich etwas geändert hat.
-- Liegt das Ziel auf demselben Laufwerk wie die Sammlung, werden die Dateien zu Hardlinks und brauchen keinen weiteren Platz.
+- Immer echte Kopien, auch auf demselben Laufwerk: Eine Änderung an einer Datei im Ziel erreicht die Golden Copy nie.
 - Ein weiterer Export in denselben Ordner kopiert nur, was neu ist oder sich geändert hat (Größe oder Zeit). Dateien im Ziel, die der Export nicht nennt, bleiben liegen.
-- Das Ziel darf nicht in der Sammlung liegen und die Sammlung nicht im Ziel.
+
 
 **Plattformen zusammenführen.** Liegt dieselbe Plattform in zwei Ordnern, etwa `A2600` und `atari2600` oder `famicom` und `nes`, plant `j`, dass sie in der Golden Copy in einem aufgehen: `j` (oder `Zusammenführen...`) auf der Plattform, die aufgeht, dann `j` auf dem Ziel; `Esc` bricht ab. In der Sammlung wird nichts verschoben, gelöscht oder umbenannt; `j` auf der eingegliederten Plattform nimmt das Zusammenführen zurück.
 

@@ -1067,7 +1067,7 @@ class OverviewScreen(Screen):
         self.app.rename_platform(self, platform)
 
     def action_export(self) -> None:
-        """b or Export...: the target system, then the folder; the dry run asks afterwards."""
+        """b or Export...: the target system; the dry run asks afterwards."""
         from workbench_platforms import BACKENDS
 
         if self.scanning:
@@ -1078,7 +1078,7 @@ class OverviewScreen(Screen):
             if backend is None:
                 self.show_status(tr("export.cancelled"))
             else:
-                self.dismiss(("export", backend))
+                self.app.export_to(backend)
 
         self.app.ask("question", tr("export.title"), tr("export.choose_backend"),
                      (*((f"export.backend.{name}", name) for name in BACKENDS), ("settings.cancel", None)),
@@ -2600,11 +2600,6 @@ class WorkbenchApp(App):
             self._open_folder_choice()
         elif choice == "enrich":
             self.push_screen(FolderScreen(self.collection_root.parent), self._donor_chosen)
-        elif isinstance(choice, tuple) and choice[0] == "export":
-            backend = choice[1]
-            self.notify(tr("export.choose_folder"), timeout=6)
-            self.push_screen(FolderScreen(self.collection_root.parent),
-                             lambda folder: self._export_chosen(backend, folder))
         elif choice:
             platform, rescan, full = choice
             self.directory = self.collection_root / platform
@@ -2713,14 +2708,11 @@ class WorkbenchApp(App):
             self.collection_root, config, lambda platform, number, count: report(
                 tr("golden.planning", platform=platform, number=number, count=count), number, count)), planned)
 
-    def _export_chosen(self, backend: str, folder: Path | None) -> None:
-        self.action_overview()
-        if folder is not None:
-            self.call_after_refresh(self.export_to, backend, Path(folder))
-
-    def export_to(self, backend: str, folder: Path) -> None:
-        """The dry run in the background, one question with its result, then the copies."""
+    def export_to(self, backend: str, asked: bool = False) -> None:
+        """The dry run in the background, one question with its result, then the copies into Targets. A
+        golden copy that is missing or out of date is offered to be updated first."""
         from workbench_export import ExportOutcome, export_plan, run_export
+        from workbench_golden import golden_plan, run_golden
 
         screen = self.screen
         root = self.collection_root
@@ -2737,6 +2729,22 @@ class WorkbenchApp(App):
             if error is not None or plan.problem:
                 self.show_message("error", title, error or plan.problem)
                 return
+            if plan.outdated and not asked:
+                def update(answer) -> None:
+                    if answer is None:
+                        screen.show_status(tr("export.cancelled"))
+                    elif answer == "update":
+                        self._in_background(screen, lambda report: run_golden(golden_plan(root, config), report),
+                                            lambda _outcome, error: self.export_to(backend, asked=True)
+                                            if error is None else self.show_message("error", title, error))
+                    else:
+                        self.export_to(backend, asked=True)
+
+                self.ask("question", title, tr("export.outdated", count=len(plan.outdated),
+                                               folders=", ".join(plan.outdated)),
+                         (("export.update_first", "update"), ("export.as_it_is", "go"), ("settings.cancel", None)),
+                         "update", then=update)
+                return
             if not plan.files:
                 self.show_message("info", title, tr("export.nothing") + "\n\n" + plan.message())
                 return
@@ -2752,7 +2760,7 @@ class WorkbenchApp(App):
             self.ask("question", title, plan.message(), (("export.go", True), ("settings.cancel", False)), False,
                      then=answered)
 
-        self._in_background(screen, lambda report: export_plan(root, backend, folder, config, report), planned)
+        self._in_background(screen, lambda report: export_plan(root, backend, config, report), planned)
 
     def _export_finished(self, screen: OverviewScreen, plan, outcome) -> None:
         message = outcome.message(plan)
