@@ -14,9 +14,10 @@
 
 """Enriching the collection from the gamelist.xml files of another roms folder (the donor).
 
-The donor is only read. In the collection only empty fields are filled, and only media of a
-category the ROM has none of are copied; nothing is overwritten. Favorite, play time and the like
-describe how someone played elsewhere and are not taken.
+The donor and the collection are only read: empty fields are filled in the database, and media of a
+category the ROM has none of are noted there with their place in the donor; the golden copy copies them.
+Nothing is overwritten. Favorite, play time and the like describe how someone played elsewhere and are
+not taken. Enriching from the same donor again can first discard what it gave (discard_enrichment).
 
 A donor game belongs to one of ours (most certain first): same content (checksum), same file name,
 or the same game in the same region, if exactly one donor game fits.
@@ -25,7 +26,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -46,6 +46,7 @@ ALIASES = [
 ]
 
 STEPS = (1, 2, 3)  # 1 same content, 2 same file name, 3 same game and region
+DONOR = "donor"  # the origin of a medium noted by enriching: a file in the donor, copied by the golden copy
 
 
 def _same_system(first: str, second: str) -> bool:
@@ -337,8 +338,6 @@ def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory:
         if not source.is_file():
             continue
         target = f"{_media_folder(category, ours, path)}/{stem}-{category}{source.suffix.casefold()}"
-        if (directory / target).exists():
-            continue
         have.add(category)
         match.media.append((category, source, target, by_name))
     return match
@@ -374,7 +373,7 @@ class EnrichOutcome:
 
 
 def apply_enrich(plan: EnrichPlan, progress=None) -> EnrichOutcome:
-    """Carries out the dry run: copies the media (never over a file), then fills the database.
+    """Carries out the dry run: fills the database, with the media's places in the donor. Copies nothing.
 
     progress(done, total) counts the games.
     """
@@ -397,25 +396,32 @@ def apply_enrich(plan: EnrichPlan, progress=None) -> EnrichOutcome:
 
 
 def _apply_platform(collection, platform, source: str, outcome, progress, total: int, done: int) -> None:
-    """One platform of the enrichment: copies its media and fills its entries."""
+    """One platform of the enrichment: fills its entries and notes its media in the donor."""
     for match in platform.matches:
-        copied = []
-        for category, file, target, _by_name in match.media:
-            destination = platform.directory / target
-            try:
-                if destination.exists():
-                    continue
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(file, destination)
-                copied.append((category, target))
-            except OSError as error:
-                outcome.errors.append(f"{platform.directory.name}/{target}: {error}")
+        copied = [(category, str(Path(file).absolute())) for category, file, _target, _by_name in match.media]
         if match.values or match.genreid is not None or copied:
             collection.enrich(platform.directory.name, match.rom, match.values, match.genreid, copied,
-                              f"{source}/{match.donor_rom}")
+                              f"{source}/{match.donor_rom}", origin=DONOR)
             outcome.games += 1
             outcome.fields += len(match.values) + (match.genreid is not None)
             outcome.media += len(copied)
         done += 1
         if progress:
             progress(done, total)
+
+
+def enriched_from(root: Path, donor: Path) -> tuple[int, int]:
+    """What an earlier enrichment from donor left in the database: (games with its fields, its media)."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        return collection.enrichment_of(Path(donor).name, str(Path(donor).absolute()))
+
+
+def discard_enrichment(root: Path, donor: Path) -> tuple[int, int]:
+    """Drops what enriching from donor gave: its fields (an entry it created gets its file name again) and
+    its media. Fields edited by hand since stay. Returns (games, media) changed."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        return collection.discard_enrichment(Path(donor).name, str(Path(donor).absolute()))

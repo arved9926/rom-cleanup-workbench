@@ -127,6 +127,7 @@ Acht Schritte (0 bis 7), jeder lauffähig, getestet, lokal committet; nach jedem
 - `i` auf dieselbe Sammlung bietet an, ihre Ergänzungen zu verwerfen.
 - `w` entfällt mit Knopf, Hilfe, Übersetzungen; `e` bleibt und wirkt in der gamelist.xml der Golden Copy.
 - Fertig, wenn: ergänzte und bearbeitete Infos in der Golden Copy stehen und auch die andere Sammlung unverändert bleibt.
+- **Erledigt (2026-12-02):** `apply_enrich` kopiert nichts; Medien stehen mit absolutem Pfad in der anderen Sammlung und Herkunft `donor` in `media` (ein Scan vergisst sie nicht, auch wenn das Laufwerk fehlt). Die Golden Copy kopiert sie (nach `images`/`videos`/`manuals`, Dateiname der Quelle) und nennt fehlende in ihrer Frage (`GoldenPlan.missing`). `enriched_from`/`discard_enrichment`: `i` auf eine schon genutzte Sammlung fragt Erneut ergänzen / Verwerfen / Abbrechen; Verwerfen leert ihre Felder (von Hand geänderte bleiben; ein Name kam nur bei angelegten Einträgen und wird wieder der Dateititel) und entfernt ihre Medien. `w`, `--write-gamelists`, `write_gamelist`, `writable_entries`, `write_all_gamelists`, `mark_gamelist_written` und das Angebot nach dem Ergänzen entfallen; `e` wirkt über die Datenbank in der Golden Copy. 731 Tests.
 
 ### Schritt 5: Export aus der Golden Copy
 

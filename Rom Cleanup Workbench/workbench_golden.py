@@ -74,6 +74,7 @@ class GoldenPlan:
     changed: list = field(default_factory=list)  # platform folders changed since their scan: left alone
     not_scanned: list = field(default_factory=list)  # never scanned: left alone
     skipped: list = field(default_factory=list)  # [(path, reason)] files that cannot be written
+    missing: list = field(default_factory=list)  # [(platform folder, rom, category, path)] media whose file is gone
     keys: dict = field(default_factory=dict)  # platform folder -> golden_key, saved when done
     needed: int = 0  # bytes to write
     free: int | None = None  # bytes free on the drive of the golden copy
@@ -108,6 +109,9 @@ class GoldenPlan:
             lines.append(tr("golden.platforms", platforms=", ".join(shown)))
         if self.skipped:
             lines.append(tr("golden.foreign", count=len(self.skipped), example=self.skipped[0][0]))
+        if self.missing:
+            folder, rom, category, path = self.missing[0]
+            lines.append(tr("golden.missing_media", count=len(self.missing), example=f"{folder}/{rom} ({category}): {path}"))
         lines += self.left_alone()
         lines.append(tr("golden.rules"))
         return "\n\n".join(lines)
@@ -192,7 +196,7 @@ def _heirs(results) -> dict[tuple[str, str], list[tuple[str, str]]]:
 
 
 def _information_jobs(root: Path, collection, folder: str, name: str, names: dict, jobs: dict,
-                      gamelists: dict, heirs: dict | None = None) -> None:
+                      gamelists: dict, heirs: dict | None = None, missing: list | None = None) -> None:
     """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form."""
     from workbench_export import _BATOCERA_FOLDERS, _source_of
 
@@ -233,6 +237,8 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
         for category, paths in sorted(media.items()):
             found = next(((owner, path) for owner, path in paths if _source_of(root, owner, path).is_file()), None)
             if found is None:
+                if missing is not None and paths:  # a medium of another collection, say, on a drive not there now
+                    missing.append((folder, rom, category, paths[0][1]))
                 continue
             owner, original = found
             source = _source_of(root, owner, original)
@@ -331,7 +337,7 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
         for folder in members:
             names = _platform_jobs(root, folder, results, name, taken, jobs)
             with Collection(root) as collection:
-                _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs)
+                _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs, plan.missing)
             plan.platforms.append((folder, name))
             built.add(folder)
         with Collection(root) as collection:

@@ -8088,11 +8088,14 @@ class EnrichTests(OverviewWindowBase):
         self.assertIn("nes: Pac-Man (USA).nes \u2190 PacMan (USA) (Namco).nes", message)
         self.assertFalse((self.roms / "nes" / "images").exists())
 
-    def test_only_empty_fields_are_filled_and_media_copied(self):
+    def test_only_empty_fields_are_filled_and_media_noted(self):
         import workbench_db
         import workbench_enrich
 
+        before, donor_before = CollectionSnapshot(self.roms), CollectionSnapshot(self.donor)
         outcome = workbench_enrich.apply_enrich(self.plan())
+        assert_collection_unchanged(self, before)  # nothing copied into the collection
+        assert_collection_unchanged(self, donor_before)
         self.assertEqual((outcome.games, outcome.media, outcome.errors), (3, 1, []))
         info = workbench_db.load_game_info(self.roms / "nes")
         contra = info["Contra (USA).nes"]
@@ -8100,8 +8103,8 @@ class EnrichTests(OverviewWindowBase):
         self.assertFalse(contra["favorite"])  # personal fields are never taken
         self.assertIsNone(contra["playtime"])
         self.assertEqual(contra["donor"], {"description": "donor/nes/Contra (U) [!].nes"})
-        self.assertEqual(contra["media"]["image"], ["images/Contra (USA)-image.png"])
-        self.assertEqual((self.roms / "nes" / "images" / "Contra (USA)-image.png").read_bytes(), b"png")
+        self.assertEqual(contra["media"]["image"], [str((self.donor / "nes" / "images" / "Contra (U) [!]-image.png")
+                                                       .absolute())])
         self.assertEqual(info["Mario (World).nes"]["genre"], "Platform")
         self.assertIn(["genreid", "257", {}], info["Mario (World).nes"]["extra"])
         self.assertEqual(info["Pac-Man (USA).nes"]["players"], "2")
@@ -8177,10 +8180,67 @@ class EnrichTests(OverviewWindowBase):
             window.folder_chosen(self.donor)
             self.finish(window)
         self.assertIn("Enrich from", ask.call_args_list[0].args[1])
-        self.assertIn("gamelist.xml", ask.call_args_list[1].args[1])  # then: write the gamelist.xml anew?
+        self.assertEqual(len(ask.call_args_list), 1)  # no offer to write the gamelist.xml any more
         self.assertIn("3 game(s) enriched", info.call_args.args[1])
         self.assertIsNotNone(window.overview_panel)
         self.assertFalse(window._choosing_donor)
+
+    def test_the_golden_copy_copies_the_media_and_names_missing_ones(self):
+        import shutil
+
+        import workbench_db
+        import workbench_enrich
+        import workbench_golden
+
+        workbench_enrich.apply_enrich(self.plan())
+        workbench_db.open_platform(self.roms, self.roms / "nes", self.config, rescan=True)  # a scan keeps them
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertIn("image", info["Contra (USA).nes"]["media"])
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        self.assertEqual((golden / "images" / "Contra (U) [!]-image.png").read_bytes(), b"png")
+        self.assertIn("<desc>Run and gun</desc>", (golden / "gamelist.xml").read_text(encoding="utf-8"))
+        shutil.rmtree(self.donor)  # the other collection on a drive that is not there now
+        workbench_db.open_platform(self.roms, self.roms / "nes", self.config, rescan=True)
+        plan = workbench_golden.golden_plan(self.roms, self.config)
+        self.assertEqual([(folder, rom, category) for folder, rom, category, _path in plan.missing],
+                         [("nes", "Contra (USA).nes", "image")])
+        self.assertIn("1 medium/media cannot be found and stay out, for example nes/Contra (USA).nes (image)",
+                      plan.message())
+
+    def test_enriching_again_offers_to_discard(self):
+        import workbench_db
+        import workbench_enrich
+
+        self.assertEqual(workbench_enrich.enriched_from(self.roms, self.donor), (0, 0))
+        workbench_enrich.apply_enrich(self.plan())
+        workbench_db.edit_game(self.roms / "nes", "Mario (World).nes", {"genre": "Jump and run"})
+        self.assertEqual(workbench_enrich.enriched_from(self.roms, self.donor), (3, 1))
+        self.assertEqual(workbench_enrich.discard_enrichment(self.roms, self.donor), (3, 1))
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertIsNone(info["Contra (USA).nes"]["description"])
+        self.assertEqual(info["Contra (USA).nes"]["developer"], "Konami")  # its own stays
+        self.assertNotIn("image", info["Contra (USA).nes"]["media"])
+        self.assertEqual(info["Mario (World).nes"]["genre"], "Jump and run")  # edited by hand: stays
+        self.assertNotIn(["genreid", "257", {}], info["Mario (World).nes"]["extra"] or [])
+        self.assertEqual(info["Pac-Man (USA).nes"]["name"], "Pac-Man")  # created entry: its file's title again
+        self.assertIsNone(info["Pac-Man (USA).nes"]["players"])
+        self.assertEqual(workbench_enrich.enriched_from(self.roms, self.donor), (0, 0))
+
+    def test_i_in_the_window_on_the_same_donor_offers_to_discard(self):
+        import workbench_db
+        import workbench_enrich
+
+        workbench_enrich.apply_enrich(self.plan())
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._enrich_key()
+        with mock.patch.object(window, "ask", return_value=("discard", None)) as ask:
+            window.folder_chosen(self.donor)
+        self.assertIn("was enriched from", ask.call_args.args[2])
+        self.assertEqual(window.status.get(), "Discarded what the other collection gave: information of 3 game(s), "
+                                              "1 media file(s). Fields edited by hand stay.")
+        self.assertIsNone(workbench_db.load_game_info(self.roms / "nes")["Contra (USA).nes"]["description"])
 
     def test_the_collection_itself_is_no_donor(self):
         window = self.make_window(self.roms)
@@ -8357,131 +8417,6 @@ WRITE_GAMELIST = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
-class WriteGamelistTests(OverviewWindowBase):
-    """Stage 5: the gamelist.xml written from the database, on request, with backups."""
-
-    def setUp(self):
-        super().setUp()
-        nes = self.nes = self.roms / "nes"
-        (nes / "images").mkdir()
-        for name in ("10yard.zip", "1941.zip", "neogeo.zip"):
-            self.write("nes", name, name.encode())
-        for name in ("10yard-wheel.png", "1941-image.png"):
-            self.write("nes", "images/" + name, b"png")
-        (nes / "gamelist.xml").write_text(WRITE_GAMELIST, encoding="utf-8")
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-
-    def written(self, when=None):
-        import workbench_db
-
-        return workbench_db.write_gamelist(self.nes, when)
-
-    def test_what_is_written_reads_back_the_same(self):
-        import workbench_db
-        import workbench_gamelist
-
-        before = workbench_db.load_game_info(self.nes)
-        count, backup = self.written()
-        self.assertEqual(count, 2)  # 10yard and the empty entry of 1941; neogeo is no game
-        self.assertTrue(backup.startswith("gamelist.xml.") and (self.nes / backup).exists())
-        self.assertEqual((self.nes / backup).read_text(encoding="utf-8"), WRITE_GAMELIST)
-        text = (self.nes / "gamelist.xml").read_text(encoding="utf-8")
-        self.assertIn("<software>RCW</software>", text)
-        self.assertIn("<web>https://github.com/arved9926/rom-cleanup-workbench</web>", text)
-        self.assertIn("<system>arcade</system>", text)
-        self.assertIn('<game id="39870" source="ss">', text)
-        self.assertIn('<scrap name="ScreenScraper" date="20261108"', text)
-        self.assertNotIn("playcount", text)  # a default is left out
-        self.assertNotIn("neogeo", text)
-        self.assertEqual(text.count("./images/10yard-wheel.png"), 2)  # wheel and logo
-        names = [path.name for path in rf.rom_files(self.nes)]
-        gamelist = workbench_gamelist.read_gamelist(self.nes / "gamelist.xml", self.nes, names)
-        self.assertEqual((gamelist.problems, gamelist.notes), ([], []))
-        entry = next(item for item in gamelist.entries if item.rom == "10yard.zip")
-        self.assertEqual(entry.values, {key: value for key, value in before["10yard.zip"].items()
-                                        if key in workbench_gamelist.COLUMNS and value not in (None, 0)})
-        self.assertEqual(sorted(entry.media), [("logo", "images/10yard-wheel.png"), ("wheel", "images/10yard-wheel.png")])
-        self.assertEqual([tag for tag, _text, _attributes in entry.extra], ["@source", "genreid", "scrap"])
-        empty = next(item for item in gamelist.entries if item.rom == "1941.zip")
-        self.assertEqual((empty.values, empty.media), ({"name": "1941"}, [("image", "images/1941-image.png")]))
-        with workbench_db.Collection(self.roms) as collection:
-            self.assertEqual(collection.state(self.nes), "current")  # counts as read
-
-    def test_only_the_last_three_backups_stay(self):
-        from datetime import datetime
-
-        for day in range(1, 6):
-            self.written(datetime(2026, 11, day, 12, 0, 0))
-        backups = sorted(path.name for path in self.nes.iterdir() if path.name.endswith(".bak"))
-        self.assertEqual(backups, [f"gamelist.xml.2026-11-0{day}_120000.bak" for day in (3, 4, 5)])
-        self.assertNotIn("gamelist.xml.tmp", [path.name for path in self.nes.iterdir()])
-
-    def test_without_a_gamelist_a_new_one_is_written_without_backup(self):
-        (self.nes / "gamelist.xml").unlink()
-        count, backup = self.written()
-        self.assertEqual((count, backup), (2, None))
-        self.assertTrue((self.nes / "gamelist.xml").exists())
-
-    def test_the_command_line_writes_every_platform(self):
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            code = rf.main(["--write-gamelists", str(self.roms)])
-        self.assertEqual(code, 0)
-        self.assertIn("nes: gamelist.xml with 2 games", output.getvalue())
-        self.assertIn("1 gamelist.xml written.", output.getvalue())  # snes holds no game: nothing to write
-
-    def test_w_in_the_window_asks_first(self):
-        window = self.make_window(self.nes)
-        window.open_folder(self.nes)
-        self.wait(window)
-        import rom_cleanup_workbench_window as wm
-
-        with mock.patch.object(wm.messagebox, "askyesno", return_value=False) as ask:
-            window._write_key()
-        self.assertIn("2 games", ask.call_args[0][1])
-        self.assertIn(".bak", ask.call_args[0][1])
-        self.assertEqual((self.nes / "gamelist.xml").read_text(encoding="utf-8"), WRITE_GAMELIST)
-        with mock.patch.object(wm.messagebox, "askyesno", return_value=True):
-            window._write_key()
-        self.assertIn("RCW", (self.nes / "gamelist.xml").read_text(encoding="utf-8"))
-        self.assertIn("written: 2 games", window.status.get())
-
-
-class WriteGamelistTerminalTests(OverviewTerminalBase):
-    """w in the terminal version, in the list and in the overview."""
-
-    def setUp(self):
-        super().setUp()
-        (self.roms / "nes" / "gamelist.xml").write_text(
-            "<gameList><game><path>./Title (USA).nes</path><name>Title</name></game></gameList>", encoding="utf-8")
-        import workbench_db
-
-        workbench_db.scan_all(self.roms)
-
-    async def test_w_in_the_list_and_in_the_overview(self):
-        app = self.app(self.roms)
-        async with app.run_test(size=(160, 40)) as pilot:
-            await self.settle(app, pilot)
-            await pilot.press("w")  # the overview's highlighted platform: nes
-            await pilot.pause()
-            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
-            app.screen.dismiss(True)
-            await pilot.pause()
-            await pilot.pause()
-            self.assertIn("RCW", (self.roms / "nes" / "gamelist.xml").read_text(encoding="utf-8"))
-            self.assertIn("written", str(app.screen.query_one("#overview-status").render()))
-            await pilot.press("enter")
-            await self.settle(app, pilot)
-            await pilot.press("w")
-            await pilot.pause()
-            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
-            app.screen.dismiss(False)
-            await pilot.pause()
-            self.assertEqual(len([path for path in (self.roms / "nes").iterdir() if path.name.endswith(".bak")]), 1)
-
-
 class EditGameDataTests(OverviewWindowBase):
     """Stage 6: the form's values, saving them, and their protection against a new import."""
 
@@ -8526,8 +8461,12 @@ class EditGameDataTests(OverviewWindowBase):
         self.assertEqual(usa["edited"], {"name", "rating"})
         self.assertEqual(workbench_db.edit_game(self.roms / "nes", "Title (USA).nes",
                                                 workbench_view.form_values(usa)), [])  # nothing changed
-        workbench_db.write_gamelist(self.roms / "nes")
-        self.assertIn("<name>My Title</name>", gamelist.read_text(encoding="utf-8"))
+        import workbench_golden
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))  # e acts in the golden copy
+        golden = self.repository.folder / "Golden Copy" / "nes" / "gamelist.xml"
+        self.assertIn("<name>My Title</name>", golden.read_text(encoding="utf-8"))
+        self.assertNotIn("My Title", gamelist.read_text(encoding="utf-8"))  # the collection's stays as it is
 
     def test_an_empty_entry_becomes_a_real_one(self):
         import workbench_db
@@ -8712,7 +8651,7 @@ class FrontendPlacesTests(OverviewWindowBase):
         self.assertEqual(self.info()["Title (USA).nes"]["name"], "Own")
         self.assertNotIn("read from", workbench_db.gamelist_summary(self.roms / "nes"))
 
-    def test_a_changed_es_de_gamelist_is_read_again_and_written_there(self):
+    def test_a_changed_es_de_gamelist_is_read_again(self):
         import workbench_db
 
         workbench_db.scan_all(self.roms)
@@ -8724,11 +8663,6 @@ class FrontendPlacesTests(OverviewWindowBase):
             self.assertEqual(collection.state(self.roms / "nes"), "changed")
         workbench_db.scan_all(self.roms)
         self.assertEqual(self.info()["Title (USA).nes"]["name"], "Changed")
-        count, backup = workbench_db.write_gamelist(self.roms / "nes")
-        self.assertEqual(count, 2)
-        self.assertTrue((self.esde / backup).exists())
-        self.assertFalse((self.roms / "nes" / "gamelist.xml").exists())
-        self.assertIn("RCW", path.read_text(encoding="utf-8"))
         self.assertEqual(workbench_db.gamelist_path(self.roms / "nes"), path)
 
     def test_the_media_directory_of_es_de_settings_counts(self):
@@ -9860,7 +9794,9 @@ class KnownWritePathsTests(OverviewWindowBase):
         workbench_db.unplan_merge(self.roms, "famicom")
         assert_collection_unchanged(self, before)
 
-    def test_enriching_copies_media_into_the_collection(self):
+    # Step 4 turned this: enriching notes the media in the database; w is gone.
+
+    def test_enriching_leaves_both_collections_unchanged(self):
         import workbench_db
         import workbench_enrich
 
@@ -9874,23 +9810,16 @@ class KnownWritePathsTests(OverviewWindowBase):
             "<image>./images/Contra (U) [!]-image.png</image></game></gameList>", encoding="utf-8")
         workbench_db.scan_all(self.roms)
         before, donor_before = self.snapshot(), CollectionSnapshot(donor)
-        workbench_enrich.apply_enrich(workbench_enrich.enrich_plan(self.roms, donor, self.config))
-        changes = self.assert_changed(before)
-        self.assertTrue(any(line.startswith("file added: nes/") and line.endswith(".png") for line in changes),
-                        changes)
-        assert_collection_unchanged(self, donor_before)  # the other collection is only read already
+        outcome = workbench_enrich.apply_enrich(workbench_enrich.enrich_plan(self.roms, donor, self.config))
+        self.assertEqual((outcome.games, outcome.media), (1, 1))
+        assert_collection_unchanged(self, before)
+        assert_collection_unchanged(self, donor_before)
 
-    def test_writing_the_gamelist_replaces_it_and_keeps_a_backup(self):
+    def test_nothing_writes_the_gamelist_into_the_collection(self):
         import workbench_db
 
-        self.write("nes", "Contra (USA).nes", b"contra")
-        (self.roms / "nes" / "gamelist.xml").write_text(
-            "<gameList><game><path>./Contra (USA).nes</path><name>Contra</name></game></gameList>",
-            encoding="utf-8")
-        workbench_db.scan_all(self.roms)
-        before = self.snapshot()
-        _count, backup = workbench_db.write_gamelist(self.roms / "nes")
-        self.assert_changed(before, "file changed: nes/gamelist.xml", f"file added: nes/{backup}")
+        self.assertFalse(hasattr(workbench_db, "write_gamelist"))
+        self.assertFalse(hasattr(workbench_db, "write_all_gamelists"))
 
 
 class GameRepositoryTests(unittest.TestCase):

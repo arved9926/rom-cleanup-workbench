@@ -64,7 +64,7 @@ OK = (("dialog.ok", None),)
 _LIST_ACTIONS = {
     "move_cursor", "move_game", "demote", "promote", "choose_view", "focus_filter", "leave_filter", "proceed",
     "choose_folder", "open_settings", "reanalyze", "credits", "game_view", "toggle_no_game", "report",
-    "write_gamelist", "toggle_compact",
+    "toggle_compact",
 }
 # As in the window: Redrawing after every deleted file would slow down large deletions.
 DELETE_REDRAW = 0.05
@@ -733,7 +733,6 @@ class OverviewScreen(Screen):
         Binding("d,D", "toggle_full", show=False),
         Binding("h,H", "toggle_hide_empty", show=False),
         Binding("n,N", "toggle_no_games", show=False),
-        Binding("w,W", "write_gamelist", show=False),
         Binding("f,F", "folder", show=False),
     ]
     TOTAL = "*total*"
@@ -1013,20 +1012,6 @@ class OverviewScreen(Screen):
             self.show_status(tr("overview.no_games_locked", platform=platform))
             return
         self.dismiss((platform, rescan, self._full() if rescan else False))
-
-    def action_write_gamelist(self) -> None:
-        """w: the gamelist.xml of the highlighted platform."""
-        from workbench_db import platform_row
-
-        platform = self.selected()
-        if platform is None or self.scanning:
-            return
-
-        def written() -> None:
-            self.rows[platform] = platform_row(self.root_folder, platform, self.app.config_loader())
-            self._fill()
-
-        self.app.write_gamelist(self.root_folder / platform, then=written)
 
     def action_toggle_no_games(self) -> None:
         """n: the highlighted folder holds no games (or does again)."""
@@ -1925,7 +1910,6 @@ class WorkbenchApp(App):
         Binding("k,K", "promote", show=False),
         Binding("n,N", "toggle_no_game", show=False),
         Binding("g,G", "report", show=False),
-        Binding("w,W", "write_gamelist", show=False),
         Binding("z,Z", "toggle_compact", show=False),
         Binding("1", "choose_view(0)", show=False),
         Binding("2", "choose_view(1)", show=False),
@@ -2785,8 +2769,9 @@ class WorkbenchApp(App):
             self.call_after_refresh(self.enrich_from, Path(folder))
 
     def enrich_from(self, donor: Path) -> None:
-        """The dry run in the background, one question with its result, then the enrichment."""
-        from workbench_enrich import EnrichOutcome, apply_enrich, enrich_plan
+        """The dry run in the background, one question with its result, then the enrichment. Enriched from
+        this donor before: first the offer to discard what it gave."""
+        from workbench_enrich import EnrichOutcome, apply_enrich, discard_enrichment, enrich_plan, enriched_from
 
         screen = self.screen
         root = self.collection_root
@@ -2820,35 +2805,34 @@ class WorkbenchApp(App):
 
             self.ask("question", title, plan.message(), then=answered)
 
-        self._in_background(screen, lambda report: enrich_plan(root, donor, config, lambda platform, done, total, phase: report(
-            tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned)
+        def plan_it() -> None:
+            self._in_background(screen, lambda report: enrich_plan(
+                root, donor, config, lambda platform, done, total, phase: report(
+                    tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned)
+
+        games, media = enriched_from(root, donor)
+        if games or media:
+            def chosen(answer) -> None:
+                if answer == "run":
+                    plan_it()
+                elif answer == "discard":
+                    games, media = discard_enrichment(root, donor)
+                    if self.screen is screen:
+                        self.pop_screen()
+                    self._show_overview(tr("enrich.discarded", games=games, media=media))
+
+            self.ask("question", title, tr("enrich.again", donor=donor, games=games, media=media),
+                     (("enrich.again_run", "run"), ("enrich.discard", "discard"), ("settings.cancel", None)),
+                     "run", then=chosen)
+        else:
+            plan_it()
 
     def _enrich_finished(self, screen: OverviewScreen, outcome) -> None:
-        from workbench_db import writable_entries, write_gamelist
-
         self.deleting = False
         if self.screen is screen:
             self.pop_screen()
         message = outcome.message()
         self._show_overview(message.split("\n")[0])
-        folders = [folder for folder in outcome.changed if writable_entries(folder)]
-        if folders:  # below the message, so that it comes after it
-            def write(yes) -> None:
-                if not yes:
-                    return
-                errors = []
-                for folder in folders:
-                    try:
-                        write_gamelist(folder)
-                    except (OSError, ValueError) as error:
-                        errors.append(f"{folder.name}: {error}")
-                if errors:
-                    self.show_message("error", tr("gamelist.write_title"),
-                                      tr("gamelist.write_failed", error="\n".join(errors)))
-
-            self.ask("question", tr("gamelist.write_title"),
-                     tr("enrich.gamelists", count=len(folders), names=", ".join(folder.name for folder in folders)),
-                     then=write)
         if outcome.errors:
             self.had_errors = True
         self.show_message("warning" if outcome.errors else "info", tr("enrich.title"), message)
@@ -3226,53 +3210,6 @@ class WorkbenchApp(App):
         self.game_info = load_game_info(self.directory)
         self._redraw_keeping_place()
         screen.dismiss(changed)
-
-    def action_write_gamelist(self) -> None:
-        if self.review is not None and self.directory is not None:
-            self.write_gamelist(self.directory)
-
-    def write_gamelist(self, directory, then=None) -> None:
-        """Asks, then writes the platform's gamelist.xml from the database; then() after writing."""
-        from workbench_db import collection_root, writable_entries, write_gamelist
-        from workbench_gamelist import GAMELIST_NAME
-
-        directory = Path(directory)
-        if collection_root(directory) is None:
-            self._set_status(tr("game.only_collection"))
-            return
-        count = writable_entries(directory)
-        if not count:
-            self.show_message("info", tr("gamelist.write_title"), tr("gamelist.nothing_to_write",
-                                                                     platform=directory.name))
-            return
-        question = tr("gamelist.write_question", platform=directory.name, count=count)
-        from workbench_db import gamelist_path
-
-        target = gamelist_path(directory)
-        if target.parent != directory:  # ES-DE or RetroPie keep it outside the platform folder
-            question += "\n\n" + tr("gamelist.from", path=target)
-        if target.exists():
-            question += "\n\n" + tr("gamelist.backup_note")
-
-        def answered(yes) -> None:
-            if not yes:
-                return
-            try:
-                written, _backup = write_gamelist(directory)
-            except (OSError, ValueError) as error:
-                self.show_message("error", tr("gamelist.write_title"), tr("gamelist.write_failed", error=error))
-                return
-            if then is not None:  # first: refilling the overview would replace the message
-                then()
-            text = tr("gamelist.written", platform=directory.name, count=written)
-            if self.overview_open():
-                self.screen.show_status(text)
-            else:
-                if self.review is not None:
-                    self.show_review(self.review)  # the gray line below the platform
-                self._set_status(text)
-
-        self.ask("question", tr("gamelist.write_title"), question, then=answered)
 
     def action_toggle_no_game(self) -> None:
         """n: the selected files are no game (BIOS files, say), or games again."""
