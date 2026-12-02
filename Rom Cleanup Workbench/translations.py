@@ -541,6 +541,9 @@ _EN = {
     "repository.switch_title": "Game repository",
     "repository.switch_question": "Which game repository should open?",
     "repository.other": "Other...",
+    "enrich.patience": "Enrich can take several minutes to hours. Please be patient.",
+    "overview.case_files": "These files differ only in upper and lower case: {files}. Windows reads one of them in place of the other, so their content cannot be told apart. Rename or delete one of each on the NAS.",
+    "overview.case_more": "and {count} more",
     "overview.case_title": "Folders in another spelling",
     "overview.case_twins": "These folders differ only in upper and lower case: {pairs}. Windows does not keep such folders apart on a network drive: it shows the files of one with the size or date of the other. That is why they count as changed after every scan, and the games of one may show up in the other. Rename one of them on the NAS, or move their games into one folder there. The program does not change the collection.",
 }
@@ -1063,6 +1066,9 @@ _DE = {
     "repository.switch_title": "Game-Repository",
     "repository.switch_question": "Welches Game-Repository soll sich öffnen?",
     "repository.other": "Anderes...",
+    "enrich.patience": "Das Ergänzen aus einer anderen Sammlung kann einige Minuten bis Stunden dauern. Bitte hab Geduld.",
+    "overview.case_files": "Diese Dateien unterscheiden sich nur in Groß- und Kleinschreibung: {files}. Windows liest die eine an Stelle der anderen, ihr Inhalt lässt sich also nicht auseinanderhalten. Benenne auf dem NAS je eine um oder lösche sie.",
+    "overview.case_more": "und {count} weitere",
     "overview.case_title": "Ordner in anderer Schreibweise",
     "overview.case_twins": "Diese Ordner unterscheiden sich nur in Groß- und Kleinschreibung: {pairs}. Windows hält solche Ordner auf einem Netzlaufwerk nicht auseinander: Es zeigt die Dateien des einen mit Größe oder Datum des anderen. Deshalb gelten sie nach jedem Scan als geändert, und Spiele des einen können im anderen auftauchen. Benenne einen davon auf dem NAS um oder verschiebe ihre Spiele dort in einen Ordner. Das Programm ändert die Sammlung nicht.",
 }
@@ -1585,6 +1591,9 @@ _IT = {
     "repository.switch_title": "Repository di giochi",
     "repository.switch_question": "Quale repository di giochi aprire?",
     "repository.other": "Altro...",
+    "enrich.patience": "Arricchire da un'altra collezione può richiedere da alcuni minuti ad alcune ore. Abbi pazienza.",
+    "overview.case_files": "Questi file differiscono solo per maiuscole e minuscole: {files}. Windows legge l'uno al posto dell'altro, quindi il loro contenuto non si distingue. Rinomina o elimina uno di ciascuna coppia sul NAS.",
+    "overview.case_more": "e altri {count}",
     "overview.case_title": "Cartelle con un'altra grafia",
     "overview.case_twins": "Queste cartelle differiscono solo per maiuscole e minuscole: {pairs}. Su un'unità di rete Windows non distingue tali cartelle: mostra i file dell'una con la dimensione o la data dell'altra. Per questo risultano modificate dopo ogni scansione e i giochi dell'una possono comparire nell'altra. Rinomina una delle due sul NAS o sposta lì i loro giochi in un'unica cartella. Il programma non modifica la raccolta.",
 }
@@ -2105,6 +2114,9 @@ _ES = {
     "repository.switch_title": "Repositorio de juegos",
     "repository.switch_question": "¿Qué repositorio de juegos se abre?",
     "repository.other": "Otro...",
+    "enrich.patience": "Completar desde otra colección puede tardar desde varios minutos hasta horas. Ten paciencia.",
+    "overview.case_files": "Estos archivos solo se diferencian en mayúsculas y minúsculas: {files}. Windows lee uno en lugar del otro, así que su contenido no se distingue. Cambia el nombre de uno de cada par en el NAS o elimínalo.",
+    "overview.case_more": "y {count} más",
     "overview.case_title": "Carpetas con otra grafía",
     "overview.case_twins": "Estas carpetas solo se diferencian en mayúsculas y minúsculas: {pairs}. En una unidad de red Windows no distingue esas carpetas: muestra los archivos de una con el tamaño o la fecha de la otra. Por eso cuentan como modificadas después de cada escaneo y los juegos de una pueden aparecer en la otra. Cambia el nombre de una de ellas en el NAS o mueve allí sus juegos a una sola carpeta. El programa no modifica la colección.",
 }
@@ -2627,6 +2639,9 @@ _FR = {
     "repository.switch_title": "Dépôt de jeux",
     "repository.switch_question": "Quel dépôt de jeux ouvrir ?",
     "repository.other": "Autre...",
+    "enrich.patience": "Compléter depuis une autre collection peut prendre de quelques minutes à plusieurs heures. Patientez, s'il vous plaît.",
+    "overview.case_files": "Ces fichiers ne diffèrent que par les majuscules et minuscules : {files}. Windows lit l'un à la place de l'autre, leur contenu ne se distingue donc pas. Renommez ou supprimez l'un de chaque paire sur le NAS.",
+    "overview.case_more": "et {count} autres",
     "overview.case_title": "Dossiers dans une autre graphie",
     "overview.case_twins": "Ces dossiers ne diffèrent que par les majuscules et minuscules : {pairs}. Sur un lecteur réseau, Windows ne distingue pas de tels dossiers : il montre les fichiers de l'un avec la taille ou la date de l'autre. C'est pourquoi ils comptent comme modifiés après chaque analyse, et les jeux de l'un peuvent apparaître dans l'autre. Renommez l'un d'eux sur le NAS ou regroupez-y leurs jeux dans un seul dossier. Le programme ne modifie pas la collection.",
 }
@@ -3147,6 +3162,9 @@ _JA = {
     "repository.switch_title": "ゲームリポジトリ",
     "repository.switch_question": "どのゲームリポジトリを開きますか?",
     "repository.other": "その他...",
+    "enrich.patience": "補完には数分から数時間かかることがあります。しばらくお待ちください。",
+    "overview.case_files": "次のファイルは大文字と小文字だけが異なります: {files}。Windows は一方の代わりにもう一方を読むため、内容を区別できません。NAS 上で各組の一方の名前を変えるか削除してください。",
+    "overview.case_more": "ほか {count} 件",
     "overview.case_title": "表記違いのフォルダー",
     "overview.case_twins": "次のフォルダーは大文字と小文字だけが異なります: {pairs}。Windows はネットワークドライブ上でこのようなフォルダーを区別できず、一方のファイルをもう一方のサイズや日付で表示します。そのためスキャンのたびに変更ありと判定され、一方のゲームがもう一方に現れることがあります。NAS 上でどちらかの名前を変えるか、ゲームを一つのフォルダーにまとめてください。プログラムはコレクションを変更しません。",
 }

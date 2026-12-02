@@ -1122,10 +1122,11 @@ def rom_files_with_stat(directory: Path) -> list[tuple[Path, os.stat_result]]:
     return found
 
 
-def read_facts(path: Path) -> FileFacts:
-    """Reads one file: size, change time and, for a ZIP, its contents."""
+def read_facts(path: Path, stat: os.stat_result | None = None) -> FileFacts:
+    """Reads one file: size, change time and, for a ZIP, its contents. stat: from the folder listing, which
+    keeps files apart that differ only in case (on Windows a call by name finds either of them)."""
     try:
-        stat = path.stat()
+        stat = stat or path.stat()
         size, mtime = stat.st_size, stat.st_mtime_ns
     except OSError:
         size, mtime = None, None
@@ -1142,14 +1143,14 @@ def read_facts(path: Path) -> FileFacts:
 
 def scan_facts(directory: Path, progress=None, files: list[Path] | None = None) -> list[FileFacts]:
     """Reads the facts of all files of the folder; progress(done, total) counts files."""
-    files = rom_files(directory) if files is None else files
+    listed = rom_files_with_stat(directory) if files is None else [(path, None) for path in files]
     if progress:
-        progress(0, len(files))
+        progress(0, len(listed))
     facts = []
-    for done, path in enumerate(files, 1):
-        facts.append(read_facts(path))
+    for done, (path, stat) in enumerate(listed, 1):
+        facts.append(read_facts(path, stat))
         if progress:
-            progress(done, len(files))
+            progress(done, len(listed))
     return facts
 
 

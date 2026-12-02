@@ -1514,7 +1514,7 @@ class PlatformStateAndQuickScanTests(CollectionDatabaseBase):
         (self.roms / "nes" / "B (USA).zip").unlink()
         reads = []
         original = rf.read_facts
-        with mock.patch("workbench_db.read_facts", side_effect=lambda path: reads.append(path.name) or original(path)):
+        with mock.patch("workbench_db.read_facts", side_effect=lambda path, stat=None: reads.append(path.name) or original(path, stat)):
             self.assertEqual(self.scan(), 1)
         self.assertEqual(reads, ["C (USA).zip"])
         names = [item.name for item in self.open().load_facts("nes")]
@@ -1701,9 +1701,10 @@ class OverviewWindowTests(OverviewWindowBase):
             press("<KeyPress-q>")
             press("<Escape>")
         self.assertEqual(close.call_count, 2)
-        with mock.patch.object(window, "open_platform") as open_platform:
+        with mock.patch.object(window, "scan_all") as scan_all, \
+                mock.patch.object(window, "open_platform", side_effect=AssertionError("opened")):
             press("<KeyPress-r>")
-        open_platform.assert_called_once_with("nes", rescan=True, full=False)
+        scan_all.assert_called_once_with(only="nes")  # scanned in the overview, not opened
         press("<KeyPress-s>")  # no settings in the overview
         self.assertIsNone(window.settings_panel)
         press("<KeyPress-f>")
@@ -2003,7 +2004,7 @@ class OverviewWindowTests(OverviewWindowBase):
         window.show_overview()
         reads = []
         original = rf.read_facts
-        with mock.patch("rom_cleanup_workbench.read_facts", side_effect=lambda path: reads.append(path.name) or original(path)):
+        with mock.patch("rom_cleanup_workbench.read_facts", side_effect=lambda path, stat=None: reads.append(path.name) or original(path, stat)):
             window.overview_panel.tree.selection_set("nes")
             window.overview_panel.open(rescan=True, full=True)
             self.wait(window)
@@ -2285,6 +2286,34 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertIn("1 game(s) enriched", self.text_of(app.screen, "#question-text"))
         info = workbench_db.load_game_info(self.roms / "nes")
         self.assertEqual(info["Title (USA).nes"]["description"], "From the donor")
+
+    async def test_a_red_banner_shows_while_enrich_runs(self):
+        import threading
+
+        import workbench_enrich
+
+        donor = self.roms.parent / "slow-donor"
+        donor.mkdir()
+        release = threading.Event()
+
+        def slow_plan(*_args, **_kwargs):
+            release.wait(10)
+            raise ValueError("stopped")
+
+        app = self.app(self.roms)
+        with mock.patch.object(workbench_enrich, "enrich_plan", slow_plan):
+            async with app.run_test(size=(140, 30)) as pilot:
+                await self.settle(app, pilot)
+                overview = app.screen
+                app.enrich_from(donor)
+                await pilot.pause()
+                self.assertEqual(str(overview.query_one("#overview-banner").render()), "Enrich can take several minutes to hours. Please be patient.")
+                release.set()
+                for _ in range(50):
+                    await self.settle(app, pilot)
+                    if not app.deleting:
+                        break
+                self.assertFalse(overview.query("#overview-banner"))
 
     async def test_f12_builds_the_golden_copy_and_leaves_the_collection(self):
         import workbench_db
@@ -8213,6 +8242,37 @@ class EnrichTests(OverviewWindowBase):
         self.assertIn("1 medium/media cannot be found and stay out, for example nes/Contra (USA).nes (image)",
                       plan.message())
 
+    def test_a_red_banner_shows_while_enrich_runs(self):
+        import threading
+        import tkinter as tk
+
+        import workbench_enrich
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        donor = self.roms.parent / "slow-donor"
+        donor.mkdir()
+        release = threading.Event()
+
+        def slow_plan(*_args, **_kwargs):
+            release.wait(10)
+            raise ValueError("stopped")
+
+        def banners():
+            return [widget.cget("text") for widget in window.middle.place_slaves() if isinstance(widget, tk.Label)]
+
+        with mock.patch.object(workbench_enrich, "enrich_plan", slow_plan), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showerror"):
+            window.enrich_from(donor)
+            window.root.update()
+            self.assertEqual(banners(), ["Enrich can take several minutes to hours. Please be patient."])
+            release.set()
+            deadline = time.monotonic() + 10
+            while window._busy is not None and time.monotonic() < deadline:
+                window.root.update()
+                time.sleep(0.01)
+        self.assertEqual(banners(), [])
+
     def test_enriching_again_offers_to_discard(self):
         import workbench_db
         import workbench_enrich
@@ -10243,6 +10303,60 @@ class GameRepositoryWindowTests(OverviewWindowBase):
         self.assertTrue(old.is_dir())
 
 
+class ScanInOverviewTests(OverviewWindowBase):
+    """r in the overview scans the highlighted platform there; Enter opens it."""
+
+    def test_r_scans_the_platform_and_stays_in_the_overview(self):
+        import workbench_db
+
+        self.fill()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.tree.selection_set("snes")
+        with mock.patch.object(workbench_db, "scan_platform", wraps=workbench_db.scan_platform) as scanned:
+            window.reanalyze()
+            deadline = time.monotonic() + 10
+            while window._batch is not None and time.monotonic() < deadline:
+                window.root.update()
+                time.sleep(0.01)
+        self.assertEqual([call.args[1].name for call in scanned.call_args_list], ["snes"])  # only that one
+        self.assertIsNotNone(window.overview_panel)
+        self.assertIsNone(window.review)
+        self.assertEqual(window.overview_panel.selected(), "snes")
+        self.assertEqual(window.overview_panel.rows["snes"].state, "current")
+        self.assertEqual(window.overview_panel.rows["nes"].state, "not_scanned")
+
+    def test_only_scans_the_folders_analysed_together(self):
+        import workbench_db
+
+        self.fill()
+        (self.roms / "famicom").mkdir()
+        self.write("famicom", "Contra (Japan).nes", b"contra")
+        with workbench_db.Collection(self.roms) as collection:
+            collection.plan_merge("famicom", "nes")
+        finished = workbench_db.scan_all(self.roms, only="famicom")
+        self.assertEqual([key for key, _files, _read in finished], ["nes", "famicom"])
+
+
+class ScanInOverviewTerminalTests(OverviewTerminalBase):
+    async def test_r_scans_the_platform_and_stays_in_the_overview(self):
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            screen = app.screen
+            screen.select_after = None
+            table = screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("snes"))
+            await pilot.press("r")
+            for _ in range(100):
+                await self.settle(app, pilot)
+                if app._batch is None:
+                    break
+            self.assertTrue(app.overview_open())
+            self.assertEqual(app.screen.selected(), "snes")
+            self.assertEqual(app.screen.rows["snes"].state, "current")
+
+
 class CaseTwinsTests(OverviewWindowBase):
     """Folders that differ only in case (mame and MAME): Windows mixes them up on a network drive."""
 
@@ -10253,6 +10367,41 @@ class CaseTwinsTests(OverviewWindowBase):
         self.assertEqual(twins, [["fbneo", "FBNEO"], ["mame", "MAME"]])
         self.assertEqual(workbench_db.twins_text(twins), "fbneo / FBNEO, mame / MAME")
         self.assertEqual(workbench_db.case_twins(["nes", "snes"]), [])
+
+    def test_files_in_another_spelling_are_named_too(self):
+        import workbench_db
+
+        rows = [workbench_db.OverviewRow("nes", "current", file_twins=[["Qix (USA).zip", "QIX (USA).zip"]]),
+                workbench_db.OverviewRow("snes", "current")]
+        message = workbench_db.case_hint(rows)
+        self.assertIn("These files differ only in upper and lower case: nes: Qix (USA).zip / QIX (USA).zip.",
+                      message)
+        self.assertNotIn("These folders", message)
+        rows[1].file_twins = [[f"Game {number}.sfc", f"GAME {number}.sfc"] for number in range(10)]
+        self.assertIn("and 3 more", workbench_db.case_hint(rows))
+        self.assertIsNone(workbench_db.case_hint([workbench_db.OverviewRow("nes", "current")]))
+
+    def test_a_scan_takes_size_and_time_from_the_listing(self):
+        """On Windows a call by name finds either of two files that differ only in case: the scan must use
+        the listing, as the state of the overview does, or the platform stays changed after every scan."""
+        import workbench_db
+
+        self.fill()
+        workbench_db.scan_all(self.roms)
+        (self.roms / "nes" / "New (USA).nes").write_bytes(b"new")
+        original = Path.stat
+
+        def by_name(path, *args, **kwargs):  # a game file asked by its name
+            if path.suffix == ".nes":
+                raise AssertionError(f"asked by name: {path.name}")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "stat", by_name):
+            workbench_db.scan_all(self.roms)  # quick: the new file is read, the others kept
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.state(self.roms / "nes"), "current")
+        with mock.patch.object(Path, "stat", by_name):
+            workbench_db.scan_all(self.roms, full=True)
 
     def test_the_overview_points_them_out_once(self):
         self.fill()

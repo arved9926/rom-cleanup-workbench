@@ -1040,7 +1040,16 @@ class OverviewScreen(Screen):
         self._fill()
 
     def action_scan(self) -> None:
-        self.action_open(rescan=True)
+        """r, F5 and Scan: the highlighted platform is scanned here, in the overview; Enter opens it."""
+        platform = self.selected()
+        if platform is None or self.scanning:
+            return
+        if self.rows[platform].state == "no_games":
+            self.show_status(tr("overview.no_games_locked", platform=platform))
+            return
+        if self.rows[platform].parent:  # a collection subfolder: its platform, with it if integrated
+            platform = self.rows[platform].merged_into or self.rows[platform].parent
+        self.app.scan_all(self, self._full(), only=platform)
 
     def action_scan_all(self) -> None:
         if not self.scanning:
@@ -2653,13 +2662,15 @@ class WorkbenchApp(App):
 
     def _hint_case_twins(self, rows) -> None:
         """Once per run and game repository: folders whose names differ only in case (mame and MAME)."""
-        from workbench_db import case_twins, twins_text
+        from workbench_db import case_hint
 
-        twins = case_twins(row.folder for row in rows)
-        if not twins or self.collection_root in self._case_hints:
+        if self.collection_root in self._case_hints:
+            return
+        message = case_hint(rows)
+        if message is None:
             return
         self._case_hints.add(self.collection_root)
-        self.show_message("warning", tr("overview.case_title"), tr("overview.case_twins", pairs=twins_text(twins)))
+        self.show_message("warning", tr("overview.case_title"), message)
 
     def _overview_closed(self, choice) -> None:
         if choice == "folder":
@@ -2673,8 +2684,9 @@ class WorkbenchApp(App):
             self.query_one("#games", GameTable).focus()
             self.start_analysis(rescan=rescan, full=full)
 
-    def scan_all(self, screen: OverviewScreen, full: bool) -> None:
-        """Scans every platform in a background thread; each is saved at once; nothing is deleted."""
+    def scan_all(self, screen: OverviewScreen, full: bool, only: str | None = None) -> None:
+        """Scans every platform in a background thread (with only: that one, r); each is saved at once;
+        nothing is deleted. The overview stays."""
         import threading
 
         from workbench_db import ScanCancelled, scan_all
@@ -2699,23 +2711,31 @@ class WorkbenchApp(App):
 
         def work() -> None:
             try:
-                finished = scan_all(root, full=full, progress=report, config=config,
+                finished = scan_all(root, full=full, progress=report, config=config, only=only,
                                     finished_row=lambda row: self.call_from_thread(screen.set_row, row))
                 message = tr("overview.scan_finished", count=len(finished))
             except ScanCancelled:
                 message = tr("overview.scan_cancelled")
             except Exception as error:  # every error must reach the screen
                 message = tr("window.analysis_failed", error=str(error) or type(error).__name__)
-            self.call_from_thread(self._scan_all_finished, screen, message)
+            self.call_from_thread(self._scan_all_finished, screen, message, only)
 
         self.run_worker(work, thread=True, group="scan-all", exit_on_error=False)
 
-    def _in_background(self, screen: OverviewScreen, work, finished) -> None:
+    def _in_background(self, screen: OverviewScreen, work, finished, banner: str | None = None) -> None:
         """Runs work(report) in a thread; report(text, done, total) shows the progress at the bottom of the
         overview. finished(result, error) follows in the main thread. Meanwhile the overview is locked."""
         self.deleting = True
         screen.set_scanning(True)
         screen.query_one("#overview-cancel", Button).display = False  # this work is not cancelled halfway
+        banner_line = None
+        if banner:  # a red line above the table while it runs (Enrich: it can take hours)
+            banner_line = Static(banner, id="overview-banner", markup=False)
+            banner_line.styles.background = "darkred"
+            banner_line.styles.color = "white"
+            banner_line.styles.text_style = "bold"
+            banner_line.styles.padding = (0, 1)
+            screen.mount(banner_line, before=screen.query_one("#overview-table"))
         last_redraw = 0.0
 
         def report(text: str, done: int, total: int) -> None:
@@ -2735,6 +2755,8 @@ class WorkbenchApp(App):
 
         def done(result, error) -> None:
             self.deleting = False
+            if banner_line is not None and banner_line.is_attached:
+                banner_line.remove()
             if screen.is_attached:
                 screen.set_scanning(False)
                 screen.show_status("")
@@ -2875,14 +2897,16 @@ class WorkbenchApp(App):
                 self._in_background(screen, lambda report: apply_enrich(plan, lambda done, total: report(
                     tr("enrich.progress", done=done, total=total), done, total)),
                     lambda outcome, error: self._enrich_finished(
-                        screen, outcome if error is None else EnrichOutcome(errors=[error])))
+                        screen, outcome if error is None else EnrichOutcome(errors=[error])),
+                    banner=tr("enrich.patience"))
 
             self.ask("question", title, plan.message(), then=answered)
 
         def plan_it() -> None:
             self._in_background(screen, lambda report: enrich_plan(
                 root, donor, config, lambda platform, done, total, phase: report(
-                    tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned)
+                    tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned,
+                banner=tr("enrich.patience"))
 
         games, media = enriched_from(root, donor)
         if games or media:
@@ -3055,11 +3079,11 @@ class WorkbenchApp(App):
         if self._batch is not None:
             self._batch.set()
 
-    def _scan_all_finished(self, screen: OverviewScreen, message: str) -> None:
+    def _scan_all_finished(self, screen: OverviewScreen, message: str, select: str | None = None) -> None:
         self._batch = None
         if self.screen is screen:
             self.pop_screen()
-        self._show_overview(message)
+        self._show_overview(message, select or screen.selected())
 
     # Settings ---------------------------------------------------------------------------------
 
