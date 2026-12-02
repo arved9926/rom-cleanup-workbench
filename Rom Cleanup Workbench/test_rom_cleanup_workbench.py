@@ -7761,6 +7761,24 @@ class MergePlatformsTests(OverviewWindowBase):
         self.assertTrue(info["Only (Japan).nes"]["favorite"])
         assert_collection_unchanged(self, before)
 
+    def test_same_names_with_other_content_stay_apart_when_opened_again(self):
+        """The checksums kept while deciding belong to each folder's own file: the second opening reads them
+        from the database and must still see two different Zeldas (a tie), not one file twice."""
+        import workbench_db
+
+        workbench_db.plan_merge(self.roms, "famicom", "nes")
+        for _ in range(2):
+            results = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
+            zelda = next(result for result in results if result.title == "Zelda")
+            self.assertTrue(zelda.problems)
+            self.assertEqual([entry.notes for entry in zelda.marked],
+                             [["Tie at priority", "Game content deviates from the kept version"]])
+        with workbench_db.Collection(self.roms) as collection:
+            sums = {folder: {fact.name: fact.sha256 for fact in collection.load_facts(folder)}
+                    for folder in ("nes", "famicom")}
+        self.assertEqual(sums["nes"]["Zelda (USA).nes"], hashlib.sha256(b"zel-usa").hexdigest())
+        self.assertEqual(sums["famicom"]["Zelda (USA).nes"], hashlib.sha256(b"zel-fc!").hexdigest())
+
     def test_the_golden_copy_holds_one_folder(self):
         import workbench_db
         import workbench_golden
