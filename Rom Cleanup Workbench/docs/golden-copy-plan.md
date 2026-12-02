@@ -142,6 +142,7 @@ Acht Schritte (0 bis 7), jeder lauffähig, getestet, lokal committet; nach jedem
 - Alle Fragen, Meldungen und die Hilfe in sechs Sprachen auf „Golden Copy“ umstellen; Warnungen zum Löschen in der Sammlung entfernen.
 - `make_tutorial_collection.py` legt ein Game-Repository mit `Originals` an.
 - Fertig, wenn: kein Text mehr sagt, dass in der Sammlung gelöscht, verschoben oder umbenannt wird.
+- **Erledigt (2026-12-02):** 57 Texte des alten Löschens (`confirm.*`, `cleanup.*`, `cleanup_all.*`, Lösch- und Medienmeldungen) in allen sechs Sprachen entfernt; umformuliert: `x` (Datei markieren: bleibt aus der Golden Copy draußen), `F12`, `j`, `F2`, „Bitte warten: Dateien werden geschrieben“, der Hinweis bei gespielten markierten Dateien. Die Tastenhilfe der Übersicht nennt jetzt auch `t`, `v` und `b`. `make_tutorial_collection.py` legt das Game-Repository mit `Originals` an (dazu `Database`; `Golden Copy` und `Targets` entstehen im Tutorial). Geblieben ist das Wort „markiert“/„Zum Löschen“ für Dateien, die die Golden Copy nicht bekommt. 732 Tests.
 
 ### Schritt 7: Dokumentation und Veröffentlichung
 
