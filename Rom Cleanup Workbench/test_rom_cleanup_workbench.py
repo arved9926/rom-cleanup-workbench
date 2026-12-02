@@ -9899,6 +9899,23 @@ class CollectionSubfolderTests(OverviewWindowBase):
         return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
                       and path.suffix == ".nes")
 
+    def test_a_subfolder_named_like_its_platform_goes_in_by_itself(self):
+        import workbench_db
+
+        # FAMICOM moved into famicom (only possible where the names count as two, on Linux)
+        (self.roms / "famicom" / "FAMICOM").mkdir()
+        self.write("famicom", "FAMICOM/Gradius (Japan).nes", b"gradius")
+        self.write("famicom", "FAMICOM/Zanac (Japan).nes", b"zanac")
+        self.assertEqual(self.rows()["famicom/FAMICOM"].merged_into, "famicom")
+        self.assertIsNone(self.rows()["famicom/top100"].merged_into)  # others stay out
+        self.assertEqual(self.rows()["famicom"].state, "not_scanned")  # the new part wants a scan
+        workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)  # opening (or r) scans it
+        self.assertIn("Gradius (Japan).nes", self.golden())
+        self.assertIsNone(workbench_db.integrate_subfolder(self.roms, "famicom/FAMICOM"))  # j: out
+        self.assertIsNone(self.rows()["famicom/FAMICOM"].merged_into)  # and it stays out
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/FAMICOM"), "famicom")  # j: in again
+        self.assertEqual(self.rows()["famicom/FAMICOM"].merged_into, "famicom")
+
     def test_subfolders_are_found_and_left_out_at_first(self):
         import workbench_db
 
