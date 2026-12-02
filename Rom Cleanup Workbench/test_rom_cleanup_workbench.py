@@ -1316,7 +1316,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 11)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 12)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -1849,7 +1849,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 11)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 12)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -7732,6 +7732,8 @@ class MergePlatformsTests(OverviewWindowBase):
         import workbench_db
 
         workbench_db.scan_all(self.roms)
+        with workbench_db.Collection(self.roms) as collection:
+            collection.set_apart("famicom", True)  # it would join nes by itself: here j does it by hand
 
     def rows(self):
         import workbench_db
@@ -7893,8 +7895,12 @@ class MergePlatformsTests(OverviewWindowBase):
 class MergePlatformsTerminalTests(OverviewTerminalBase):
 
     async def test_j_in_the_terminal_plans_and_takes_back(self):
+        import workbench_db
+
         (self.roms / "famicom").mkdir()
         (self.roms / "famicom" / "Other (Japan).nes").write_bytes(b"o")
+        with workbench_db.Collection(self.roms) as collection:
+            collection.set_apart("famicom", True)  # it would join nes by itself: here j does it by hand
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
@@ -8711,7 +8717,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 11)
+        self.assertEqual(version, 12)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -8729,7 +8735,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 11)
+        self.assertEqual(version, 12)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -9149,95 +9155,101 @@ class SystemOfPlatformTerminalTests(OverviewTerminalBase):
 
 
 class NormalizeTests(OverviewWindowBase):
-    """v plans that the folders of one system go into one; nothing moves in the collection."""
+    """Folders of one system are one platform by themselves; v brings back the ones j kept apart."""
 
     def setUp(self):
         super().setUp()
-        for folder in ("SFC", "genesis", "md", "snesh"):
+        for folder in ("SFC", "genesis", "md", "snesh", "pspminis", "psp", "VARCADE", "arcade"):
             (self.roms / folder).mkdir()
         self.write("snes", "Game (USA).sfc", b"g")
         self.write("SFC", "Game (USA).sfc", b"g")  # the same file: one of them is marked
         self.write("SFC", "Other (USA).sfc", b"o")
         self.write("genesis", "Sonic (USA).gen", b"s")
-        self.write("md", "Sonic (USA).gen", b"s2")  # same name, other content: [md] in the golden copy
+        self.write("md", "Sonic (USA).gen", b"s2")  # same name, other content: a tie, one stays out
         self.write("snesh", "Hack (USA).sfc", b"h")
         self.write("nes", "Title (USA).nes", b"u")
+        self.write("pspminis", "Mini (USA).iso", b"m")
+        self.write("psp", "Big (USA).iso", b"b")
+        self.write("VARCADE", "vgame.7z", b"v")
+        self.write("arcade", "agame.7z", b"a")
         import workbench_db
 
         workbench_db.scan_all(self.roms)
+
+    def rows(self):
+        import workbench_db
+
+        return {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
 
     def plan(self):
         import workbench_db
 
         return workbench_db.normalize_plan(self.roms, self.config)
 
-    def test_the_plan_names_the_folders_of_one_system(self):
-        plan = self.plan()
-        self.assertEqual([(step.folder, step.target) for step in plan.steps], [("md", "genesis"), ("SFC", "snes")])
-        self.assertEqual([text for text, _possible in plan.choices()], ["md → genesis", "SFC → snes"])
-        self.assertIn("Only planned: the collection stays as it is.", plan.message())
-
-    def test_the_merges_are_planned_and_the_golden_copy_follows(self):
-        import workbench_db
+    def test_the_folders_of_one_system_join_by_themselves(self):
         import workbench_golden
 
         before = CollectionSnapshot(self.roms)
-        self.assertEqual(workbench_db.run_normalize(self.plan(), [True, True]), [("md", "genesis"), ("SFC", "snes")])
-        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        rows = self.rows()
+        self.assertEqual({folder: rows[folder].merged_into for folder in ("SFC", "md", "pspminis", "VARCADE", "snesh")},
+                         {"SFC": "snes", "md": "genesis", "pspminis": "psp", "VARCADE": "arcade", "snesh": None})
         self.assertEqual((rows["snes"].sources, rows["snes"].games, rows["snes"].marked), (["SFC"], 2, 1))
+        self.assertEqual(self.plan().steps, [])  # nothing left for v
         workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
         assert_collection_unchanged(self, before)
         golden = self.repository.folder / "Golden Copy"
-        # Same name, other content: the one of md ties with genesis' (as "Sonic (USA) [md].gen" in 0.24).
         self.assertEqual(sorted(path.name for path in (golden / "megadrive").iterdir()),
                          ["Sonic (USA).gen", "gamelist.xml"])
-        self.assertEqual((golden / "megadrive" / "Sonic (USA).gen").read_bytes(), b"s")
         self.assertEqual(sorted(path.name for path in (golden / "snes").iterdir()),
                          ["Game (USA).sfc", "Other (USA).sfc", "gamelist.xml"])
-        self.assertEqual(self.plan().steps, [])  # nothing left to plan
+        self.assertTrue((golden / "psp" / "Mini (USA).iso").is_file())
+        self.assertTrue((golden / "arcade" / "vgame.7z").is_file())
+
+    def test_j_keeps_a_folder_apart_and_v_brings_it_back(self):
+        import workbench_db
+
+        self.rows()
+        self.assertEqual(workbench_db.unplan_merge(self.roms, "SFC"), "snes")
+        self.assertIsNone(self.rows()["SFC"].merged_into)  # stays apart, also on the next overview
+        plan = self.plan()
+        self.assertEqual([(step.folder, step.target) for step in plan.steps], [("SFC", "snes")])
+        self.assertEqual([text for text, _possible in plan.choices()], ["SFC \u2192 snes"])
+        self.assertEqual(workbench_db.run_normalize(plan), [("SFC", "snes")])
+        self.assertEqual(self.rows()["SFC"].merged_into, "snes")
 
     def test_v_in_the_window_asks_and_plans(self):
+        import workbench_db
+
+        self.rows()
+        workbench_db.unplan_merge(self.roms, "SFC")
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
-        with mock.patch.object(window, "ask", return_value=(True, [False, True])) as ask:
+        with mock.patch.object(window, "ask", return_value=(True, [True])) as ask:
             window._normalize_key()
             self.finish(window)
-        self.assertEqual(ask.call_args.kwargs["choices"][1], ("SFC → snes", True))
+        self.assertEqual(ask.call_args.kwargs["choices"][0], ("SFC \u2192 snes", True))
         self.assertEqual(window.status.get(), "1 folder(s) go into the folder of their system in the golden copy. "
                                               "The collection stays as it is.")
         self.assertEqual(window.overview_panel.tree.parent("SFC"), "snes")
         self.assertTrue((self.roms / "SFC").is_dir())
 
-    def test_cancel_in_the_window_plans_nothing(self):
+    def test_v_with_nothing_to_do_in_the_window(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
-        with mock.patch.object(window, "ask", return_value=(False, [False, False])):
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window._normalize_key()
             self.finish(window)
-        self.assertEqual(window.status.get(), "Nothing merged.")
-        self.assertEqual(len(self.plan().steps), 2)
+        self.assertEqual(info.call_args.args[1], "No system has more than one folder that could go into another.")
 
 
 class NormalizeTerminalTests(OverviewTerminalBase):
 
-    async def test_v_in_the_terminal_asks_and_plans(self):
-        import workbench_db
-
+    async def test_folders_of_one_system_stand_below_each_other(self):
         (self.roms / "SFC").mkdir()
         (self.roms / "SFC" / "Other (USA).sfc").write_bytes(b"o")
-        workbench_db.scan_all(self.roms)
         app = self.app(self.roms)
         async with app.run_test(size=(140, 40)) as pilot:
             await self.settle(app, pilot)
-            await pilot.press("v")
-            await self.settle(app, pilot)
-            self.assertIsInstance(app.screen, self.tui.ChoiceScreen)
-            self.assertIn("1 folder(s) hold a system that has another folder too",
-                          str(app.screen.query_one("#question-text").render()))
-            app.screen.query_one("#answer-0").press()
-            await self.settle(app, pilot)
-            self.assertIn("1 folder(s) go into the folder of their system",
-                          str(app.screen.query_one("#overview-status").render()))
             rows = list(self.overview_rows(app))
             self.assertEqual(rows[rows.index("snes") + 1], "SFC")
         self.assertEqual(sorted(path.name for path in self.roms.iterdir() if not path.name.startswith(".")),
@@ -9284,7 +9296,7 @@ class ExportTests(OverviewWindowBase):
         self.assertEqual(plan.root, self.repository.folder / "Golden Copy")
         self.assertEqual([(platform.folder, platform.target) for platform in plan.platforms],
                          [("dos", "DOS"), ("nes", "FC"), ("snes", "SFC")])
-        self.assertEqual(plan.files, 5)
+        self.assertEqual(plan.files, 4)  # famicom joins nes by itself: its A (USA).nes ties and stays out
         self.assertEqual(plan.outdated, [])
         message = plan.message()
         self.assertIn("ps2: Anbernic Linux does not know ps2", message)
@@ -9299,9 +9311,8 @@ class ExportTests(OverviewWindowBase):
         outcome = workbench_export.run_export(self.plan())
         self.assertEqual(outcome.errors, [])
         self.assertEqual(self.exported(), [
-            "Anbernic Linux/Roms/DOS/Game.pc/run.bat", "Anbernic Linux/Roms/FC/A (USA) [famicom].nes",
-            "Anbernic Linux/Roms/FC/A (USA).nes", "Anbernic Linux/Roms/FC/B (Japan).nes",
-            "Anbernic Linux/Roms/SFC/C (USA).sfc"])
+            "Anbernic Linux/Roms/DOS/Game.pc/run.bat", "Anbernic Linux/Roms/FC/A (USA).nes",
+            "Anbernic Linux/Roms/FC/B (Japan).nes", "Anbernic Linux/Roms/SFC/C (USA).sfc"])
         exported = self.targets / "Anbernic Linux" / "Roms" / "FC" / "A (USA).nes"
         self.assertEqual(exported.read_bytes(), b"a")
         golden_file = self.repository.folder / "Golden Copy" / "nes" / "A (USA).nes"
@@ -9358,7 +9369,7 @@ class ExportTests(OverviewWindowBase):
             self.finish(window)
         self.assertIsNone(window.folder_panel)  # no folder to choose any more
         self.assertIn("Export for Anbernic Linux", ask.call_args.args[2])
-        self.assertTrue(info.call_args.args[1].startswith("5 file(s) exported"))
+        self.assertTrue(info.call_args.args[1].startswith("4 file(s) exported"))
         self.assertIn("Anbernic Linux/Roms/SFC/C (USA).sfc", self.exported())
 
     def test_an_outdated_golden_copy_is_offered_to_be_updated_first(self):
@@ -9680,11 +9691,11 @@ class TutorialCollectionTests(unittest.TestCase):
         self.assertEqual(json.loads((self.target / "tutorial_config.json").read_text(encoding="utf-8"))["language"], "de")
         workbench_db.scan_all(roms, config=config)
         rows = {row.folder: row for row in workbench_db.overview(roms, config)}
+        # lesson 1: famicom joins nes by itself (one system); nes counts both folders
         self.assertEqual({folder: row.marked for folder, row in rows.items()},
-                         {"famicom": 0, "megadrive": 1, "nes": 5, "snes": 3})  # lesson 1
-
-        self.assertIsNone(workbench_db.plan_merge(roms, "famicom", "nes"))  # lesson 2: planned, nothing moves
-        self.assertTrue((roms / "famicom" / "Gradius (Japan).nes").is_file())
+                         {"famicom": None, "megadrive": 1, "nes": 7, "snes": 3})
+        self.assertEqual(rows["famicom"].merged_into, "nes")
+        self.assertTrue((roms / "famicom" / "Gradius (Japan).nes").is_file())  # lesson 2: nothing moves
 
         marked, results = self.marked("nes", config)  # lesson 3
         problems = {result.title: result.problems for result in results if result.problems}
@@ -9849,8 +9860,9 @@ class KnownWritePathsTests(OverviewWindowBase):
         before = self.snapshot()
         self.assertIsNone(workbench_db.plan_merge(self.roms, "famicom", "nes"))
         self.assertIsNone(workbench_db.plan_name(self.roms, "my games", "handheld", self.config))
-        self.assertEqual(workbench_db.run_normalize(workbench_db.normalize_plan(self.roms, self.config)),
-                         [("md", "genesis")])
+        self.assertEqual(workbench_db.run_normalize(workbench_db.normalize_plan(self.roms, self.config)), [])
+        self.assertEqual({row.folder: row.merged_into for row in workbench_db.overview(self.roms, self.config)}["md"],
+                         "genesis")  # by itself
         workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
         workbench_db.unplan_merge(self.roms, "famicom")
         assert_collection_unchanged(self, before)

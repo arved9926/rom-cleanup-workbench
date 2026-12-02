@@ -219,7 +219,7 @@ Wählst du einen `roms`-Ordner, der noch kein Game-Repository hat, fragt das Pro
 | `Zusammenführen...` | `j` | planen, dass die markierte Plattform in der Golden Copy in einer anderen aufgeht: `j` auf der Quelle, dann `j` auf dem Ziel; `Esc` bricht ab; `j` auf einer eingegliederten Plattform nimmt es zurück (siehe unten) |
 | `Umbenennen...` | `F2` | den Namen planen, den ein Ordner ohne erkanntes System in der Golden Copy bekommt (siehe unten) |
 | | `t` | festlegen, welches System die markierte Plattform enthält (siehe unten) |
-| | `v` | planen, dass die Ordner eines Systems in einem aufgehen (`genesis` und `md`), nach einer Frage (siehe unten) |
+| | `v` | Ordner eines Systems, die `j` getrennt hält, wieder in einem aufgehen lassen, nach einer Frage (siehe unten) |
 | `Exportieren...` | `b` | die Golden Copy für ein Zielsystem nach `Targets` im Game-Repository kopieren (siehe unten) |
 | `Ergänzen...` | `i` | Spielinformationen und Medien aus den `gamelist.xml` eines anderen `roms`-Ordners ergänzen (siehe unten) |
 | `Leere ausblenden` | `h` | Schalter (roter Punkt): Ordner ohne Spieldatei ausblenden, etwa `bios` oder einen Ordner nur mit `info.txt`; Beipack-Dateien zählen nicht als Spieldatei; die Wahl bleibt gespeichert |
@@ -271,15 +271,15 @@ Vorher plant das Programm im Hintergrund und fragt einmal: wohin, wie viele Date
 
 - Hacks und Varianten wie `snesh`, `gbh` oder `megadrive-japan` sind eigene Systeme; sie werden nicht dem Hauptsystem zugeordnet.
 - `PICO` bedeutet bei Anbernic und Miyoo PICO-8, bei EmulationStation Segas Pico. Den Ausschlag gibt die Mehrheit der übrigen Ordner: Heißen sie überwiegend wie bei der Stock-Firmware (`FC`, `SFC`, `MD` …), gilt PICO-8.
-- `amiga` gilt als `amiga500`, `msx` als `msx1`.
+- `amiga` gilt als `amiga500`, `msx` als `msx1`, `pspminis` als `psp` (bei Sony) und `VARCADE` als `arcade`.
 - `t` fragt, welches System die markierte Plattform enthält, etwa für einen Ordner wie `Meine Spiele`. Es gilt jeder bekannte Name, `SFC` ebenso wie `snes`; ein leeres Feld lässt das System wieder am Ordnernamen erkennen. Die Zuordnung bleibt in der Datenbank gespeichert.
 - Ordner werden dabei weder umbenannt noch verschoben; in der Golden Copy bekommt die Plattform den Standard-Namen des Systems.
 
-**Ordner eines Systems zusammenführen.** Liegt ein System in mehreren Ordnern, etwa `genesis` und `md` oder `snes` und `SFC`, plant `v`, dass sie in einem aufgehen, wie mit `j`. Eine einzige Frage nennt jeden Ordner mit einem Häkchen, etwa `md → genesis`; nimm das Häkchen weg, wo eine eigene Plattform bleiben soll. Erst `Zusammenführen` plant etwas; die Sammlung bleibt, wie sie ist.
+**Ordner eines Systems.** Liegt ein System in mehreren Ordnern, etwa `ATOMISWAVE` und `atomiswave`, `sms` und `mastersystem` oder `genesis` und `md`, gehen sie von selbst in einem auf, wie mit `j`: Die Übersicht zeigt eine Zeile, die übrigen Ordner eingerückt darunter, und sie werden als eine Plattform analysiert (Doppel über die Ordner hinweg). In der Golden Copy landen sie im Ordner mit dem Standard-Namen. Die Sammlung bleibt, wie sie ist.
 
-- Den anderen nimmt der Ordner auf, der schon den Standard-Namen trägt; gibt es keinen, der erste nach dem Alphabet.
-- Varianten wie `snesh`, Ordner ohne erkanntes System und Ordner, die schon in einem anderen aufgehen, bleiben außen vor. Wo das erkannte System nicht stimmt (etwa `amiga`, das als `amiga500` gilt), ordne es vorher mit `t` zu.
-- Auch ohne `v` landen Ordner desselben Systems in der Golden Copy in einem Ordner; erst das Zusammenführen findet aber die Doppel über die Ordner hinweg.
+- Die anderen nimmt der Ordner auf, der den Standard-Namen trägt (auch in anderer Schreibweise); gibt es keinen, der erste nach dem Alphabet.
+- Varianten wie `snesh`, Ordner ohne erkanntes System, Ordner mit eigenem Namen (`F2`) und Ordner, die du von Hand anderswo eingegliedert hast, bleiben außen vor. Wo das erkannte System nicht stimmt (etwa `amiga`, das als `amiga500` gilt), ordne es mit `t` zu.
+- Soll ein Ordner eine eigene Plattform bleiben, nimmt `j` auf ihm das Zusammenführen zurück; das bleibt gespeichert. `v` (oder ein neues `j`) lässt ihn wieder aufgehen: Eine Frage nennt jeden getrennt gehaltenen Ordner mit einem Häkchen.
 
 **Exportieren.** `b` (oder `Exportieren...`) legt die Golden Copy für ein Zielsystem neu an, als Kopie im Ordner `Targets` des Game-Repositorys. Golden Copy und Sammlung werden dabei nur gelesen. Du wählst nur das Zielsystem; ein Probelauf nennt danach, was kopiert wird, wie viel Platz das braucht und wie viel frei ist, und erst `Exportieren` kopiert. Reicht der Platz nicht, wird nichts kopiert. Von dort kopierst du den Ordner des Zielsystems auf die SD-Karte.
 
