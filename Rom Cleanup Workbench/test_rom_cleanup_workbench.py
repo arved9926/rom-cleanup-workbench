@@ -89,6 +89,12 @@ def make_repository(test: unittest.TestCase, roms: Path, folder: Path | None = N
     return repository
 
 
+def workbench_db_repository(platform: Path):
+    import workbench_db
+
+    return workbench_db.repository_of(Path(platform).parent)
+
+
 def drop_repository(repository) -> None:
     """For the tests of a folder on its own: the roms folder loses its game repository."""
     import shutil
@@ -1886,19 +1892,18 @@ class OverviewWindowTests(OverviewWindowBase):
                 self.assertEqual(collection.forget_missing(), [])
             self.assertEqual(len(collection._db.execute("SELECT folder FROM platforms").fetchall()), 2)
 
-    def test_a_folder_on_its_own_opens_again_at_the_next_start(self):
+    def test_a_folder_on_its_own_is_not_opened(self):
         self.fill()
         drop_repository(self.repository)
         window = self.make_window(None)
-        window.open_folder(self.roms / "nes")
-        self.wait(window)
-        self.assertEqual(self.tui_state(), self.roms / "nes")
-        again = self.make_window(None)
-        with mock.patch.object(again.root, "mainloop"):
-            again.run()
-        self.wait(again)
-        self.assertEqual(again.directory, self.roms / "nes")
-        self.assertIsNone(again.overview_panel)
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window.open_folder(self.roms / "nes")
+        self.assertIn("is no roms folder and no game repository", info.call_args.args[1])
+        self.assertIsNone(window.review)
+        self.assertIsNone(window.overview_panel)
+        self.assertIsNone(window.collection_root)
+        self.assertNotEqual(self.tui_state(), self.roms / "nes")
+        self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())
 
     def tui_state(self):
         from workbench_state import load_last_collection
@@ -1919,16 +1924,6 @@ class OverviewWindowTests(OverviewWindowBase):
         with mock.patch.object(window.root, "destroy"):
             window.close()
         self.assertEqual(self.tui_state(), self.roms.parent)  # the game repository, not the platform
-
-    def test_escape_closes_a_folder_on_its_own(self):
-        self.fill()
-        drop_repository(self.repository)
-        window = self.make_window(self.roms / "nes")
-        window.open_folder(self.roms / "nes")
-        self.wait(window)
-        with mock.patch.object(window, "close") as close:
-            window._on_escape()
-        close.assert_called_once()
 
     def test_a_platform_of_a_known_collection_opened_on_its_own_returns_to_its_overview(self):
         import workbench_db
@@ -1985,18 +1980,6 @@ class OverviewWindowTests(OverviewWindowBase):
         window.run()
         self.assertIsNotNone(window.overview_panel)
         self.assertEqual(window.collection_root, self.roms)
-
-    def test_a_platform_folder_on_its_own_opens_as_before(self):
-        self.write("nes", "Title (USA).nes", b"usa")
-        self.write("nes", "Title (Japan).nes", b"jap")
-        drop_repository(self.repository)
-        window = self.make_window(self.roms / "nes")
-        window.open_folder(self.roms / "nes")
-        self.wait(window)
-        self.assertIsNone(window.overview_panel)
-        self.assertIsNone(window.collection_root)
-        self.assertFalse(window.overview_button.winfo_manager())
-        self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())
 
     def test_full_scan_reads_every_file_again(self):
         self.fill()
@@ -2427,17 +2410,16 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertTrue(app.overview_open())  # not opened
             self.assertIn("no games", str(app.screen.query_one("#overview-status").render()))
 
-    async def test_a_folder_on_its_own_opens_again_at_the_next_start(self):
+    async def test_a_folder_on_its_own_is_not_opened(self):
         drop_repository(self.repository)
         app = self.app(self.roms / "nes")
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-        self.assertEqual(self.tui.load_last_collection(self.settings), self.roms / "nes")
-        app = self.app(None)
-        async with app.run_test(size=(140, 30)) as pilot:
-            await self.settle(app, pilot)
-            self.assertEqual(app.directory, self.roms / "nes")
-            self.assertFalse(app.overview_open())
+            self.assertIn("is no roms folder and no game repository", app.screen.message)
+            self.assertIsNone(app.review)
+            self.assertIsNone(app.collection_root)
+        self.assertNotEqual(self.tui.load_last_collection(self.settings), self.roms / "nes")
+        self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())
 
     async def test_a_scans_all_platforms(self):
         app = self.app(self.roms)
@@ -2489,15 +2471,6 @@ class OverviewTerminalTests(OverviewTerminalBase):
             await self.settle(app, pilot)
             self.assertTrue(app.overview_open())
         self.assertEqual(self.tui.load_last_collection(self.settings), self.roms.parent)  # its game repository
-
-    async def test_a_platform_folder_on_its_own_opens_as_before(self):
-        drop_repository(self.repository)
-        app = self.app(self.roms / "nes")
-        async with app.run_test(size=(140, 30)) as pilot:
-            await self.settle(app, pilot)
-            self.assertFalse(app.overview_open())
-            self.assertIsNone(app.collection_root)
-            self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())
 
 
 class ManualMovesTests(PlatformFromDatabaseBase):
@@ -2629,16 +2602,6 @@ class OwnPlatformSettingsTests(OverviewWindowBase):
         window.overview_panel.open()  # the platform page shows the * as well
         self.wait(window)
         self.assertEqual(window.info.get(), "nes *")
-
-    def test_a_folder_on_its_own_has_no_choice(self):
-        self.write("nes", "Title (USA).nes", b"usa")
-        drop_repository(self.repository)
-        window = self.make_window(self.roms / "nes")
-        window.config_file = self.config_file()
-        window.open_folder(self.roms / "nes")
-        self.wait(window)
-        window.open_settings()
-        self.assertIsNone(window.settings_panel.platform)
 
 
 class OwnPlatformSettingsTerminalTests(OverviewTerminalBase):
@@ -4953,6 +4916,11 @@ class MainTests(RedundanzTestCase):
         display = mock.patch.dict(os.environ, {"DISPLAY": ":0"})
         display.start()
         self.addCleanup(display.stop)
+        # A folder on its own is no longer analysed: the games lie in a platform folder of a collection.
+        roms = self.dir / "Repository" / "Originals"
+        self.dir = roms / "nes"
+        self.dir.mkdir(parents=True)
+        make_repository(self, roms)
 
     def choose_front_end(self, *args, platform="win32", environment=None):
         """Starts main and reports which front end it chose; neither one really opens."""
@@ -5119,6 +5087,7 @@ class MainTests(RedundanzTestCase):
 
     def test_yes_needs_a_game_repository_and_deletes_nothing(self):
         self.prepare()
+        drop_repository(workbench_db_repository(self.dir))  # the folder belongs to no game repository
         with contextlib.redirect_stderr(io.StringIO()) as error:
             code, _output = self.run_main("--yes")
         self.assertEqual(code, 1)
@@ -10041,7 +10010,7 @@ class GameRepositoryTests(unittest.TestCase):
         repository, taken_over = workbench_db.create_repository(repository_folder, originals)
         self.assertFalse(taken_over)
         self.assertEqual(json.loads((repository_folder / "Database" / "repository.json").read_text(encoding="utf-8")),
-                         {"originals": "Originals"})
+                         {"originals": "Originals", "name": "Game-Repository"})
         workbench_db.forget_repositories()  # found again from the folder around it
         self.assertEqual(workbench_db.repository_of(originals).folder, repository_folder)
         self.assertEqual(workbench_db.collection_root(originals / "nes"), originals)
@@ -10195,11 +10164,16 @@ class GameRepositoryWindowTests(OverviewWindowBase):
     def test_a_roms_folder_without_repository_gets_one_next_to_it(self):
         window = self.make_window(self.roms)
         before = CollectionSnapshot(self.plain)
-        with mock.patch.object(window, "ask", return_value="create") as ask:
+        with mock.patch.object(window, "ask", side_effect=["create", (True, " Retro ")]) as ask:
             window.open_folder(self.plain)
-        self.assertIn("has no game repository yet", ask.call_args.args[2])
-        self.assertIn(str(self.roms.parent / "Game-Repository"), ask.call_args.args[2])
-        self.assertTrue((self.roms.parent / "Game-Repository" / "Database" / "repository.json").is_file())
+        question, name = ask.call_args_list
+        self.assertIn("has no game repository yet", question.args[2])
+        self.assertIn(str(self.roms.parent / "Game-Repository"), question.args[2])
+        self.assertIn("Name of the game repository", name.args[2])
+        self.assertEqual(name.kwargs["text"], "plain")  # proposed from the roms folder
+        description = json.loads((self.roms.parent / "Game-Repository" / "Database" / "repository.json")
+                                 .read_text(encoding="utf-8"))
+        self.assertEqual(description["name"], "Retro")
         self.assertEqual(window.collection_root, self.plain)
         self.assertIsNotNone(window.overview_panel)
         self.assertIn("Game repository created", window.status.get())
@@ -10211,7 +10185,10 @@ class GameRepositoryWindowTests(OverviewWindowBase):
             window.open_folder(self.plain)
         self.assertFalse((self.roms.parent / "Game-Repository").exists())
         self.assertIsNone(window.overview_panel)
-        with mock.patch.object(window, "ask", return_value="elsewhere"):
+        with mock.patch.object(window, "ask", side_effect=["create", (False, "x")]):
+            window.open_folder(self.plain)  # no name: nothing either
+        self.assertFalse((self.roms.parent / "Game-Repository").exists())
+        with mock.patch.object(window, "ask", side_effect=["elsewhere", (True, "Mine")]):
             window.open_folder(self.plain)
         self.assertIsNotNone(window.folder_panel)
         self.assertIn("Choose the folder for the game repository", window.status.get())
@@ -10229,12 +10206,122 @@ class GameRepositoryWindowTests(OverviewWindowBase):
         workbench_db.scan_all(self.roms)
         shutil.copyfile(self.repository.database / "rom_cleanup_workbench.sqlite", old / "rom_cleanup_workbench.sqlite")
         window = self.make_window(self.roms)
-        with mock.patch.object(window, "ask", return_value="create"), \
+        with mock.patch.object(window, "ask", side_effect=["create", (True, "Plain")]), \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.open_folder(self.plain)
         self.assertIn("was copied into", info.call_args.args[1])
         self.assertIn("may be deleted", info.call_args.args[1])
         self.assertTrue(old.is_dir())
+
+
+class CaseTwinsTests(OverviewWindowBase):
+    """Folders that differ only in case (mame and MAME): Windows mixes them up on a network drive."""
+
+    def test_case_twins_are_found(self):
+        import workbench_db
+
+        twins = workbench_db.case_twins(["MAME", "mame", "nes", "fbneo", "FBNEO", "snes"])
+        self.assertEqual(twins, [["fbneo", "FBNEO"], ["mame", "MAME"]])
+        self.assertEqual(workbench_db.twins_text(twins), "fbneo / FBNEO, mame / MAME")
+        self.assertEqual(workbench_db.case_twins(["nes", "snes"]), [])
+
+    def test_the_overview_points_them_out_once(self):
+        self.fill()
+        window = self.make_window(self.roms)
+        with mock.patch("workbench_db.case_twins", return_value=[["mame", "MAME"]]), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showwarning") as warning:
+            window.open_folder(self.roms)
+            window.show_overview()
+        warning.assert_called_once()
+        self.assertEqual(warning.call_args.args[0], "Folders in another spelling")
+        self.assertIn("mame / MAME", warning.call_args.args[1])
+        self.assertIn("Rename one of them on the NAS", warning.call_args.args[1])
+
+
+class CaseTwinsTerminalTests(OverviewTerminalBase):
+    async def test_the_overview_points_them_out_once(self):
+        app = self.app(self.roms)
+        with mock.patch("workbench_db.case_twins", return_value=[["mame", "MAME"]]):
+            async with app.run_test(size=(140, 30)) as pilot:
+                await self.settle(app, pilot)
+                self.assertIn("mame / MAME", app.screen.message)
+                app.screen.dismiss(True)
+                await self.settle(app, pilot)
+                self.assertTrue(app.overview_open())
+                app._hint_case_twins([])  # the same game repository: not again
+                await self.settle(app, pilot)
+                self.assertTrue(app.overview_open())
+
+
+class RepositorySwitchTests(OverviewWindowBase):
+    """f in the overview: with two or more known game repositories a small menu offers them by name."""
+
+    def setUp(self):
+        super().setUp()
+        import workbench_db
+
+        self.fill()
+        self.plain = self.roms.parent / "plain"
+        (self.plain / "gb").mkdir(parents=True)
+        (self.plain / "gb" / "Clear (USA).gb").write_bytes(b"c")
+        self.second, _taken_over = workbench_db.create_repository(self.roms.parent / "Second", self.plain, "Handhelds")
+        self.addCleanup(workbench_db.forget_repositories)
+
+    def test_the_name_is_stored_and_shown(self):
+        import workbench_db
+
+        self.assertEqual(self.second.name, "Handhelds")
+        workbench_db.forget_repositories()
+        self.assertEqual(workbench_db.read_repository(self.second.folder).name, "Handhelds")
+        self.assertEqual(self.repository.name, self.repository.folder.name)  # without a name: the folder's
+
+    def test_one_known_repository_opens_the_folder_choice(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms.parent)
+        with mock.patch.object(window, "ask") as ask:
+            window.choose_directory()
+        ask.assert_not_called()
+        self.assertIsNotNone(window.folder_panel)
+
+    def test_two_known_repositories_offer_a_menu(self):
+        from workbench_state import known_repositories
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms.parent)
+        window.open_folder(self.second.folder)
+        self.assertEqual([repository.name for repository in known_repositories(window.settings_path)],
+                         [self.repository.name, "Handhelds"])
+        with mock.patch.object(window, "ask", return_value=self.roms.parent) as ask:
+            window.choose_directory()
+        buttons = ask.call_args.args[3]
+        self.assertEqual([label for label, _value in buttons],
+                         [self.repository.name, "Handhelds", "repository.other", "settings.cancel"])
+        self.assertEqual(window.collection_root, self.roms)
+        with mock.patch.object(window, "ask", return_value="other"):
+            window.choose_directory()
+        self.assertIsNotNone(window.folder_panel)
+
+    def test_a_vanished_repository_is_left_out(self):
+        import shutil
+
+        from workbench_state import known_repositories
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms.parent)
+        window.open_folder(self.second.folder)
+        shutil.rmtree(self.second.folder)
+        self.assertEqual([repository.folder for repository in known_repositories(window.settings_path)],
+                         [self.roms.parent])
+
+    def test_in_a_platform_the_folder_is_chosen_in_the_overview(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.tree.selection_set("nes")
+        window.overview_panel.open()
+        self.wait(window)
+        window.choose_directory()
+        self.assertIsNone(window.folder_panel)
+        self.assertIn("Esc, then f", window.status.get())
 
 
 class GameRepositoryTerminalTests(OverviewTerminalBase):
@@ -10254,10 +10341,15 @@ class GameRepositoryTerminalTests(OverviewTerminalBase):
             self.assertIsInstance(app.screen, self.tui.QuestionScreen)
             app.screen.dismiss("create")
             await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.NameScreen)  # then the name, proposed from the folder
+            self.assertEqual(app.screen.query_one("#question-input").value, "plain")
+            app.screen.dismiss("Retro")
+            await self.settle(app, pilot)
             self.assertEqual(app.collection_root, plain)
             self.assertTrue(app.overview_open())
             self.assertIn("Game repository:", str(app.query_one("#folder").render()))
-        self.assertTrue((self.roms.parent / "Game-Repository" / "Database" / "repository.json").is_file())
+        description = self.roms.parent / "Game-Repository" / "Database" / "repository.json"
+        self.assertEqual(json.loads(description.read_text(encoding="utf-8"))["name"], "Retro")
         assert_collection_unchanged(self, before)
 
 

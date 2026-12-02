@@ -422,7 +422,9 @@ class QuestionScreen(ModalScreen):
         self.kind = kind
         self.title_text = title
         self.message = message
-        self.labels = [tr(key) for key, _value in buttons]
+        from translations import label
+
+        self.labels = [label(key) for key, _value in buttons]
         self.values = [value for _key, value in buttons]
         self.default_index = self.values.index(default) if default in self.values else 0
         self.choice = self.default_index
@@ -1972,6 +1974,7 @@ class WorkbenchApp(App):
         self.files = {}  # row key -> (game, file)
         self._games = {}  # heading row key -> game
         self._analysis = 0  # Counts analyses, so that a replaced one cannot overwrite the newer result.
+        self._case_hints: set[Path] = set()  # roms folders whose hint on case twins was shown in this run
         self._visible = []  # the games shown, in the order of the list
         self._file_keys = {}  # id(entry) -> row key; stays the same for the whole analysis
         self._game_numbers = {}  # id(result) -> the game's number in the row keys
@@ -2476,7 +2479,11 @@ class WorkbenchApp(App):
     # Folder choice ----------------------------------------------------------------------------
 
     def action_choose_folder(self) -> None:
-        """o and Ctrl+O choose the folder in place of the list; after changes by hand they ask first."""
+        """In a platform of a collection there is no folder to choose: the game repository is switched in
+        the overview (f). Elsewhere (at the start) the folder choice opens."""
+        if self.config_loader is not None and self.collection_root is not None and not self.overview_open():
+            self._set_status(tr("folder.only_overview"))
+            return
         if self.folder_open() or self.deleting:
             return
         if self.review is not None and self.review.moved_count():
@@ -2486,8 +2493,28 @@ class WorkbenchApp(App):
             self._open_folder_choice()
 
     def _open_folder_choice(self) -> None:
-        if not self.folder_open():
+        """f in the overview: with two or more known game repositories a small menu offers them by name;
+        "Other..." (or the only one) opens the folder choice."""
+        from workbench_state import known_repositories
+
+        if self.folder_open():
+            return
+        known = known_repositories(self.settings_path) if self.config_loader is not None else []
+        if len(known) < 2:
             self.push_screen(FolderScreen(self.directory), self.folder_chosen)
+            return
+
+        def chosen(answer) -> None:
+            if answer == "other":
+                self.push_screen(FolderScreen(self.directory), self.folder_chosen)
+            elif answer is not None:
+                self.open_folder(Path(answer))
+            elif self.review is None and self.collection_root is not None:
+                self.action_overview()
+
+        self.ask("question", tr("repository.switch_title"), tr("repository.switch_question"),
+                 (*((repository.name, str(repository.folder)) for repository in known),
+                  ("repository.other", "other"), ("settings.cancel", None)), str(known[0].folder), chosen)
 
     def folder_chosen(self, folder: Path | None) -> None:
         """The analysis starts once a folder is chosen; Cancel leaves everything as it was."""
@@ -2498,11 +2525,11 @@ class WorkbenchApp(App):
         self.open_folder(folder)
 
     def open_folder(self, folder: Path) -> None:
-        """A game repository or a roms folder opens its overview; any other folder is analyzed on its own.
+        """A game repository or a roms folder opens its overview; any other folder is refused with a note.
 
         A roms folder without a game repository first gets one (a question). A platform folder of a
         collection opens as part of it, so that q and Esc lead to its overview. The next start without
-        a folder opens the game repository (its overview) or the folder on its own.
+        a folder opens the game repository (its overview).
         """
         from workbench_db import collection_root, is_collection, originals_of, start_folder
 
@@ -2517,6 +2544,10 @@ class WorkbenchApp(App):
                                       tr("repository.no_originals", originals=originals))
                     return
                 folder = originals
+            if not is_collection(folder) and collection_root(folder) is None:
+                self.show_message("info", tr("repository.title"), tr("folder.no_collection", folder=folder),
+                                  then=lambda _answer: self._open_folder_choice())
+                return
             # a platform of a collection: the game repository, for the overview
             save_last_collection(self.settings_path, start_folder(folder))
         if self.config_loader is not None and is_collection(folder):
@@ -2531,17 +2562,24 @@ class WorkbenchApp(App):
 
     def offer_repository(self, roms: Path) -> None:
         """A roms folder without a game repository: create one next to it, choose where, or nothing."""
-        from workbench_db import proposed_repository
+        from workbench_db import proposed_name, proposed_repository
 
         proposed = proposed_repository(roms)
 
-        def answered(answer) -> None:
-            if answer == "create":
-                self.create_repository(proposed, roms)
-            elif answer == "elsewhere":
+        def named(answer, name) -> None:
+            if name is None or not name.strip():
+                self._set_status(tr("window.choose_folder_status"))
+            elif answer == "create":
+                self.create_repository(proposed, roms, name.strip())
+            else:
                 self.notify(tr("repository.choose", roms=roms), timeout=6)
-                self.push_screen(FolderScreen(roms.parent),
-                                 lambda folder: self.create_repository(folder, roms) if folder is not None else None)
+                self.push_screen(FolderScreen(roms.parent), lambda folder: self.create_repository(
+                    folder, roms, name.strip()) if folder is not None else None)
+
+        def answered(answer) -> None:
+            if answer in ("create", "elsewhere"):
+                self.push_screen(NameScreen(tr("repository.title"), tr("repository.name_prompt"), proposed_name(roms)),
+                                 lambda name: named(answer, name))
             else:
                 self._set_status(tr("window.choose_folder_status"))
 
@@ -2549,12 +2587,12 @@ class WorkbenchApp(App):
                  (("repository.create", "create"), ("repository.elsewhere", "elsewhere"), ("settings.cancel", None)),
                  "create", answered)
 
-    def create_repository(self, folder: Path, roms: Path) -> None:
+    def create_repository(self, folder: Path, roms: Path, name: str | None = None) -> None:
         """Creates the game repository (a 0.24 database is copied, with a note) and opens its overview."""
         from workbench_db import DATABASE_FOLDER, create_repository
 
         try:
-            repository, taken_over = create_repository(folder, roms)
+            repository, taken_over = create_repository(folder, roms, name)
         except (OSError, ValueError) as error:
             self.show_message("error", tr("repository.title"), str(error))
             return
@@ -2611,6 +2649,17 @@ class WorkbenchApp(App):
         screen = OverviewScreen(self.collection_root, rows, message)
         screen.select_after = select
         self.push_screen(screen, self._overview_closed)
+        self._hint_case_twins(rows)
+
+    def _hint_case_twins(self, rows) -> None:
+        """Once per run and game repository: folders whose names differ only in case (mame and MAME)."""
+        from workbench_db import case_twins, twins_text
+
+        twins = case_twins(row.folder for row in rows)
+        if not twins or self.collection_root in self._case_hints:
+            return
+        self._case_hints.add(self.collection_root)
+        self.show_message("warning", tr("overview.case_title"), tr("overview.case_twins", pairs=twins_text(twins)))
 
     def _overview_closed(self, choice) -> None:
         if choice == "folder":
