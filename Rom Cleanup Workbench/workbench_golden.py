@@ -143,46 +143,51 @@ def _free_space(folder: Path) -> int | None:
     return None
 
 
-def _platform_jobs(root: Path, row, results, name: str, taken: dict, jobs: dict) -> dict:
-    """The kept game files of one platform under name, with the planned renames."""
+def _key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, jobs: dict) -> dict:
+    """The kept game files of one folder under name, with the planned renames. results may be those of a
+    planned merge (several folders): only folder's own files are taken here."""
     from rom_cleanup_workbench import marked_paths, rename_plan
     from workbench_db import _same_content
     from workbench_export import _game_files
 
-    directory = root / row.folder
-    marked = {path.relative_to(directory).as_posix().casefold() for path in marked_paths(results)}
-    renames = {entry.path.relative_to(directory).as_posix().casefold(): target.name
-               for entry, target in rename_plan(results)[0]}
+    directory = root / folder
+    marked = {_key(path) for path in marked_paths(results)}
+    renames = {_key(entry.path): target.name for entry, target in rename_plan(results)[0]}
     names = {}
     for relative in _game_files(directory):
-        if relative.casefold() in marked:
+        if _key(directory / relative) in marked:
             continue
         destination = relative
-        if relative.casefold() in renames:
-            destination = str(PurePosixPath(relative).with_name(renames[relative.casefold()]))
+        if _key(directory / relative) in renames:
+            destination = str(PurePosixPath(relative).with_name(renames[_key(directory / relative)]))
         owner = taken.get(f"{name}/{destination}".casefold())
-        if owner is not None and owner[0] != row.folder:
+        if owner is not None and owner[0] != folder:
             if _same_content(directory / relative, owner[1]):
                 names[relative] = destination  # the other folder brings the very same file
                 continue
             path = PurePosixPath(destination)
-            destination = str(path.with_name(f"{path.stem} [{row.folder}]{path.suffix}"))
+            destination = str(path.with_name(f"{path.stem} [{folder}]{path.suffix}"))
         path = f"{name}/{destination}"
-        taken[path.casefold()] = (row.folder, directory / relative)
-        jobs[path] = Job(path, row.folder, source=directory / relative)
+        taken[path.casefold()] = (folder, directory / relative)
+        jobs[path] = Job(path, folder, source=directory / relative)
         names[relative] = destination
     return names
 
 
-def _heirs(root: Path, folder: str, results) -> dict[str, list[str]]:
-    """kept ROM -> the marked ROMs of its game, casefolded: their media fill the categories it lacks
-    (an identical copy that is not kept hands over its picture)."""
-    directory = root / folder
+def _heirs(results) -> dict[tuple[str, str], list[tuple[str, str]]]:
+    """(folder, kept ROM) -> (folder, ROM) of the marked files of its game, casefolded: their media fill the
+    categories it lacks (an identical copy that is not kept hands over its picture, also from another
+    folder of a planned merge)."""
     heirs = {}
     for result in results:
         if result.keep and result.marked:
-            heir = result.keep[0].path.relative_to(directory).as_posix().casefold()
-            heirs[heir] = [entry.path.relative_to(directory).as_posix().casefold() for entry in result.marked]
+            heir = result.keep[0].path
+            heirs[(heir.parent.name, heir.name.casefold())] = [
+                (entry.path.parent.name, entry.path.name.casefold()) for entry in result.marked]
     return heirs
 
 
@@ -193,25 +198,44 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
 
     renamed = {relative.casefold(): destination for relative, destination in names.items()}
     info = collection.game_info(folder)
-    by_rom = {rom.removeprefix("./").casefold(): item for rom, item in info.items()}
-    for item in info.values():
+    others: dict[str, dict] = {}
+
+    def by_rom(other: str) -> dict:
+        if other not in others:
+            others[other] = {rom.removeprefix("./").casefold(): item
+                             for rom, item in collection.game_info(other).items()}
+        return others[other]
+
+    # The same file in another folder of a planned merge (0.24 deleted it when merging and kept its information
+    # with this one): what it knows fills what this one lacks; if only it is known, its entry is taken.
+    items = {item["rom"].removeprefix("./").casefold(): item for item in info.values()}
+    for (heir_folder, own), twins in (heirs or {}).items():
+        if heir_folder == folder and own not in items:
+            known = next((by_rom(other)[marked] for other, marked in twins
+                          if other != folder and marked == own and marked in by_rom(other)), None)
+            if known is not None:
+                items[own] = dict(known, rom=f"./{own}", media={})
+    for own, item in items.items():
         if item["kind"] not in ("game", "folder"):
             continue
-        own = item["rom"].removeprefix("./").casefold()
         rom = renamed.get(own)
         if rom is None:
             continue  # not kept (marked), or its file is gone
         entry = dict(item, rom=rom, media={})
-        media = dict(item.get("media") or {})
-        for marked in (heirs or {}).get(own, []):
-            for category, paths in ((by_rom.get(marked) or {}).get("media") or {}).items():
-                media.setdefault(category, paths)
+        media = {category: [(folder, path) for path in paths]
+                 for category, paths in (item.get("media") or {}).items()}
+        for other, marked in (heirs or {}).get((folder, own), []):
+            twin = by_rom(other).get(marked) or {}
+            for category, paths in (twin.get("media") or {}).items():
+                media.setdefault(category, [(other, path) for path in paths])
+            if other != folder and marked == own:
+                _fill_from_twin(entry, twin)
         for category, paths in sorted(media.items()):
-            source = next((_source_of(root, folder, path) for path in paths
-                           if _source_of(root, folder, path).is_file()), None)
-            if source is None:
+            found = next(((owner, path) for owner, path in paths if _source_of(root, owner, path).is_file()), None)
+            if found is None:
                 continue
-            original = next(path for path in paths if _source_of(root, folder, path) == source)
+            owner, original = found
+            source = _source_of(root, owner, original)
             relative = PurePosixPath(original)
             if Path(original).is_absolute() or ".." in relative.parts:
                 relative = PurePosixPath(_BATOCERA_FOLDERS.get(category, "images"), source.name)
@@ -222,6 +246,21 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
             jobs.setdefault(path, Job(path, folder, source=source))
             entry["media"].setdefault(category, []).append(path.split("/", 1)[1])
         gamelists.setdefault(name, []).append((folder, entry))
+
+
+def _fill_from_twin(entry: dict, twin: dict) -> None:
+    """A marked copy of the game hands over what the kept file's entry lacks; favorite, play count and play
+    time take the larger value (as merging two platforms did in 0.24)."""
+    from workbench_gamelist import COLUMNS
+
+    if twin.get("kind") != "game":
+        return
+    for column in COLUMNS:
+        if column in ("favorite", "playcount", "playtime", "last_played"):
+            values = [value for value in (entry.get(column), twin.get(column)) if value is not None]
+            entry[column] = max(values) if values else None
+        elif entry.get(column) in (None, "") and twin.get(column) not in (None, ""):
+            entry[column] = twin[column]
 
 
 def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> None:
@@ -241,10 +280,10 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
     progress(platform, number, count) counts the platforms."""
     from translations import tr
     from workbench_db import (
-        CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, open_platform, overview, with_own_settings,
+        CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, golden_target, open_platform, overview,
+        with_own_settings,
     )
     from workbench_gamelist import build_gamelist
-    from workbench_platforms import BATOCERA, target_name
 
     root = Path(root)
     golden = golden_folder(root)
@@ -262,6 +301,8 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
     gamelists: dict[str, list] = {}
     built: set[str] = set()
     # The folder of the standard name first: its files keep their names where two share a golden folder.
+    # A folder that goes into another (planned merge) is built with that one, as one platform.
+    rows = [row for row in rows if not row.merged_into]
     rows.sort(key=lambda row: (row.folder != row.system, row.folder.casefold()))
     with Collection(root) as collection:
         own_files = collection.golden_files()
@@ -273,25 +314,28 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
             plan.platforms.append((row.folder, row.folder))
             built.add(row.folder)
             continue
-        if not row.has_games:
+        if not row.has_games and not row.sources:
             continue  # an empty folder or only side files: nothing to copy
+        members = [row.folder, *row.sources]
         if row.state == NOT_SCANNED:
-            plan.not_scanned.append(row.folder)
+            plan.not_scanned += members
             continue
         if row.state == CHANGED:
-            plan.changed.append(row.folder)
+            plan.changed += members
             continue
-        name = (target_name(row.system, BATOCERA) if row.system else None) or row.folder
+        name = golden_target(row)
         with Collection(root) as collection:
             effective = with_own_settings(config, collection.own_config(row.folder))
         results = open_platform(root, root / row.folder, effective)
-        names = _platform_jobs(root, row, results, name, taken, jobs)
+        heirs = _heirs(results)
+        for folder in members:
+            names = _platform_jobs(root, folder, results, name, taken, jobs)
+            with Collection(root) as collection:
+                _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs)
+            plan.platforms.append((folder, name))
+            built.add(folder)
         with Collection(root) as collection:
-            _information_jobs(root, collection, row.folder, name, names, jobs, gamelists,
-                              _heirs(root, row.folder, results))
-            plan.keys[row.folder] = collection.golden_key(row.folder, effective)
-        plan.platforms.append((row.folder, name))
-        built.add(row.folder)
+            plan.keys[row.folder] = collection.members_golden_key(row.folder, effective)
     for name, entries in sorted(gamelists.items()):
         path = f"{name}/gamelist.xml"
         jobs[path] = Job(path, entries[0][0], text=build_gamelist([entry for _folder, entry in entries], None, name))

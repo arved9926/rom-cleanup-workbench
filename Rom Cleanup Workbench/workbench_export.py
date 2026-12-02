@@ -154,7 +154,7 @@ def _inside(path: Path, folder: Path) -> bool:
 def _game_files(directory: Path) -> list[str]:
     """What a platform's export copies: its game files and game folders (DOS, ScummVM, multi-disc
     folders), without the gamelist.xml, side files, hidden files and media folders."""
-    from workbench_db import SIDE_FILE_EXTENSIONS
+    from workbench_db import PLATFORM_SIDE_EXTENSIONS
     from workbench_gamelist import category_of
 
     found = []
@@ -165,7 +165,7 @@ def _game_files(directory: Path) -> list[str]:
             top and (category_of(name) or name.casefold() in _MEDIA_FOLDERS)))
         for name in sorted(names):
             if name.startswith(".") or (top and (name.casefold().startswith("gamelist")
-                                                 or Path(name).suffix.casefold() in SIDE_FILE_EXTENSIONS)):
+                                                 or Path(name).suffix.casefold() in PLATFORM_SIDE_EXTENSIONS)):
                 continue
             found.append((here / name).relative_to(directory).as_posix())
     return found

@@ -20,6 +20,7 @@ Both are a list of blocks; each user interface draws them in its own way:
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from translations import tr
 
@@ -69,7 +70,15 @@ def _value(column: str, value) -> str | None:
     return str(value)
 
 
-def game_blocks(result, entry, info_by_rom: dict, size_text) -> tuple[str, str, list]:
+def shown_name(entry, directory=None) -> str:
+    """A file's name in the list; a file of another folder of a planned merge with that folder after it."""
+    name = entry.path.name
+    if directory is not None and entry.path.parent.name != Path(directory).name:
+        return f"{name}  [{entry.path.parent.name}]"
+    return name
+
+
+def game_blocks(result, entry, info_by_rom: dict, size_text, directory=None) -> tuple[str, str, list]:
     """(title, file name, blocks) of the game view for a file of the list.
 
     result: the game (its files to keep and to delete); entry: the highlighted file;
@@ -82,7 +91,7 @@ def game_blocks(result, entry, info_by_rom: dict, size_text) -> tuple[str, str, 
     for sign, key, entries in (("+", "game.keep", result.keep), ("-", "game.marked", result.marked)):
         for item in entries:
             mark = "  ◀" if item is entry else ""
-            blocks.append(("line", f"{sign} {item.path.name}   {size_text(item)}   {tr(key)}{mark}"))
+            blocks.append(("line", f"{sign} {shown_name(item, directory)}   {size_text(item)}   {tr(key)}{mark}"))
     blocks.append(("heading", tr("game.section.info")))
     if info is None:
         blocks.append(("note", tr("game.no_info")))

@@ -11,7 +11,7 @@ Findet doppelte ROM-Dateien in einem Verzeichnis anhand des Spielnamens und legt
 Braucht Python 3.10 oder neuer. Das Fenster braucht keine zusätzlichen Pakete; die Terminal-Version für Linux braucht Textual (siehe [Terminal-Version (Linux)](#terminal-version-linux)).
 Das Programm spricht Englisch, Deutsch, Italienisch, Spanisch, Französisch und Japanisch (siehe [Sprache](#sprache)).
 
-**Wichtig:** Das Programm liest deine Sammlung nur; was es schreibt, landet im Game-Repository daneben (Datenbank, Golden Copy). Zusammenführen (`j`), Umbenennen (`F2`), Vereinheitlichen (`v`), Ergänzen (`i`) und `w` schreiben in dieser Zwischenversion noch in die Sammlung; sie werden in den nächsten Schritten umgestellt. Nutze sie bis dahin nur an einer Kopie.
+**Wichtig:** Das Programm liest deine Sammlung nur; was es schreibt, landet im Game-Repository daneben (Datenbank, Golden Copy). Zusammenführen (`j`), Umbenennen (`F2`) und Vereinheitlichen (`v`) werden nur noch geplant und erst in der Golden Copy ausgeführt. Ergänzen (`i`) und `w` schreiben in dieser Zwischenversion noch in die Sammlung; sie werden im nächsten Schritt umgestellt. Nutze sie bis dahin nur an einer Kopie.
 
 ## Installation
 
@@ -213,11 +213,11 @@ Wählst du einen `roms`-Ordner, der noch kein Game-Repository hat, fragt das Pro
 | `Alle scannen` | `a` | alle Plattformen nacheinander scannen; jede wird sofort gespeichert und ihre Zahlen erscheinen gleich in der Übersicht; `Abbrechen` behält die fertigen; löscht nichts |
 | `Tiefenscan` | `d` | Schalter (roter Punkt) für Scannen und Alle scannen: jede Datei neu lesen statt nur neue und geänderte |
 | | `F12` | die Golden Copy aller gescannten Plattformen aktualisieren, nach einer einzigen Frage (siehe unten) |
-| `Zusammenführen...` | `j` | die markierte Plattform in eine andere zusammenführen: `j` auf der Quelle, dann `j` auf dem Ziel; `Esc` bricht ab (siehe unten) |
-| `Umbenennen...` | `F2` | die markierte Plattform samt Ordner umbenennen (siehe unten) |
+| `Zusammenführen...` | `j` | planen, dass die markierte Plattform in der Golden Copy in einer anderen aufgeht: `j` auf der Quelle, dann `j` auf dem Ziel; `Esc` bricht ab; `j` auf einer eingegliederten Plattform nimmt es zurück (siehe unten) |
+| `Umbenennen...` | `F2` | den Namen planen, den ein Ordner ohne erkanntes System in der Golden Copy bekommt (siehe unten) |
 | | `t` | festlegen, welches System die markierte Plattform enthält (siehe unten) |
+| | `v` | planen, dass die Ordner eines Systems in einem aufgehen (`genesis` und `md`), nach einer Frage (siehe unten) |
 | `Exportieren...` | `b` | die Sammlung als Kopie für ein Zielsystem in einen anderen Ordner legen, etwa auf eine SD-Karte (siehe unten) |
-| `Vereinheitlichen...` | `v` | alle Plattform-Ordner auf die Standard-Namen ihrer Systeme bringen, nach einem Probelauf (siehe unten) |
 | `Ergänzen...` | `i` | Spielinformationen und Medien aus den `gamelist.xml` eines anderen `roms`-Ordners ergänzen (siehe unten) |
 | `Leere ausblenden` | `h` | Schalter (roter Punkt): Ordner ohne Spieldatei ausblenden, etwa `bios` oder einen Ordner nur mit `info.txt`; Beipack-Dateien zählen nicht als Spieldatei; die Wahl bleibt gespeichert |
 | `Ordner...` | `f` | ein anderes Game-Repository oder einen anderen `roms`-Ordner wählen |
@@ -265,32 +265,25 @@ Ein Schritt, für den es nichts zu tun gibt, ist ausgegraut; die übrigen sind a
 
 **Alle Plattformen bereinigen.** `F12` in der Übersicht und `F12` in einer Plattform tun dasselbe: Sie aktualisieren die Golden Copy aller gescannten Plattformen. Es gelten die Einstellungen jeder Plattform und deine Änderungen von Hand (`k`/`x`), die sofort in der Datenbank stehen. Ein Fehler bei einer Datei hält die anderen nicht auf; am Ende nennt das Programm, was nicht ging.
 
-**Plattform umbenennen.** `F2` (oder `Umbenennen...`) fragt nach dem neuen Namen der markierten Plattform, vorgeschlagen ist der alte; `Enter` übernimmt ihn, `Esc` bricht ab. Danach nennt eine Frage, was umbenannt wird. Der Ordner bekommt den neuen Namen, und die Plattform behält alles, was die Datenbank über sie weiß: Dateien (kein neuer Scan nötig), Spielinformationen, Medien, eigene Einstellungen, bestätigte Spielstanddateien und Änderungen von Hand. Liegen `gamelist.xml` oder Medien der Plattform bei ES-DE oder RetroPie außerhalb der Sammlung (etwa `ES-DE/gamelists/<Plattform>` oder `ES-DE/downloaded_media/<Plattform>`), bekommen auch diese Ordner den neuen Namen. Nennt die `gamelist.xml` danach noch den alten Ordner, etwa in `%ROMPATH%/snes/...`, bietet das Programm an, sie aus der Datenbank neu zu schreiben, mit Sicherungskopie.
+**Name in der Golden Copy.** In der Golden Copy bekommt jede Plattform den Standard-Namen ihres Systems, so wie Batocera und Knulli ihn erwarten (`SFC` → `snes`, `genesis` → `megadrive`); ein anderes System ordnest du mit `t` zu. Nur für Ordner ohne erkanntes System, etwa `Meine Spiele`, legt `F2` (oder `Umbenennen...`) den Namen fest: Vorgeschlagen ist der jetzige; `Enter` übernimmt ihn, `Esc` bricht ab, ein leeres Feld lässt den Ordner wieder seinen eigenen Namen behalten. Der Ordner in der Sammlung behält seinen Namen; der geplante steht in der Übersicht nach einem Pfeil hinter ihm, etwa `Meine Spiele  → handheld`, und gilt beim nächsten Aktualisieren der Golden Copy.
 
-- Der Name darf keines der Zeichen `< > : " / \ | ? *` enthalten, nicht mit einem Punkt oder Leerzeichen enden und nicht mit einem Punkt oder `gamelist` beginnen. Nur die Groß- und Kleinschreibung zu ändern (`nes` → `NES`) geht.
-- Gibt es schon einen Ordner mit dem neuen Namen, wird nichts umbenannt; um zwei Ordner zu vereinen, gibt es `Zusammenführen...`. Dasselbe gilt, wenn bei einem Frontend schon ein Ordner mit dem neuen Namen liegt.
-- Ist eine Datei der Plattform gerade geöffnet, lässt sich der Ordner nicht umbenennen; dann ändert sich nichts.
-
-ES-DE und RetroPie erkennen ein System am Ordnernamen: `snes` ist für sie das Super Nintendo, `Super Nintendo` kennen sie nicht. Umbenennen lohnt sich also vor allem, um einen Ordner auf den Namen zu bringen, den das Frontend erwartet, etwa `SNES` → `snes` oder `megadrive` → `genesis`.
+- Der Name darf keines der Zeichen `< > : " / \ | ? *` enthalten, nicht mit einem Punkt oder Leerzeichen enden und nicht mit einem Punkt oder `gamelist` beginnen.
+- Hat eine andere Plattform in der Golden Copy schon diesen Namen, wird nichts geplant; um beide zu vereinen, gibt es `j`.
+- Für einen Ordner mit erkanntem System nennt `F2` nur, welchen Namen er bekommt.
 
 **Das System hinter dem Ordnernamen.** Die Übersicht erkennt am Ordnernamen, welches System eine Plattform enthält. Maßstab sind die Ordnernamen von Batocera, die auch Knulli verwendet. Andere Namen werden auf diese Standard-Namen zurückgeführt: die Großbuchstaben der Anbernic- und Miyoo-Firmware (`FC` → `nes`, `SFC` → `snes`, `MD` → `megadrive`, `PS` → `psx`), andere Frontends (`genesis` → `megadrive`, `sms` → `mastersystem`) und MinUI-Namen mit dem Kürzel in Klammern (`Super Nintendo (SFC)` → `snes`). Groß- und Kleinschreibung zählen nicht. Weicht der Ordnername vom Standard-Namen ab, steht dieser nach einem Pfeil hinter dem Ordner, im Terminal grau: `SFC  → snes`. Hersteller, Erscheinungsjahr und Sortierung richten sich nach dem erkannten System, so steht auch `SFC` bei Nintendo im Jahr 1990.
 
 - Hacks und Varianten wie `snesh`, `gbh` oder `megadrive-japan` sind eigene Systeme; sie werden nicht dem Hauptsystem zugeordnet.
 - `PICO` bedeutet bei Anbernic und Miyoo PICO-8, bei EmulationStation Segas Pico. Den Ausschlag gibt die Mehrheit der übrigen Ordner: Heißen sie überwiegend wie bei der Stock-Firmware (`FC`, `SFC`, `MD` …), gilt PICO-8.
 - `amiga` gilt als `amiga500`, `msx` als `msx1`.
-- `t` fragt, welches System die markierte Plattform enthält, etwa für einen Ordner wie `Meine Spiele`. Es gilt jeder bekannte Name, `SFC` ebenso wie `snes`; ein leeres Feld lässt das System wieder am Ordnernamen erkennen. Die Zuordnung bleibt in der Datenbank gespeichert, auch wenn du den Ordner mit `F2` umbenennst.
-- Ordner werden dabei weder umbenannt noch verschoben; das tut erst `Vereinheitlichen...`.
+- `t` fragt, welches System die markierte Plattform enthält, etwa für einen Ordner wie `Meine Spiele`. Es gilt jeder bekannte Name, `SFC` ebenso wie `snes`; ein leeres Feld lässt das System wieder am Ordnernamen erkennen. Die Zuordnung bleibt in der Datenbank gespeichert.
+- Ordner werden dabei weder umbenannt noch verschoben; in der Golden Copy bekommt die Plattform den Standard-Namen des Systems.
 
-**Vereinheitlichen.** `v` (oder `Vereinheitlichen...`) bringt die Plattform-Ordner auf die Standard-Namen ihrer Systeme. Zuerst prüft ein Probelauf alle Plattformen, ohne etwas zu ändern. Dann nennt eine einzige Frage jeden Ordner mit einem Häkchen, etwa `genesis → megadrive` oder `SFC → snes (zusammenführen)`; nimm das Häkchen weg, wo alles bleiben soll, wie es ist. Erst `Vereinheitlichen` ändert etwas:
+**Ordner eines Systems zusammenführen.** Liegt ein System in mehreren Ordnern, etwa `genesis` und `md` oder `snes` und `SFC`, plant `v`, dass sie in einem aufgehen, wie mit `j`. Eine einzige Frage nennt jeden Ordner mit einem Häkchen, etwa `md → genesis`; nimm das Häkchen weg, wo eine eigene Plattform bleiben soll. Erst `Zusammenführen` plant etwas; die Sammlung bleibt, wie sie ist.
 
-- Gibt es noch keinen Ordner mit dem Standard-Namen, wird der Ordner umbenannt wie mit `F2`: Er behält alles, was die Datenbank über ihn weiß, und Ordner bei ES-DE und RetroPie werden mitbenannt.
-- Gibt es ihn schon (auch in anderer Schreibweise), wird zusammengeführt wie mit `j`: Liegt dort dieselbe Datei, wird die Kopie gelöscht; gleicher Name mit anderem Inhalt bekommt den alten Ordnernamen angehängt, etwa `Sonic (USA) [md].gen`; nichts wird überschrieben, Spielinformationen ziehen mit.
-- Heißen mehrere Ordner nach demselben System (`genesis` und `md`), wird der erste umbenannt und die übrigen werden mit ihm zusammengeführt. Alle Umbenennungen laufen vor allen Zusammenführungen.
-- Nennt eine `gamelist.xml` danach den alten Ordner, oder wurde zusammengeführt, wird sie neu geschrieben, mit Sicherungskopie.
-- Nur gescannte, aktuelle Plattformen nehmen teil, und der Ordner, in den zusammengeführt wird, muss ebenfalls aktuell sein. Die anderen nennt die Frage unter *Bleiben, wie sie sind*, mit dem Grund. Varianten wie `snesh` bleiben ohnehin, und Ordner ohne erkanntes System auch.
-- Wo das erkannte System nicht stimmt (etwa `amiga`, das als `amiga500` gilt), ordne es vorher mit `t` zu.
-
-Danach nennt eine Meldung, was umbenannt und zusammengeführt wurde. Rückgängig machen lässt sich das nicht; probiere es am besten zuerst an einer Kopie.
+- Den anderen nimmt der Ordner auf, der schon den Standard-Namen trägt; gibt es keinen, der erste nach dem Alphabet.
+- Varianten wie `snesh`, Ordner ohne erkanntes System und Ordner, die schon in einem anderen aufgehen, bleiben außen vor. Wo das erkannte System nicht stimmt (etwa `amiga`, das als `amiga500` gilt), ordne es vorher mit `t` zu.
+- Auch ohne `v` landen Ordner desselben Systems in der Golden Copy in einem Ordner; erst das Zusammenführen findet aber die Doppel über die Ordner hinweg.
 
 **Exportieren.** `b` (oder `Exportieren...`) legt die Sammlung für ein Zielsystem neu an, als Kopie in einem anderen Ordner, etwa auf einer SD-Karte. Die Sammlung selbst wird dabei nur gelesen. Zuerst wählst du das Zielsystem, dann den Zielordner; ein Probelauf nennt danach, was kopiert wird, und erst `Exportieren` kopiert.
 
@@ -312,15 +305,13 @@ Danach nennt eine Meldung, was umbenannt und zusammengeführt wurde. Rückgängi
 - Ein weiterer Export in denselben Ordner kopiert nur, was neu ist oder sich geändert hat (Größe oder Zeit). Dateien im Ziel, die der Export nicht nennt, bleiben liegen.
 - Das Ziel darf nicht in der Sammlung liegen und die Sammlung nicht im Ziel.
 
-**Plattformen zusammenführen.** Liegt dieselbe Plattform in zwei Ordnern, etwa `A2600` und `atari2600` oder `famicom` und `nes`, führt `j` sie zusammen: `j` (oder `Zusammenführen...`) auf der Plattform, die aufgelöst wird, dann `j` auf dem Ziel; `Esc` bricht ab. Beide müssen gescannt sein und den Stand `aktuell` haben. Eine Frage nennt vorher alles, was geschieht; rückgängig machen lässt es sich nicht.
+**Plattformen zusammenführen.** Liegt dieselbe Plattform in zwei Ordnern, etwa `A2600` und `atari2600` oder `famicom` und `nes`, plant `j`, dass sie in der Golden Copy in einem aufgehen: `j` (oder `Zusammenführen...`) auf der Plattform, die aufgeht, dann `j` auf dem Ziel; `Esc` bricht ab. In der Sammlung wird nichts verschoben, gelöscht oder umbenannt; `j` auf der eingegliederten Plattform nimmt das Zusammenführen zurück.
 
-- Alle Dateien wandern in den Ziel-Ordner, Medienordner wie `images` eingeschlossen; gleichnamige Unterordner werden zusammengeführt.
-- Gibt es eine Datei im Ziel schon mit gleichem Inhalt, wird die der Quelle gelöscht. Hat sie denselben Namen, aber anderen Inhalt, bekommt die Datei der Quelle den Namen der Quelle dazu: `Zelda (USA).nes` wird `Zelda (USA) [famicom].nes`. Überschrieben wird nie etwas. Versteckte Dateien wie `.DS_Store`, die das Ziel schon hat, werden gelöscht.
-- Die Datenbank-Einträge gehen ans Ziel über: Dateien mit ZIP-Inhalt (kein neuer Scan nötig), Spielinformationen, Medien, bestätigte Spielstanddateien und Änderungen von Hand (`k`/`x`). Hat das Ziel für dieselbe Datei schon Informationen, füllt die Quelle nur leere Felder; von Favorit, Spielzeit und Spielzähler gilt der größere Wert. Eigene Einstellungen der Quelle entfallen.
-- Die `gamelist.xml` der Quelle bleibt als `gamelist.xml.<Quelle>.bak` im Ziel liegen; ihr Inhalt steht schon in der Datenbank. Danach bietet das Programm an, die `gamelist.xml` des Ziels aus der Datenbank neu zu schreiben, mit Sicherungskopie. `gamelist.xml` und Medien außerhalb der Sammlung (ES-DE, RetroPie) bleiben unberührt.
-- Danach sind Ordner und Plattform der Quelle weg. Lässt sich eine Datei nicht verschieben, bleibt sie mit ihren Einträgen in der Quelle, und die Meldung nennt sie.
-
-In ES-DE und RetroPie sind `nes` und `famicom` eigene Systeme: Nach dem Zusammenführen erscheinen dort alle Spiele unter dem Ziel.
+- Von da an sind beide eine Plattform: Die Übersicht zeigt eine Zeile mit den Zahlen beider Ordner, den eingegliederten Ordner eingerückt darunter. `Enter` auf einem der beiden öffnet beide zusammen in einer Liste.
+- Die Regeln vergleichen über beide Ordner hinweg: Liegt dieselbe Datei in beiden, wird die Kopie im eingegliederten Ordner markiert. Hat eine Datei denselben Namen, aber anderen Inhalt, gilt sie als `Zelda (USA) [famicom].nes` und steht gleichauf mit der anderen. In der Liste steht hinter den Dateien des eingegliederten Ordners sein Name in Klammern, etwa `Zelda (USA).nes  [famicom]`.
+- `k`, `x`, `e` und `n` gelten der Datei in ihrem eigenen Ordner; sie bleiben, auch wenn du das Zusammenführen zurücknimmst.
+- In der Golden Copy landen beide in einem Ordner mit dem Standard-Namen des Ziels und einer gemeinsamen `gamelist.xml`. Eine Datei, die beide Ordner behalten, bekommt beim eingegliederten den Ordnernamen angehängt: `Zelda (USA) [famicom].nes`. Von einer markierten Kopie derselben Datei übernimmt der Eintrag fehlende Informationen und Medien; von Favorit, Spielzeit und Spielzähler gilt der größere Wert.
+- Es gelten die eigenen Einstellungen des Ziels.
 
 **Aus einer anderen Sammlung ergänzen.** `i` (oder `Ergänzen...`) in der Übersicht liest die `gamelist.xml` eines anderen `roms`-Ordners, etwa einer zweiten Sammlung oder eines alten gescrapten Bestands, und füllt damit, was hier fehlt. Den anderen Ordner wählst du mit der gewohnten Ordnerwahl; er wird nur gelesen, nie verändert.
 
@@ -334,7 +325,7 @@ In ES-DE und RetroPie sind `nes` und `famicom` eigene Systeme: Nach dem Zusammen
 
 Für die Herkunft der Felder bekommt die Datenbank eine neue Spalte (Version 6); ältere Programmversionen öffnen sie danach nicht mehr.
 
-**Fortschritt.** `F12` für alle Plattformen, das Zusammenführen und das Ergänzen arbeiten im Hintergrund: Die Zeile unten zeigt, was gerade geschieht (etwa `Prüfe die Dateien zum Zusammenführen: 120 von 900`, `Führe zusammen: 450 von 900 Dateien` oder beim Ergänzen `Lese psx: 131 von 131 Einträgen`, dann `Vergleiche Inhalt in psx: 47 von 131 Dateien`; beim Bereinigen erst `Plane die Golden Copy: psx (3 von 40)`, dann `Aktualisiere die Golden Copy: 120 von 900 Dateien`; bei CD-Abbildern auf einem Netzlaufwerk kann dieser Vergleich beim ersten Lauf viele Minuten dauern), daneben ein Fortschrittsbalken. Das Fenster bleibt dabei bedienbar, die Übersicht ist aber gesperrt. Solange Dateien verschoben oder gelöscht werden, lässt sich das Fenster nicht schließen; die Zeile unten sagt dann `Bitte warten`. In der Terminal-Version steht der Balken unter der Statuszeile der Übersicht. Auch das Laden der Übersicht (beim Öffnen und bei jeder Rückkehr zu ihr) liest die Plattform-Ordner nebeneinander statt nacheinander und läuft im Hintergrund; das Fenster zeichnet dabei weiter, nimmt aber für diese Sekunden keine Tasten und Klicks an. So erscheint es nicht mehr als „Keine Rückmeldung“, weiß oder verkleinert.
+**Fortschritt.** `F12` für alle Plattformen und das Ergänzen arbeiten im Hintergrund: Die Zeile unten zeigt, was gerade geschieht (etwa beim Ergänzen `Lese psx: 131 von 131 Einträgen`, dann `Vergleiche Inhalt in psx: 47 von 131 Dateien`; beim Bereinigen erst `Plane die Golden Copy: psx (3 von 40)`, dann `Aktualisiere die Golden Copy: 120 von 900 Dateien`; bei CD-Abbildern auf einem Netzlaufwerk kann dieser Vergleich beim ersten Lauf viele Minuten dauern), daneben ein Fortschrittsbalken. Das Fenster bleibt dabei bedienbar, die Übersicht ist aber gesperrt. Solange Dateien verschoben oder gelöscht werden, lässt sich das Fenster nicht schließen; die Zeile unten sagt dann `Bitte warten`. In der Terminal-Version steht der Balken unter der Statuszeile der Übersicht. Auch das Laden der Übersicht (beim Öffnen und bei jeder Rückkehr zu ihr) liest die Plattform-Ordner nebeneinander statt nacheinander und läuft im Hintergrund; das Fenster zeichnet dabei weiter, nimmt aber für diese Sekunden keine Tasten und Klicks an. So erscheint es nicht mehr als „Keine Rückmeldung“, weiß oder verkleinert.
 
 **Ordner ohne Spiele.** Ein Ordner wie `bios` oder `saves` enthält keine Spiele. `n` kennzeichnet den markierten Ordner als `keine Spiele`: Er wird weder gescannt (auch nicht von `Alle scannen` und `--scan-all`) noch geöffnet, zählt nicht in der Summe, und `Leere ausblenden` blendet ihn aus. Was die Datenbank über ihn wusste, wird gelöscht. Ein zweites `n` hebt das wieder auf; der Ordner ist dann `nicht gescannt`. Einen Knopf dafür gibt es bewusst nicht.
 
