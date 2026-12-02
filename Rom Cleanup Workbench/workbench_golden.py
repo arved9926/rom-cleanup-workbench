@@ -152,23 +152,44 @@ def _key(path: Path) -> str:
 
 
 def _game_files(directory: Path) -> list[str]:
+    """A folder's game files; the collection subfolders of a platform folder are no part of it (they go in on
+    their own when integrated, else not at all)."""
+    from workbench_db import collection_subfolders
     from workbench_export import _game_files as game_files
 
-    return game_files(directory)
+    return game_files(directory, skip=set(collection_subfolders(directory)))
+
+
+def consecutive_numbers(names) -> bool:
+    """Whether the files are numbered in sequence (001 - X, 002 - Y ... as in a "top 100" folder): at least
+    three files, most of them with a number in front, the numbers without gaps. "1943 - The Battle of Midway"
+    among translated games is no such list: its number stays."""
+    from rom_cleanup_workbench import _FILE_NUMBER_RE
+
+    names = list(names)
+    numbers = sorted({int(match.group().strip(" ._-")) for name in names
+                      if (match := _FILE_NUMBER_RE.match(name)) and match.group().strip(" ._-").isdigit()})
+    numbered = sum(1 for name in names if _FILE_NUMBER_RE.match(name))
+    return (len(numbers) >= 3 and numbered * 10 >= len(names) * 8
+            and numbers[-1] - numbers[0] + 1 == len(numbers))
 
 
 def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, jobs: dict) -> dict:
     """The kept game files of one folder under name, with the planned renames. results may be those of a
     planned merge (several folders): only folder's own files are taken here."""
-    from rom_cleanup_workbench import marked_paths, rename_plan
+    from rom_cleanup_workbench import _FILE_NUMBER_RE, marked_paths, rename_plan
     from workbench_db import _same_content
-    from workbench_export import _game_files
 
     directory = root / folder
     marked = {_key(path) for path in marked_paths(results)}
     renames = {_key(entry.path): target.name for entry, target in rename_plan(results)[0]}
+    files = _game_files(directory)
+    if "/" in folder:  # a collection subfolder: its numbers go only if they count through (top100)
+        strip = consecutive_numbers(relative for relative in files if "/" not in relative)
+        renames = {_key(directory / relative): _FILE_NUMBER_RE.sub("", relative, count=1)
+                   for relative in files if strip and "/" not in relative and _FILE_NUMBER_RE.match(relative)}
     names = {}
-    for relative in _game_files(directory):
+    for relative in files:
         if _key(directory / relative) in marked:
             continue
         destination = relative
@@ -188,16 +209,18 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
     return names
 
 
-def _heirs(results) -> dict[tuple[str, str], list[tuple[str, str]]]:
+def _heirs(root: Path, results) -> dict[tuple[str, str], list[tuple[str, str]]]:
     """(folder, kept ROM) -> (folder, ROM) of the marked files of its game, casefolded: their media fill the
     categories it lacks (an identical copy that is not kept hands over its picture, also from another
     folder of a planned merge)."""
     heirs = {}
     for result in results:
         if result.keep and result.marked:
+            from workbench_db import folder_key
+
             heir = result.keep[0].path
-            heirs[(heir.parent.name, heir.name.casefold())] = [
-                (entry.path.parent.name, entry.path.name.casefold()) for entry in result.marked]
+            heirs[(folder_key(root, heir.parent), heir.name.casefold())] = [
+                (folder_key(root, entry.path.parent), entry.path.name.casefold()) for entry in result.marked]
     return heirs
 
 
@@ -314,7 +337,8 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
     built: set[str] = set()
     # The folder of the standard name first: its files keep their names where two share a golden folder.
     # A folder that goes into another (planned merge) is built with that one, as one platform.
-    rows = [row for row in rows if not row.merged_into]
+    left_out = {row.folder for row in rows if row.parent and not row.merged_into}  # what they had there goes
+    rows = [row for row in rows if not row.merged_into and not row.parent]  # a subfolder left out stays out
     rows.sort(key=lambda row: (row.folder != row.system, row.folder.casefold()))
     with Collection(root) as collection:
         own_files = collection.golden_files()
@@ -339,7 +363,7 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
         with Collection(root) as collection:
             effective = with_own_settings(config, collection.own_config(row.folder))
         results = open_platform(root, root / row.folder, effective)
-        heirs = _heirs(results)
+        heirs = _heirs(root, results)
         for folder in members:
             names = _platform_jobs(root, folder, results, name, taken, jobs)
             with Collection(root) as collection:
@@ -351,7 +375,7 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
     for name, entries in sorted(gamelists.items()):
         path = f"{name}/gamelist.xml"
         jobs[path] = Job(path, entries[0][0], text=build_gamelist([entry for _folder, entry in entries], None, name))
-    _compare(plan, jobs, own_files, built)
+    _compare(plan, jobs, own_files, built | left_out)
     plan.free = _free_space(golden)
     if plan.free is not None and plan.needed > plan.free:
         plan.problem = tr("golden.no_space", needed=megabytes(plan.needed), free=megabytes(plan.free))

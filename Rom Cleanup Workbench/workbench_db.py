@@ -393,6 +393,11 @@ class Collection:
     def close(self) -> None:
         self._db.close()
 
+    def key(self, directory: Path) -> str:
+        """A folder's name in the database: relative to the roms folder, "nes" or, for a collection subfolder,
+        "famicom/# PT-BR #"."""
+        return folder_key(self.root, directory)
+
     def __enter__(self) -> "Collection":
         return self
 
@@ -504,13 +509,14 @@ class Collection:
     def state(self, directory: Path, stamps: dict | None = None, gamelist_stamp=_UNREAD) -> str:
         """no_games, not_scanned, current or changed: compares names, sizes and change times only (fast)."""
         directory = Path(directory)
-        if self.is_no_games(directory.name):
+        key = self.key(directory)
+        if self.is_no_games(key):
             return NO_GAMES
-        if self.platform(directory.name).last_scan is None:
+        if self.platform(key).last_scan is None:
             return NOT_SCANNED
         if stamps is None:
             stamps = _stamps(directory)
-        if stamps != self.file_stamps(directory.name):
+        if stamps != self.file_stamps(key):
             return CHANGED
         return CHANGED if gamelist_changed(self, directory, gamelist_stamp) else CURRENT
 
@@ -1146,9 +1152,13 @@ class Collection:
         platform_id = self._platform_id(folder, create=target is not None)
         if platform_id is None:
             return
+        before = self.merge_target(folder)
         with self._db:
             self._db.execute("UPDATE platforms SET merge_into = ?, summary_key = NULL WHERE id = ?",
                              (target, platform_id))
+            if target is None and before is not None:  # its integrated collection subfolders come back with it
+                self._db.execute("UPDATE platforms SET merge_into = ?, summary_key = NULL WHERE merge_into = ? "
+                                 "AND substr(folder, 1, ?) = ?", (folder, before, len(folder) + 1, folder + "/"))
             if target is not None:
                 self._db.execute("UPDATE platforms SET merge_into = ?, summary_key = NULL WHERE merge_into = ?",
                                  (target, folder))
@@ -1226,6 +1236,20 @@ class Collection:
 
 
 # A platform of a collection ---------------------------------------------------------------------
+
+def folder_key(root: Path, directory: Path) -> str:
+    """A folder's key in the database: its path relative to the roms folder root, with "/"."""
+    try:
+        return Path(directory).relative_to(root).as_posix()
+    except ValueError:
+        return Path(directory).name
+
+
+def root_of(directory: Path) -> Path | None:
+    """The roms folder a platform folder or a collection subfolder (famicom/# PT-BR #) belongs to."""
+    directory = Path(directory)
+    return collection_root(directory) or collection_root(directory.parent)
+
 
 def collection_root(directory: Path) -> Path | None:
     """The roms folder of a game repository this platform folder belongs to; None for a folder on its own."""
@@ -1368,7 +1392,7 @@ def quick_scan_facts(directory: Path, old: list[FileFacts], progress=None) -> tu
 
 def scan_platform(collection: "Collection", directory: Path, progress=None, full: bool = False) -> int:
     """Scans a platform and stores the facts: quickly (only changes) or fully. Returns the files read."""
-    name = Path(directory).name
+    name = collection.key(directory)
     old = None if full else collection.load_facts(name)
     if old is None:
         facts = scan_facts(directory, progress)
@@ -1388,7 +1412,7 @@ def update_media(collection: "Collection", directory: Path, rom_names) -> None:
     searched for media the gamelist.xml does not link."""
     from workbench_gamelist import find_media
 
-    name = Path(directory).name
+    name = collection.key(directory)
     no_games = collection.ensure_entries(name, rom_names)
     games = [rom for rom in rom_names if rom not in no_games]
     known = collection.gamelist_media_paths(name)
@@ -1427,7 +1451,7 @@ def gamelist_changed(collection: "Collection", directory: Path, stamp=_UNREAD) -
         stamp = _gamelist_stamp(directory)
     if stamp is None:
         return False
-    record = collection.gamelist_record(Path(directory).name)
+    record = collection.gamelist_record(collection.key(directory))
     return record is None or (record["size"], record["mtime_ns"]) != stamp
 
 
@@ -1437,7 +1461,7 @@ def import_gamelist(collection: "Collection", directory: Path, rom_names, force:
     from workbench_gamelist import find_gamelist, read_gamelist
 
     directory = Path(directory)
-    name = directory.name
+    name = collection.key(directory)
     read = False
     stamp = _gamelist_stamp(directory)
     if stamp is not None and (force or gamelist_changed(collection, directory)):
@@ -1493,8 +1517,8 @@ def open_platform(root: Path, directory: Path, config: Config, progress=None,
     is neither scanned nor opened (ValueError). A planned merge is decided as one platform: the folder
     that receives and those that go into it (opening any of them opens all), duplicates across them.
     """
-    name = Path(directory).name
     root = Path(root)
+    name = folder_key(root, directory)
     with Collection(root) as collection:
         if collection.is_no_games(name):
             from translations import tr
@@ -1517,19 +1541,23 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
     saves the checksums and the overview's numbers (on the first folder, the one that receives)."""
     from rom_cleanup_workbench import decide_parts
 
-    results = decide_parts(parts, config)
-    folders = [directory.name for directory, _facts in parts]
+    from workbench_golden import consecutive_numbers
+
+    unnumbered = {directory for directory, facts in parts  # an integrated "top 100": its numbers are no names
+                  if "/" in collection.key(directory) and consecutive_numbers(item.name for item in facts)}
+    results = decide_parts(parts, config, unnumbered)
+    folders = [collection.key(directory) for directory, _facts in parts]
     info = members_info(collection, folders)
     prefer_known_twin(results, info)
     apply_played(results, info, config.prefer_played)
     for directory, _facts in parts:  # each folder only its own: a same name in the other folder may differ
-        collection.update_checksums(directory.name, {
+        collection.update_checksums(collection.key(directory), {
             entry.path.name: entry._sha256 for result in results for entry in result.keep + result.marked
             if entry.path.parent == directory and not entry.is_zip and entry._sha256})
     collection.save_summary(folders[0], *summary_of(results, members_points(collection, folders)),
                             key=members_summary_key(collection, folders, config))
     for directory, facts in parts:
-        _apply_moves(collection, directory.name, facts, results, config, directory)
+        _apply_moves(collection, collection.key(directory), facts, results, config, directory)
     return results
 
 
@@ -1602,7 +1630,7 @@ def record_move(root: Path, directory: Path, entry, kept: bool) -> None:
     else:  # back where it was: a file kept by hand since a cleanup is kept again
         decision = "kept" if kept and entry.kept_by_hand else None
     with Collection(root) as collection:  # the file's own folder: in a planned merge, not always directory
-        collection.save_move(entry.path.parent.name, entry.path.name, size, mtime, decision)
+        collection.save_move(collection.key(entry.path.parent), entry.path.name, size, mtime, decision)
 
 
 def is_played(info: dict | None) -> bool:
@@ -1744,6 +1772,7 @@ class OverviewRow:
     system_by_hand: bool = False  # assigned by hand rather than recognized by the folder's name
     golden: str | None = None  # its golden copy: missing, current or outdated (workbench_golden); None: no games
     merged_into: str | None = None  # planned (j, v): the folder it goes into; its games are counted there
+    parent: str | None = None  # a collection subfolder (famicom/# PT-BR #): the platform folder it lies in
     sources: list = field(default_factory=list)  # planned: the folders that go into this one
     golden_name: str | None = None  # planned (F2): its name in the golden copy
 
@@ -1799,8 +1828,76 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
         with ThreadPoolExecutor(max_workers=8) as pool:
             stamps = list(pool.map(lambda directory: (_stamps(directory), _gamelist_stamp(directory)), folders))
         family = family_of(directory.name for directory in folders)
-        return [_overview_row(collection, directory, config, *stamp, family=family)
+        rows = [_overview_row(collection, directory, config, *stamp, family=family)
                 for directory, stamp in zip(folders, stamps)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            found = list(pool.map(lambda row: [] if row.state == NO_GAMES else collection_subfolders(root / row.folder),
+                                  rows))
+        for row, subfolders in zip(list(rows), found):
+            for name in subfolders:
+                rows.append(_subfolder_row(collection, Path(root) / row.folder / name, row, config))
+        return rows
+
+
+def collection_subfolders(directory: Path) -> list[str]:
+    """The subfolders of a platform folder that hold a collection of games of their own (famicom/# PT-BR #,
+    famicom/top100): not hidden, no media folder, no game folder (Game.pc, a multi-disc game), at least two
+    games, and only files of the kinds the platform holds (its own ROM types, ZIP or 7z)."""
+    from rom_cleanup_workbench import game_key, parse_filename, rom_files
+    from workbench_export import _MEDIA_FOLDERS
+    from workbench_gamelist import category_of
+
+    directory = Path(directory)
+    try:
+        own = {path.suffix.casefold() for path in rom_files(directory)} - PLATFORM_SIDE_EXTENSIONS
+        children = sorted((child for child in directory.iterdir() if child.is_dir()), key=lambda path: path.name.casefold())
+    except OSError:
+        return []
+    kinds = own | {".zip", ".7z"}
+    found = []
+    for child in children:
+        name = child.name
+        if (name.startswith(".") or _is_hidden(child) or category_of(name) or name.casefold() in _MEDIA_FOLDERS
+                or Path(name).suffix):
+            continue
+        try:
+            files = [path for path in rom_files(child) if path.suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS]
+        except OSError:
+            continue
+        if len(files) < 2 or any(path.suffix.casefold() not in kinds for path in files):
+            continue
+        if len({game_key(parse_filename(path.name)[0]) for path in files}) < 2:
+            continue  # one game in several files: a game folder
+        found.append(name)
+    return found
+
+
+def _subfolder_row(collection: "Collection", directory: Path, parent: OverviewRow, config: Config) -> OverviewRow:
+    """The row of a collection subfolder: integrated (it goes into its platform, its games counted there) or
+    not (left out of the golden copy)."""
+    key = collection.key(directory)
+    target = collection.merge_target(key)
+    stamps = _stamps(directory)
+    state = collection.state(directory, stamps)
+    row = collection.platform(key)
+    return OverviewRow(key, state, row.files if target else None, last_scan=row.last_scan if target else None,
+                       has_games=True, merged_into=target, parent=parent.folder)
+
+
+def integrate_subfolder(root: Path, key: str, progress=None) -> str | None:
+    """j on a collection subfolder: it goes into its platform (and on with it where that goes) and is scanned
+    at once, or, if it did already, it is left out again. Returns the folder it now goes into, None if it is
+    left out. progress(done, total) counts the files of the scan."""
+    with Collection(root) as collection:
+        if collection.merge_target(key):
+            collection.plan_merge(key, None)
+            return None
+        parent = key.rsplit("/", 1)[0]
+        target = collection.merge_target(parent) or parent
+        collection.plan_merge(key, target)
+        if collection.platform(key).last_scan is None:
+            scan_platform(collection, Path(root) / key, progress)
+        return target
 
 
 def family_of(names) -> str:
@@ -1908,13 +2005,22 @@ def scan_all(root: Path, full: bool = False, progress=None, config: Config | Non
     with Collection(root) as collection:
         folders = [directory for directory in collection.platform_folders()
                    if not collection.is_no_games(directory.name)]
+        # Integrated collection subfolders (famicom/# PT-BR #) are scanned right after their platform.
+        integrated = sorted(key for key in collection.merges() if "/" in key and (Path(root) / key).is_dir())
+        folders = [path for directory in folders
+                   for path in (directory, *(Path(root) / key for key in integrated
+                                            if key.split("/", 1)[0] == directory.name))]
         for number, directory in enumerate(folders, 1):
-            def report(done, total, directory=directory, number=number):
+            key = collection.key(directory)
+
+            def report(done, total, key=key, number=number):
                 if progress:
-                    progress(directory.name, number, len(folders), done, total)
+                    progress(key, number, len(folders), done, total)
 
             read = scan_platform(collection, directory, report, full=full)
-            finished.append((directory.name, collection.platform(directory.name).files or 0, read))
+            finished.append((key, collection.platform(key).files or 0, read))
+            if "/" in key:
+                continue  # its numbers are those of the platform it goes into
             if config is not None:
                 row = _overview_row(collection, directory, config)
                 if finished_row is not None:
@@ -1950,6 +2056,23 @@ def _with_suffix_tag(relative: str, tag: str, taken) -> str:
         if not taken(candidate):
             return candidate
         number += 1
+
+
+def rows_below(row, rows: dict) -> list:
+    """The overview rows shown below a platform: the folders that go into it (planned merge, integrated
+    collection subfolders), then the collection subfolders left out of it and of those folders."""
+    below = [rows[folder] for folder in getattr(row, "sources", None) or () if folder in rows]
+    owners = {row.folder, *(item.folder for item in below)}
+    below += [item for item in rows.values() if getattr(item, "parent", None) in owners and not item.merged_into]
+    return below
+
+
+def subfolder_label(row) -> str:
+    """famicom/# PT-BR # -> "# PT-BR #  → famicom" when integrated, "# PT-BR #  (not integrated)" else."""
+    from translations import tr
+
+    name = row.folder.rsplit("/", 1)[-1]
+    return f"{name}  → {row.merged_into}" if row.merged_into else f"{name}  ({tr('overview.subfolder_off')})"
 
 
 def golden_target(row) -> str:
@@ -2239,11 +2362,11 @@ def load_game_info(directory: Path | None) -> dict[str, dict]:
     if directory is None:
         return {}
     directory = Path(directory)
-    root = collection_root(directory)
+    root = root_of(directory)
     if root is None:
         return {}
     with Collection(root) as collection:  # a planned merge: those of all its folders
-        return members_info(collection, collection.members(directory.name))
+        return members_info(collection, collection.members(collection.key(directory)))
 
 
 def toggle_no_game(directory: Path, roms: list) -> bool | None:
@@ -2251,10 +2374,11 @@ def toggle_no_game(directory: Path, roms: list) -> bool | None:
     state; None if the folder is no platform of a collection or no file is given. A rom is a name in
     directory, or a path: then its own folder counts (a planned merge has several)."""
     directory = Path(directory)
-    root = collection_root(directory)
+    root = root_of(directory)
     if root is None or not roms:
         return None
-    places = [(rom.parent.name, rom.name) if isinstance(rom, Path) else (directory.name, rom) for rom in roms]
+    places = [(folder_key(root, rom.parent), rom.name) if isinstance(rom, Path) else (folder_key(root, directory), rom)
+              for rom in roms]
     with Collection(root) as collection:
         infos = {folder: collection.game_info(folder) for folder in {folder for folder, _rom in places}}
         no_game = not all(infos[folder].get(rom, {}).get("kind") == "no_game" for folder, rom in places)
@@ -2331,14 +2455,14 @@ def edit_game(directory: Path, rom: str, form: dict) -> list[str]:
     from workbench_view import parse_form
 
     directory = Path(directory)
-    root = collection_root(directory)
+    root = root_of(directory)
     if root is None:
         from translations import tr
 
         raise ValueError(tr("game.only_collection"))
     values = parse_form(form)
     with Collection(root) as collection:
-        return collection.save_edits(directory.name, rom, values)
+        return collection.save_edits(collection.key(directory), rom, values)
 
 
 def gamelist_path(directory: Path) -> Path:

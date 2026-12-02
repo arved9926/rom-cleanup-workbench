@@ -161,9 +161,10 @@ def _inside(path: Path, folder: Path) -> bool:
         return False
 
 
-def _game_files(directory: Path) -> list[str]:
+def _game_files(directory: Path, skip=()) -> list[str]:
     """What a platform's export copies: its game files and game folders (DOS, ScummVM, multi-disc
-    folders), without the gamelist.xml, side files, hidden files and media folders."""
+    folders), without the gamelist.xml, side files, hidden files, media folders and the subfolders in
+    skip (collection subfolders: they go in on their own, if at all)."""
     from workbench_db import PLATFORM_SIDE_EXTENSIONS
     from workbench_gamelist import category_of
 
@@ -172,7 +173,7 @@ def _game_files(directory: Path) -> list[str]:
         here = Path(current)
         top = here == directory
         folders[:] = sorted(name for name in folders if not name.startswith(".") and not (
-            top and (category_of(name) or name.casefold() in _MEDIA_FOLDERS)))
+            top and (category_of(name) or name.casefold() in _MEDIA_FOLDERS or name in skip)))
         for name in sorted(names):
             if name.startswith(".") or (top and (name.casefold().startswith("gamelist")
                                                  or Path(name).suffix.casefold() in PLATFORM_SIDE_EXTENSIONS)):
@@ -201,7 +202,7 @@ def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], 
     platforms: dict[str, str | None] = {}
     outdated = []
     for row in overview(root, config):
-        if row.merged_into or row.state == NO_GAMES:
+        if row.merged_into or row.parent or row.state == NO_GAMES:
             continue
         if row.golden in (GOLDEN_MISSING, GOLDEN_OUTDATED):
             outdated.append(row.folder)

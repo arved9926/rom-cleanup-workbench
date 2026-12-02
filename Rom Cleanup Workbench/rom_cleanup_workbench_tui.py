@@ -792,7 +792,8 @@ class OverviewScreen(Screen):
 
         hide = self.query_one("#overview-hide", Checkbox).value
         rows = [row for row in self.rows.values() if (row.has_games or row.sources or not hide)
-                and not getattr(row, "merged_into", None)]  # those are shown below the folder they go into
+                and not getattr(row, "merged_into", None)  # those are shown below the folder they go into
+                and not getattr(row, "parent", None)]  # collection subfolders: below their platform
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
     _SORTABLE = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")
@@ -859,6 +860,10 @@ class OverviewScreen(Screen):
     def _platform_label(row) -> str:
         """The folder's name; the system it holds after an arrow where the name is another (SFC → snes);
         a star for own settings."""
+        if getattr(row, "parent", None):
+            from workbench_db import subfolder_label
+
+            return subfolder_label(row)
         system = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
         return row.folder + (f"  → {system}" if system else "") + (" *" if row.has_own_config else "")
 
@@ -905,12 +910,12 @@ class OverviewScreen(Screen):
                 self._group_of[row.folder] = (label, self.MAKER + label)
                 table.add_row(self._platform_cell(row), *self._cells(row), key=row.folder)
                 keys.append(row.folder)
-                for source in getattr(row, "sources", None) or ():  # the folders that go into it
-                    if source in self.rows:
-                        self._group_of[source] = (label, self.MAKER + label)
-                        table.add_row(self._platform_cell(self.rows[source], below=True),
-                                      *self._cells(self.rows[source]), key=source)
-                        keys.append(source)
+                from workbench_db import rows_below
+
+                for below in rows_below(row, self.rows):  # folders that go into it, collection subfolders
+                    self._group_of[below.folder] = (label, self.MAKER + label)
+                    table.add_row(self._platform_cell(below, below=True), *self._cells(below), key=below.folder)
+                    keys.append(below.folder)
         totals = self._totals()
         # A line above the total, as wide as each column's widest entry.
         widths = self._column_widths(visible)
@@ -1011,14 +1016,23 @@ class OverviewScreen(Screen):
         if self.rows[platform].state == "no_games":  # never scanned, never opened
             self.show_status(tr("overview.no_games_locked", platform=platform))
             return
+        if self.rows[platform].parent:  # a collection subfolder: its platform opens (with it, if integrated)
+            platform = self.rows[platform].merged_into or self.rows[platform].parent
         self.dismiss((platform, rescan, self._full() if rescan else False))
+
+    def _subfolder(self, platform) -> bool:
+        """Only j works on a collection subfolder; the other keys of a platform say so."""
+        if getattr(self.rows.get(platform), "parent", None):
+            self.show_status(tr("subfolder.only_j", folder=platform))
+            return True
+        return False
 
     def action_toggle_no_games(self) -> None:
         """n: the highlighted folder holds no games (or does again)."""
         from workbench_db import toggle_no_games
 
         platform = self.selected()
-        if platform is None or self.scanning:
+        if platform is None or self.scanning or self._subfolder(platform):
             return
         self.rows[platform] = toggle_no_games(self.root_folder, platform, self.app.config_loader())
         self._fill()
@@ -1048,6 +1062,9 @@ class OverviewScreen(Screen):
         platform = self.selected()
         if platform is None or self.scanning:
             return
+        if self.merge_source is None and getattr(self.rows.get(platform), "parent", None):
+            self.app.integrate(self, platform)  # a collection subfolder: into its platform, or left out again
+            return
         if self.merge_source is None:
             if getattr(self.rows.get(platform), "merged_into", None):
                 self.app.unmerge_platform(self, platform)
@@ -1059,9 +1076,9 @@ class OverviewScreen(Screen):
         self.app.merge_platforms(self, source, platform)
 
     def action_rename(self) -> None:
-        """F2 or Rename...: asks for the new name, then for the go-ahead, and renames."""
+        """F2 or Rename...: the name of a folder without a known system in the golden copy."""
         platform = self.selected()
-        if platform is None or self.scanning:
+        if platform is None or self.scanning or self._subfolder(platform):
             return
         self.merge_source = None
         self.app.rename_platform(self, platform)
@@ -1093,7 +1110,7 @@ class OverviewScreen(Screen):
     def action_system(self) -> None:
         """t: which system the highlighted platform holds, by hand."""
         platform = self.selected()
-        if platform is None or self.scanning:
+        if platform is None or self.scanning or self._subfolder(platform):
             return
         self.merge_source = None
         self.app.assign_system(self, platform)
@@ -2857,6 +2874,26 @@ class WorkbenchApp(App):
         if self.screen is screen:
             self.pop_screen()
         self._show_overview(tr("merge.planned", source=source, target=target), select=target)
+
+    def integrate(self, screen: OverviewScreen, folder: str) -> None:
+        """j on a collection subfolder: it goes into its platform and is scanned (in the background), or it
+        is left out of the golden copy again."""
+        from workbench_db import integrate_subfolder
+
+        root = self.collection_root
+
+        def done(target, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                self.show_message("error", tr("merge.title"), str(error))
+                return
+            if self.screen is screen:
+                self.pop_screen()
+            self._show_overview(tr("subfolder.integrated", folder=folder, target=target) if target
+                                else tr("subfolder.left_out", folder=folder), select=folder)
+
+        self._in_background(screen, lambda report: integrate_subfolder(root, folder, lambda done, total: report(
+            tr("subfolder.scanning", folder=folder, done=done, total=total), done, total)), done)
 
     def unmerge_platform(self, screen: OverviewScreen, source: str) -> None:
         from workbench_db import unplan_merge
