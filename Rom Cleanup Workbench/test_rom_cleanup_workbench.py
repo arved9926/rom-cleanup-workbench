@@ -1322,7 +1322,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 12)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 13)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -1857,7 +1857,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 12)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 13)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -8769,7 +8769,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 12)
+        self.assertEqual(version, 13)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -8787,7 +8787,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 12)
+        self.assertEqual(version, 13)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -11263,3 +11263,121 @@ class FrontendHelperFileTests(OverviewWindowBase):
         gamelist = (golden / "gamelist.xml").read_text(encoding="utf-8")
         self.assertIn("Mad Dog McCree.alg", gamelist)
         self.assertNotIn("Scan_for_new_games", gamelist)
+
+
+class TargetProfileTests(OverviewWindowBase):
+    """Merkliste 8: profiles take games from the golden copy by platform, console year, genre and size."""
+
+    def setUp(self):
+        super().setUp()
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "psx").mkdir()
+        self.write("nes", "Contra (USA).nes", b"c" * 1000)
+        self.write("nes", "Zelda (USA).nes", b"z" * 2000)
+        self.write("nes", "Unrated (USA).nes", b"u" * 500)
+        self.write("snes", "F-Zero (USA).sfc", b"f" * 3000)
+        self.write("psx", "Tekken (USA).cue", b'FILE "Tekken (USA).bin" BINARY\n  TRACK 01 MODE2/2352\n')
+        self.write("psx", "Tekken (USA).bin", b"t" * 4000)
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList>"
+            "<game><path>./Contra (USA).nes</path><name>Contra</name><rating>0.8</rating><genre>Shoot'em Up</genre></game>"
+            "<game><path>./Zelda (USA).nes</path><name>Zelda</name><rating>0.9</rating><genre>Adventure</genre>"
+            "<genreid>512</genreid></game>"
+            "<game><path>./Unrated (USA).nes</path><name>Unrated</name><rating>0</rating><genre>Action / Platform</genre></game>"
+            "</gameList>", encoding="utf-8")
+        (self.roms / "psx" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Tekken (USA).cue</path><name>Tekken</name><rating>1</rating>"
+            "<genre>Fighting</genre></game></gameList>", encoding="utf-8")
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+
+    def taken(self, **rules):
+        import workbench_profiles
+
+        profile = workbench_profiles.Profile("Test", "anbernic_linux", **rules)
+        selection = workbench_profiles.select(self.roms, profile)
+        return sorted(f"{choice.folder}/{choice.rom}" for choice in selection.taken()), selection
+
+    def test_profiles_are_stored_renamed_and_deleted(self):
+        import workbench_profiles
+
+        profile = workbench_profiles.Profile("Bis 1999", "anbernic_linux", year_to=1999, genres=[0x0100])
+        workbench_profiles.save_profile(self.roms, profile)
+        [loaded] = workbench_profiles.load_profiles(self.roms)
+        self.assertEqual((loaded.name, loaded.year_to, loaded.genres, loaded.platforms), ("Bis 1999", 1999, [256], []))
+        loaded.name = "Retro"
+        workbench_profiles.save_profile(self.roms, loaded, old_name="Bis 1999")
+        self.assertEqual([item.name for item in workbench_profiles.load_profiles(self.roms)], ["Retro"])
+        with self.assertRaises(ValueError):
+            workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("a/b", "batocera"))
+        with self.assertRaises(ValueError):
+            workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("RETRO", "batocera"))
+        workbench_profiles.delete_profile(self.roms, "Retro")
+        self.assertEqual(workbench_profiles.load_profiles(self.roms), [])
+
+    def test_genres_from_the_number_or_the_text(self):
+        from workbench_profiles import genre_matches, genre_number
+
+        self.assertEqual(genre_number({"extra": [("genreid", "1538", {})]}), 1538)
+        self.assertEqual(genre_number({"genre": "Shoot'em Up"}), 0x0104)
+        self.assertEqual(genre_number({"genre": "Rollenspiel"}), 0x0300)  # the German name of the list
+        self.assertEqual(genre_number({"genre": "Action / Platform"}), 0x0101)  # the more exact one
+        self.assertIsNone(genre_number({"genre": "Something else"}))
+        self.assertTrue(genre_matches(0x0104, {0x0100}))  # Action takes Shoot'em up
+        self.assertFalse(genre_matches(0x0100, {0x0104}))  # but Shoot'em up alone not all of Action
+        self.assertFalse(genre_matches(None, {0x0100}))
+
+    def test_without_rules_everything_and_a_cue_takes_its_bin(self):
+        taken, selection = self.taken()
+        self.assertEqual(taken, ["nes/Contra (USA).nes", "nes/Unrated (USA).nes", "nes/Zelda (USA).nes",
+                                 "psx/Tekken (USA).cue", "snes/F-Zero (USA).sfc"])
+        self.assertEqual(sorted(selection.files()["psx"]), ["Tekken (USA).bin", "Tekken (USA).cue"])
+
+    def test_platforms_years_and_genres_name_what_goes_in(self):
+        self.assertEqual(self.taken(platforms=["snes"])[0], ["snes/F-Zero (USA).sfc"])
+        self.assertEqual(self.taken(year_to=1990)[0], ["nes/Contra (USA).nes", "nes/Unrated (USA).nes",
+                                                       "nes/Zelda (USA).nes", "snes/F-Zero (USA).sfc"])
+        taken, selection = self.taken(genres=[0x0100])  # Action with its sub genres; no genre: out
+        self.assertEqual(taken, ["nes/Contra (USA).nes", "nes/Unrated (USA).nes", "psx/Tekken (USA).cue"])
+        reasons = {choice.rom: choice.reason for choice in selection.choices}
+        self.assertEqual((reasons["Zelda (USA).nes"], reasons["F-Zero (USA).sfc"]), ("genre", "genre"))
+
+    def test_a_size_is_filled_by_rating_and_no_rating_comes_last(self):
+        taken, selection = self.taken(max_bytes=7000)
+        # Tekken 1.0 (4000 + its cue), Zelda 0.9 (2000); Contra 0.8 (1000) no longer fits; Unrated (500)
+        # comes last and still fits
+        self.assertEqual(taken, ["nes/Unrated (USA).nes", "nes/Zelda (USA).nes", "psx/Tekken (USA).cue"])
+        self.assertLessEqual(selection.size(), 7000)
+        reasons = {choice.rom: choice.reason for choice in selection.choices}
+        self.assertEqual(reasons["Contra (USA).nes"], "size")
+        taken, _selection = self.taken(max_bytes=6200)
+        self.assertEqual(taken, ["nes/Zelda (USA).nes", "psx/Tekken (USA).cue"])  # nothing else fits
+
+    def test_the_export_of_a_profile_takes_only_its_games_and_removes_what_it_no_longer_takes(self):
+        import workbench_export
+        import workbench_profiles
+
+        profile = workbench_profiles.Profile("Fighting", "batocera", genres=[0x0106])
+        plan = workbench_export.export_plan(self.roms, "anbernic_linux", self.config, profile=profile)
+        self.assertIsNone(plan.problem)
+        self.assertEqual(plan.backend, "batocera")  # the profile's device
+        self.assertEqual(plan.target, self.repository.folder / "Targets" / "Batocera" / "Fighting" / "roms")
+        self.assertIn("Profile Fighting:", plan.message())
+        outcome = workbench_export.run_export(plan)
+        self.assertEqual(outcome.errors, [])
+        base = plan.target.parent
+        exported = sorted(path.relative_to(base).as_posix() for path in base.rglob("*")
+                          if path.is_file() and path.name != ".rcw-export.json")
+        self.assertEqual(exported, ["roms/psx/Tekken (USA).bin", "roms/psx/Tekken (USA).cue", "roms/psx/gamelist.xml"])
+        (base / "roms" / "psx" / "mine.txt").write_text("mine", encoding="utf-8")  # not written by the export
+        profile.genres = [0x0104]  # now Shoot'em up: Contra
+        plan = workbench_export.export_plan(self.roms, "batocera", self.config, profile=profile)
+        self.assertEqual(len(plan.deletions), 3)
+        self.assertIn("no longer taken", plan.message())
+        outcome = workbench_export.run_export(plan)
+        self.assertEqual(outcome.removed, 3)
+        self.assertTrue((base / "roms" / "nes" / "Contra (USA).nes").is_file())
+        self.assertFalse((base / "roms" / "psx" / "Tekken (USA).bin").exists())
+        self.assertTrue((base / "roms" / "psx" / "mine.txt").is_file())  # what it did not write stays

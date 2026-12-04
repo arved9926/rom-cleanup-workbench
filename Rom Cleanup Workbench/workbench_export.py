@@ -40,6 +40,9 @@ from workbench_platforms import ANBERNIC_ANDROID, ANBERNIC_LINUX, BATOCERA, BACK
 # The folder below the target that holds the platform folders.
 ROOT_FOLDERS = {BATOCERA: "roms", ANBERNIC_LINUX: "Roms", ANBERNIC_ANDROID: "ROMs"}
 TARGETS_FOLDER = "Targets"  # in the game repository, beside Golden Copy
+# In the folder of a profile's export: the files that export wrote, so that the next one removes what the
+# profile no longer takes (and nothing else).
+EXPORT_LIST = ".rcw-export.json"
 # The folder of each target system in Targets (Knulli takes the one of Batocera).
 TARGET_FOLDERS = {BATOCERA: "Batocera", ANBERNIC_LINUX: "Anbernic Linux", ANBERNIC_ANDROID: "Anbernic Android"}
 # Folders of a platform that hold media, not games: the games' media go along by the database instead.
@@ -80,6 +83,7 @@ class ExportPlatform:
     media: list = field(default_factory=list)  # [(source path, target path, convert to PNG)]
     media_current: int = 0  # media the target holds already
     no_png: int = 0  # pictures for Anbernic Linux that are no PNG and cannot be converted here
+    wanted: set = field(default_factory=set)  # every medium this export puts in place
 
 
 @dataclass
@@ -93,6 +97,9 @@ class ExportPlan:
     gamelists: list = field(default_factory=list)  # [(path, text)]: new or changed gamelist.xml files
     outdated: list = field(default_factory=list)  # platform folders whose golden copy is missing or out of date
     free: int | None = None  # bytes free on the drive of the target
+    profile: str | None = None  # the profile exported (workbench_profiles); None: the whole golden copy
+    wanted: set = field(default_factory=set)  # every file this export puts in place (written or already there)
+    deletions: list = field(default_factory=list)  # files an earlier export of the profile wrote, no longer taken
 
     @property
     def files(self) -> int:
@@ -106,7 +113,8 @@ class ExportPlan:
     def message(self) -> str:
         from translations import tr
 
-        lines = [tr("export.question", backend=backend_label(self.backend), target=str(self.target),
+        lines = [tr("export.profile", profile=self.profile)] if self.profile else []
+        lines += [tr("export.question", backend=backend_label(self.backend), target=str(self.target),
                     files=sum(len(platform.copies) for platform in self.platforms), size=_megabytes(self.size),
                     current=sum(platform.current for platform in self.platforms))]
         media = sum(len(platform.media) for platform in self.platforms)
@@ -132,6 +140,8 @@ class ExportPlan:
             lines.append(tr("export.renamed", count=len(renamed), example=PurePosixPath(renamed[0][1]).name))
         if self.skipped:
             lines.append(tr("export.skipped", folders="\n".join(f"{folder}: {reason}" for folder, reason in self.skipped)))
+        if self.deletions:
+            lines.append(tr("export.no_longer", count=len(self.deletions)))
         if self.free is not None:
             lines.append(tr("golden.space", needed=_megabytes(self.size), free=_megabytes(self.free)))
         lines.append(tr("export.rules"))
@@ -142,15 +152,17 @@ def _megabytes(size: int) -> str:
     return f"{size / 1024 / 1024:,.0f} MB" if size >= 1024 * 1024 else f"{size / 1024:,.0f} KB"
 
 
-def target_folder(root: Path, backend: str) -> Path | None:
+def target_folder(root: Path, backend: str, profile: str | None = None) -> Path | None:
     """The folder that receives the platform folders: Targets/<target system>/<roms, Roms or ROMs> of the
-    game repository of the roms folder root; None without one."""
+    game repository of the roms folder root, for a profile Targets/<target system>/<profile>/<roms ...>;
+    None without one."""
     from workbench_db import repository_of
 
     repository = repository_of(Path(root))
     if repository is None:
         return None
-    return repository.folder / TARGETS_FOLDER / TARGET_FOLDERS[backend] / ROOT_FOLDERS[backend]
+    device = repository.folder / TARGETS_FOLDER / TARGET_FOLDERS[backend]
+    return (device / profile if profile else device) / ROOT_FOLDERS[backend]
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -228,17 +240,26 @@ def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], 
     return sorted(platforms.items(), key=lambda item: item[0].casefold()), outdated
 
 
-def export_plan(root: Path, backend: str, config, progress=None) -> ExportPlan:
+def export_plan(root: Path, backend: str, config, progress=None, profile=None) -> ExportPlan:
     """Plans the export of the golden copy of the roms folder root for backend; reads, changes nothing.
-    progress(text, done, total) counts the platforms."""
+    profile (workbench_profiles.Profile): only what it takes, into Targets/<its device>/<its name>; the files
+    an earlier export of it wrote and it no longer takes are planned for removal. progress(text, done, total)
+    counts the platforms."""
     from translations import tr
     from workbench_db import _same_content
     from workbench_golden import _free_space, golden_folder
 
     root = Path(root)
     golden = golden_folder(root)
-    target = target_folder(root, backend)
+    chosen = None
+    if profile is not None:
+        from workbench_profiles import select
+
+        backend = profile.backend
+        chosen = select(root, profile).files() if golden is not None else {}
+    target = target_folder(root, backend, profile.name if profile is not None else None)
     plan = ExportPlan(golden or root, backend, target or root, [], [])
+    plan.profile = profile.name if profile is not None else None
     if backend not in BACKENDS:
         plan.problem = tr("export.unknown_backend", backend=backend)
         return plan
@@ -259,6 +280,8 @@ def export_plan(root: Path, backend: str, config, progress=None) -> ExportPlan:
         source_dir = golden / folder
         if not _game_files(source_dir):
             continue  # nothing but media and the gamelist.xml
+        if chosen is not None and folder not in chosen:
+            continue  # the profile takes nothing from it
         if system is None:
             plan.skipped.append((folder, tr("export.no_system")))
             continue
@@ -269,6 +292,8 @@ def export_plan(root: Path, backend: str, config, progress=None) -> ExportPlan:
         platform = ExportPlatform(folder, system, name)
         taken = planned.setdefault(name.casefold(), {})
         for relative in _game_files(source_dir):
+            if chosen is not None and relative not in chosen[folder]:
+                continue
             destination = relative
             owner = taken.get(relative.casefold())
             if owner is not None and owner != folder:
@@ -279,6 +304,7 @@ def export_plan(root: Path, backend: str, config, progress=None) -> ExportPlan:
                 platform.renamed.append((relative, destination))
             taken[destination.casefold()] = folder
             platform.names[relative] = destination
+            plan.wanted.add(target / name / destination)
             if _unchanged(source_dir / relative, target / name / destination):
                 platform.current += 1
                 continue
@@ -289,10 +315,24 @@ def export_plan(root: Path, backend: str, config, progress=None) -> ExportPlan:
                 pass
         plan.platforms.append(platform)
     _plan_information(plan)
+    if profile is not None:
+        wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
+        plan.deletions = sorted(path for path in _exported_before(plan.target.parent) if path not in wanted)
     plan.free = _free_space(target)
     if plan.free is not None and plan.size > plan.free:
         plan.problem = tr("golden.no_space", needed=_megabytes(plan.size), free=_megabytes(plan.free))
     return plan
+
+
+def _exported_before(folder: Path) -> list[Path]:
+    """The files an earlier export of a profile wrote into its folder (EXPORT_LIST)."""
+    import json
+
+    try:
+        names = json.loads((folder / EXPORT_LIST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [folder / name for name in names if isinstance(name, str) and ".." not in Path(name).parts]
 
 
 def _golden_info(directory: Path) -> list[dict]:
@@ -359,6 +399,7 @@ def _plan_information(plan: ExportPlan) -> None:
                 gamelists.setdefault(plan.target.parent / "ES-DE" / "gamelists" / platform.target / "gamelist.xml",
                                      []).append(entry)
     for path, entries in sorted(gamelists.items()):
+        plan.wanted.add(path)
         text = build_gamelist(entries, None, path.parent.name)
         try:
             if path.read_text(encoding="utf-8") == text:
@@ -373,6 +414,7 @@ def _add_medium(platform: ExportPlatform, source: Path, target: Path, used: dict
     if used.get(target) not in (None, source):
         target = target.with_name(f"{target.stem} [{platform.folder}]{target.suffix}")
     used[target] = source
+    platform.wanted.add(target)
     if not convert and _unchanged(source, target):
         platform.media_current += 1
         return target
@@ -435,6 +477,7 @@ class ExportOutcome:
     copied: int = 0
     converted: int = 0
     gamelists: int = 0
+    removed: int = 0  # files of an earlier export of the profile it no longer takes
     errors: list = field(default_factory=list)
 
     def message(self, plan: ExportPlan) -> str:
@@ -443,6 +486,8 @@ class ExportOutcome:
         text = tr("export.done", files=self.copied + self.converted, target=str(plan.target))
         if self.gamelists or self.converted:
             text += "\n" + tr("export.done_information", gamelists=self.gamelists, converted=self.converted)
+        if self.removed:
+            text += "\n" + tr("export.removed", count=self.removed)
         if self.errors:
             text += "\n\n" + tr("export.errors", errors="\n".join(self.errors[:20]))
         return text
@@ -456,6 +501,13 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
     outcome = ExportOutcome()
     if plan.problem is not None:
         return outcome
+    for path in plan.deletions:  # what an earlier export of the profile wrote and it no longer takes
+        try:
+            if path.is_file():
+                path.unlink()
+            outcome.removed += 1
+        except OSError as error:
+            outcome.errors.append(f"{path}: {error}")
     total, done = plan.files, 0
     for platform in plan.platforms:
         source_dir, target_dir = plan.root / platform.folder, plan.target / platform.target
@@ -491,4 +543,16 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
             outcome.gamelists += 1
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
+    if plan.profile is not None:  # the list of what this export placed, for the next one
+        import json
+
+        folder = plan.target.parent
+        wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / EXPORT_LIST).write_text(json.dumps(sorted(path.relative_to(folder).as_posix() for path in wanted
+                                                                if path.is_relative_to(folder)), indent=1),
+                                              encoding="utf-8")
+        except OSError as error:
+            outcome.errors.append(f"{folder / EXPORT_LIST}: {error}")
     return outcome

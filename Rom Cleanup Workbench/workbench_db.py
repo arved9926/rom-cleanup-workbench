@@ -42,11 +42,12 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 12  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 13  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
 # 9: platforms.system; 10: golden_files, golden_platforms (the golden copy);
 # 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection);
-# 12: platforms.apart (a folder of a system that stays a platform of its own, taken back with j)
+# 12: platforms.apart (a folder of a system that stays a platform of its own, taken back with j);
+# 13: profiles (what a target's profile takes from the golden copy, workbench_profiles)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -155,6 +156,12 @@ CREATE TABLE IF NOT EXISTS golden_platforms (
     folder TEXT PRIMARY KEY,
     key TEXT NOT NULL,
     built TEXT NOT NULL
+);
+-- A profile of a target (workbench_profiles.Profile): its name, target system and what it takes, as JSON.
+CREATE TABLE IF NOT EXISTS profiles (
+    name TEXT PRIMARY KEY,
+    backend TEXT NOT NULL,
+    rules_json TEXT NOT NULL
 );
 """
 
@@ -412,6 +419,9 @@ class Collection:
                 if "apart" not in columns:
                     self._db.execute("ALTER TABLE platforms ADD COLUMN apart INTEGER NOT NULL DEFAULT 0")
                 self._db.execute("UPDATE schema_info SET version = 12")
+        if version < 13:  # the profiles of the targets: the table was created above
+            with self._db:
+                self._db.execute("UPDATE schema_info SET version = 13")
 
     def close(self) -> None:
         self._db.close()
