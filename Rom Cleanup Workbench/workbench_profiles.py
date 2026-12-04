@@ -1,0 +1,365 @@
+# Rom Cleanup Workbench
+# Copyright (C) 2026 M. Kärcher
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+# even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this program.
+# If not, see <https://www.gnu.org/licenses/>.
+
+"""Profiles of the targets: which games of the golden copy go to a device, and where.
+
+A profile names, positively, what it takes: platforms (folders of the golden copy; none named: all),
+the years their consoles came out (from - to), genres (Recalbox's list: a main genre takes its sub genres)
+and a size the whole may reach, filled by rating (best first; no rating or 0 last). All conditions hold
+together. A game without the information a condition asks for (no genre, a console of unknown year)
+stays out. The profile's export goes to Targets/<device>/<profile>/ (workbench_export).
+
+The selection reads the golden copy as it is: the database's list of its files and its gamelist.xml files.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+_NOT_IN_NAMES = set('<>:"/\\|?*')
+
+# Genre texts of scrapers and frontends that are not the names of Recalbox's list, by genre number.
+GENRE_SYNONYMS = {
+    0x0100: ("action game",),
+    0x0101: ("platform", "platformer", "platformers", "plateforme", "plataformas", "piattaforme", "jump'n'run",
+             "jump and run", "jump 'n' run"),
+    0x0103: ("fps", "first person shooter", "first-person shooter", "shooter / first person"),
+    0x0104: ("shoot'em up", "shoot 'em up", "shoot em up", "shoot-'em-up", "shmup", "shooter", "vertical shooter",
+             "horizontal shooter", "shoot'em up / vertical", "shoot'em up / horizontal"),
+    0x0105: ("lightgun", "light gun", "lightgun shooter", "gun shooter"),
+    0x0106: ("fighting", "fighter", "versus fighting", "combat", "lucha", "baston"),
+    0x0107: ("beat'em up", "beat 'em up", "beat em up", "brawler"),
+    0x0200: ("adventure game", "aventure", "aventura", "avventura"),
+    0x0201: ("text adventure", "interactive fiction"),
+    0x0202: ("point and click", "point & click", "point'n'click", "graphic adventure"),
+    0x0300: ("role playing game", "role-playing game", "role-playing", "role playing", "rpg", "jeu de rôle",
+             "juego de rol", "gioco di ruolo"),
+    0x0301: ("action rpg", "action role-playing", "arpg"),
+    0x0305: ("jrpg", "japanese rpg"),
+    0x0400: ("simulator",),
+    0x0404: ("flight simulator", "flight", "vehicle simulation"),
+    0x0500: ("strategy game", "stratégie", "estrategia", "strategia"),
+    0x0505: ("rts", "real-time strategy", "real time strategy"),
+    0x0506: ("tbs", "turn-based strategy", "turn based strategy"),
+    0x0600: ("sport", "sports game"),
+    0x0601: ("racing", "race", "driving", "course", "carreras", "corse", "racing / driving"),
+    0x0700: ("flipper", "pinball game"),
+    0x0800: ("board game", "tabletop"),
+    0x0B00: ("puzzle", "logic", "puzzle game", "réflexion", "rompecabezas", "rompicapo"),
+    0x0C00: ("party game",),
+    0x0D00: ("quiz",),
+    0x0F00: ("compilation", "collection"),
+    0x1100: ("educational", "education", "edutainment"),
+}
+
+
+@dataclass
+class Profile:
+    """A profile of a target: its name (the folder below Targets/<device>), its device and what it takes."""
+
+    name: str
+    backend: str
+    platforms: list = field(default_factory=list)  # folders of the golden copy; empty: all
+    year_from: int | None = None
+    year_to: int | None = None
+    genres: list = field(default_factory=list)  # genre numbers; a main genre (0x0100) takes its sub genres
+    max_bytes: int | None = None
+
+    def rules(self) -> dict:
+        return {"platforms": self.platforms, "year_from": self.year_from, "year_to": self.year_to,
+                "genres": self.genres, "max_bytes": self.max_bytes}
+
+
+def name_problem(name: str) -> str | None:
+    """Why a profile cannot have this name (it becomes a folder), or None."""
+    from translations import tr
+
+    name = name.strip()
+    if not name:
+        return tr("profile.name_empty")
+    if set(name) & _NOT_IN_NAMES or name.endswith(".") or name.startswith("."):
+        return tr("profile.name_invalid", name=name)
+    return None
+
+
+def load_profiles(root: Path) -> list[Profile]:
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        rows = collection._db.execute("SELECT name, backend, rules_json FROM profiles").fetchall()
+    profiles = []
+    for name, backend, rules in rows:
+        values = json.loads(rules or "{}")
+        profiles.append(Profile(name, backend, **{key: values.get(key) or ([] if key in ("platforms", "genres")
+                                                                          else None)
+                                                  for key in ("platforms", "year_from", "year_to", "genres",
+                                                              "max_bytes")}))
+    return sorted(profiles, key=lambda profile: profile.name.casefold())
+
+
+def save_profile(root: Path, profile: Profile, old_name: str | None = None) -> None:
+    """Stores the profile; old_name: the name it had (a renamed profile replaces its old entry)."""
+    from workbench_db import Collection
+
+    problem = name_problem(profile.name)
+    if problem:
+        raise ValueError(problem)
+    profile.name = profile.name.strip()
+    with Collection(root) as collection, collection._db:
+        others = [name for (name,) in collection._db.execute("SELECT name FROM profiles")
+                  if name != old_name and name.casefold() == profile.name.casefold()]
+        if others:
+            from translations import tr
+
+            raise ValueError(tr("profile.name_taken", name=profile.name))
+        if old_name is not None:
+            collection._db.execute("DELETE FROM profiles WHERE name = ?", (old_name,))
+        collection._db.execute("INSERT OR REPLACE INTO profiles (name, backend, rules_json) VALUES (?, ?, ?)",
+                               (profile.name, profile.backend, json.dumps(profile.rules())))
+
+
+def delete_profile(root: Path, name: str) -> None:
+    from workbench_db import Collection
+
+    with Collection(root) as collection, collection._db:
+        collection._db.execute("DELETE FROM profiles WHERE name = ?", (name,))
+
+
+# Genres -----------------------------------------------------------------------------------------------
+
+def _fold(text: str) -> str:
+    return " ".join(text.replace("’", "'").split()).casefold()
+
+
+_TEXTS: dict[str, int] | None = None
+
+
+def _genre_texts() -> dict[str, int]:
+    """Genre text -> genre number: the names of Recalbox's list in every language, and GENRE_SYNONYMS."""
+    global _TEXTS
+    if _TEXTS is None:
+        from translations import LANGUAGES
+        from workbench_genres import GENRES
+
+        texts = {}
+        for number, key in GENRES.items():
+            if number == 0:
+                continue
+            for language in LANGUAGES.values():
+                name = language.get(f"genre.{key}")
+                if not name:
+                    continue
+                texts.setdefault(_fold(name), number)
+                bare = re.sub(r"\s*\([^)]*\)\s*$", "", name)  # "Rollenspiel (alle)" is also "Rollenspiel"
+                texts.setdefault(_fold(bare), number)
+                for part in re.split(r"\s+[-/:]\s+", bare)[1:]:  # "Action - Platform": "Platform" as well
+                    texts.setdefault(_fold(part), number)
+        for number, names in GENRE_SYNONYMS.items():
+            for name in names:
+                texts.setdefault(_fold(name), number)
+        _TEXTS = texts
+    return _TEXTS
+
+
+def genre_number(item: dict) -> int | None:
+    """A game's genre: its <genreid>, else its genre text compared with Recalbox's names and usual scraper
+    spellings. A text naming several genres ("Action / Platform") gives the most exact one that is known."""
+    for tag, text, _attributes in item.get("extra") or []:
+        if tag == "genreid":
+            try:
+                value = int(str(text).strip(), 0)
+            except ValueError:
+                break
+            return value or None
+    text = item.get("genre")
+    if not text:
+        return None
+    texts = _genre_texts()
+    whole = texts.get(_fold(str(text)))
+    if whole:
+        return whole
+    found = [texts[_fold(part)] for part in re.split(r"[/,;|]| - ", str(text)) if _fold(part) in texts]
+    if not found:
+        return None
+    return max(found, key=lambda number: (number & 0xFF != 0, number))  # a sub genre before a main genre
+
+
+def genre_matches(number: int | None, chosen) -> bool:
+    """Whether a game's genre is one of the chosen: a chosen main genre takes all of its sub genres."""
+    if number is None:
+        return False
+    return number in chosen or (number & 0xFF00) in chosen
+
+
+# The selection --------------------------------------------------------------------------------------------
+
+@dataclass
+class Choice:
+    """One game of the golden copy and whether the profile takes it (reason None) or why not."""
+
+    folder: str  # the folder of the golden copy
+    rom: str  # the game's path in that folder (its gamelist entry)
+    files: list  # its files there, relative to the folder (a .cue with its .bin, a game folder's files)
+    media: list  # its media there, relative to the folder
+    size: int
+    rating: float | None
+    genre: int | None
+    reason: str | None = None  # None: taken; platform, year, genre or size: left out for that
+
+
+@dataclass
+class Selection:
+    profile: Profile
+    choices: list  # [Choice]
+    extra: dict  # folder -> its files that belong to no game (BIOS, helper files, .bin of a .cue not read)
+
+    def taken(self) -> list:
+        return [choice for choice in self.choices if choice.reason is None]
+
+    def files(self) -> dict[str, set]:
+        """folder -> the relative paths the profile takes there: its games' files and, for a folder with at
+        least one game taken, the files that belong to no game."""
+        chosen: dict[str, set] = {}
+        for choice in self.taken():
+            chosen.setdefault(choice.folder, set()).update(choice.files)
+        for folder in chosen:
+            chosen[folder].update(self.extra.get(folder, ()))
+        return chosen
+
+    def size(self) -> int:
+        total = sum(choice.size for choice in self.taken())
+        folders = {choice.folder for choice in self.taken()}
+        return total + sum(self._extra_size.get(folder, 0) for folder in folders)
+
+    _extra_size: dict = field(default_factory=dict)
+
+    def by_folder(self) -> dict[str, tuple[int, int, int]]:
+        """folder -> (games taken, games in it, bytes taken with its media)."""
+        result: dict[str, list] = {}
+        for choice in self.choices:
+            entry = result.setdefault(choice.folder, [0, 0, 0])
+            entry[1] += 1
+            if choice.reason is None:
+                entry[0] += 1
+                entry[2] += choice.size
+        for folder, entry in result.items():
+            if entry[0]:
+                entry[2] += self._extra_size.get(folder, 0)
+        return {folder: tuple(entry) for folder, entry in result.items()}
+
+
+def _referenced(folder: Path, rom: str) -> list[str]:
+    """The files a .cue, .gdi or .m3u names, relative to the folder."""
+    path = folder / rom
+    suffix = path.suffix.casefold()
+    if suffix not in (".cue", ".gdi", ".m3u"):
+        return []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    names = []
+    for line in text.splitlines():
+        line = line.strip()
+        if suffix == ".cue":
+            match = re.match(r'FILE\s+"([^"]+)"', line, re.IGNORECASE) or re.match(r"FILE\s+(\S+)", line, re.IGNORECASE)
+            if match:
+                names.append(match.group(1))
+        elif suffix == ".gdi":
+            parts = re.findall(r'"[^"]+"|\S+', line)
+            if len(parts) >= 5:
+                names.append(parts[4].strip('"'))
+        elif line and not line.startswith("#"):
+            names.append(line)
+    base = PurePosixPath(rom).parent
+    return [str(base / PurePosixPath(name.replace("\\", "/"))) for name in names]
+
+
+def select(root: Path, profile: Profile) -> Selection:
+    """What the profile takes from the golden copy of the roms folder root (see the module's text)."""
+    from workbench_db import Collection
+    from workbench_export import _golden_info
+    from workbench_golden import GAMELIST, MEDIA_FOLDER, golden_folder
+    from workbench_platforms import release_year
+
+    golden = golden_folder(Path(root))
+    with Collection(root) as collection:
+        files = collection.golden_files()
+    sizes: dict[str, dict[str, int]] = {}
+    for path, (_folder, source, size, _mtime) in files.items():
+        name, _, relative = path.partition("/")
+        if source != GAMELIST:
+            sizes.setdefault(name, {})[relative] = size or 0
+    platforms = {name.casefold() for name in profile.platforms}
+    chosen_genres = set(profile.genres)
+    choices, extra, extra_size = [], {}, {}
+    for name in sorted(sizes, key=str.casefold):
+        own = sizes[name]
+        claimed: set[str] = set()
+        entries = _golden_info(golden / name) if golden is not None else []
+        year = release_year(name)
+        # The .bin of a .cue (and the discs of an .m3u) have entries of their own: they go with the game.
+        named = {relative for item in entries for relative in _referenced(golden / name, item["rom"].removeprefix("./"))}
+        for item in entries:
+            if item["kind"] not in ("game", "folder"):
+                continue
+            rom = item["rom"].removeprefix("./")
+            if rom in named:
+                continue
+            if item["kind"] == "folder" or rom not in own:
+                game_files = [relative for relative in own if relative.startswith(rom.rstrip("/") + "/")]
+            else:
+                game_files = [rom] + [relative for relative in _referenced(golden / name, rom) if relative in own]
+            if not game_files:
+                continue
+            media = [path.removeprefix("./") for paths in (item.get("media") or {}).values() for path in paths]
+            media = [path for path in media if path in own]
+            claimed.update(game_files)
+            claimed.update(media)
+            rating = item.get("rating")
+            try:
+                rating = float(rating) if rating not in (None, "") else None
+            except ValueError:
+                rating = None
+            choice = Choice(name, rom, game_files, sorted(set(media)),
+                            sum(own[relative] for relative in game_files) + sum(own[path] for path in set(media)),
+                            rating or None, genre_number(item))
+            if platforms and name.casefold() not in platforms:
+                choice.reason = "platform"
+            elif (profile.year_from or profile.year_to) and (
+                    year is None or (profile.year_from and year < profile.year_from)
+                    or (profile.year_to and year > profile.year_to)):
+                choice.reason = "year"
+            elif chosen_genres and not genre_matches(choice.genre, chosen_genres):
+                choice.reason = "genre"
+            choices.append(choice)
+        rest = [relative for relative in own if relative not in claimed
+                and not relative.startswith(f"{MEDIA_FOLDER}/")]
+        extra[name] = rest
+        extra_size[name] = sum(own[relative] for relative in rest)
+    selection = Selection(profile, choices, extra, extra_size)
+    if profile.max_bytes:
+        candidates = sorted((choice for choice in choices if choice.reason is None),
+                            key=lambda choice: (-(choice.rating or 0), choice.rating is None, choice.rom.casefold()))
+        used, opened = 0, set()
+        for choice in candidates:
+            cost = choice.size + (extra_size.get(choice.folder, 0) if choice.folder not in opened else 0)
+            if used + cost > profile.max_bytes:
+                choice.reason = "size"
+                continue
+            used += cost
+            opened.add(choice.folder)
+    return selection
