@@ -1966,23 +1966,32 @@ def _join_subfolder(collection: "Collection", directory: Path, platform: str) ->
 def join_systems(collection: "Collection", folders, family: str, has_games=None) -> list[tuple[str, str]]:
     """Folders whose system has one standard name are one platform by themselves (ATOMISWAVE and atomiswave,
     sms and mastersystem): they are planned into the folder that has the standard name, else the first by
-    name. Folders kept apart (j took their merge back), merged by hand elsewhere, without games, of no known
-    system or with a name of their own (F2) stay as they are. Returns the merges planned now."""
+    name. The folder with the standard name receives them even without games of its own (pcenginecd with
+    only a gamelist.xml). Folders kept apart (j took their merge back), merged by hand elsewhere, other
+    folders without games, of no known system or with a name of their own (F2) stay as they are. Returns the
+    merges planned now."""
     from workbench_platforms import BATOCERA, system_of, target_name
 
     groups: dict[str, list[str]] = {}
+    empty: set[str] = set()  # folders without games: they only receive, and only under the standard name
     for number, directory in enumerate(folders):
         name = directory.name
         games = has_games[number] if has_games is not None else has_game_files(_stamps(directory))
-        if collection.is_no_games(name) or collection.golden_name(name) or not games:
+        if collection.is_no_games(name) or collection.golden_name(name):
             continue
         system = collection.assigned_system(name) or system_of(name, family)
         if system is None:
             continue
-        groups.setdefault((target_name(system, BATOCERA) or system).casefold(), []).append(name)
+        standard = (target_name(system, BATOCERA) or system).casefold()
+        if not games:
+            if name.casefold() != standard:
+                continue  # tg16cd with only a gamelist.xml: nothing to give, and not the folder that receives
+            empty.add(name)
+        groups.setdefault(standard, []).append(name)
     planned = []
     for standard, names in groups.items():
-        if len(names) < 2:
+        # pcenginecd with only a gamelist.xml still receives PCECD: the overview then shows it as the others
+        if len(names) < 2 or all(name in empty for name in names):
             continue
         names = [name for name in names if not collection.is_apart(name)]
         names.sort(key=lambda name: (name.casefold() != standard, name != standard, name.casefold()))

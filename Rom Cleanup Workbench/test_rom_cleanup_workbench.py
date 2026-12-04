@@ -9953,6 +9953,8 @@ class CollectionSubfolderTests(OverviewWindowBase):
 
     def setUp(self):
         super().setUp()
+        # famicom stands alone here: an empty nes (the standard name) would receive it by itself
+        (self.roms / "nes").rmdir()
         (self.roms / "famicom").mkdir()
         for folder in ("# PT-BR #", "top100", "images", "Game.pc"):
             (self.roms / "famicom" / folder).mkdir()
@@ -10029,11 +10031,16 @@ class CollectionSubfolderTests(OverviewWindowBase):
     def test_subfolders_follow_their_platform_into_a_merge(self):
         import workbench_db
 
+        (self.roms / "nes").mkdir()
+        self.write("nes", "Zelda (USA).nes", b"zelda")
         workbench_db.integrate_subfolder(self.roms, "famicom/top100")
         workbench_db.plan_merge(self.roms, "famicom", "nes")
         self.assertEqual(self.rows()["famicom/top100"].merged_into, "nes")
         workbench_db.unplan_merge(self.roms, "famicom")
+        with workbench_db.Collection(self.roms) as collection:
+            collection.set_apart("famicom", True)  # it would join nes by itself again
         self.assertEqual(self.rows()["famicom/top100"].merged_into, "famicom")
+
     def test_other_kinds_and_folders_by_initial_join_flat_side_folders_stay_out(self):
         import workbench_db
 
@@ -11064,3 +11071,70 @@ class ProgressNotesTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertIn("Please wait", " ".join(str(note.message) for note in app._notifications))
             self.assertEqual(self.overview_rows(app)["nes"][-2], "not scanned")  # n did nothing
+
+
+class EmptyStandardFolderTests(OverviewWindowBase):
+    """Merkliste 6: the folder with the standard name receives the others even without games of its own."""
+
+    def setUp(self):
+        super().setUp()
+        for folder in ("pcenginecd", "tg16cd", "PCECD"):
+            (self.roms / folder).mkdir()
+        self.write("pcenginecd", "gamelist.xml", b"<gameList/>")  # no games, only a gamelist
+        self.write("tg16cd", "gamelist.xml", b"<gameList/>")
+        self.write("PCECD", "Prince of Persia (USA).chd", b"pop")
+        self.write("PCECD", "R-Type Complete CD (Japan).chd", b"rtype")
+
+    def test_pcecd_goes_into_the_empty_pcenginecd(self):
+        import workbench_db
+        import workbench_golden
+
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual(rows["PCECD"].merged_into, "pcenginecd")
+        self.assertIsNone(rows["tg16cd"].merged_into)  # nothing to give, and not the standard name
+        self.assertEqual(rows["pcenginecd"].sources, ["PCECD"])
+        before = CollectionSnapshot(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        golden = self.repository.folder / "Golden Copy"
+        self.assertEqual(sorted(path.name for path in (golden / "pcenginecd").glob("*.chd")),
+                         ["Prince of Persia (USA).chd", "R-Type Complete CD (Japan).chd"])
+        assert_collection_unchanged(self, before)
+
+    def test_the_window_shows_it_below_pcenginecd_also_with_hide_empty(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        panel.hide_empty.set(True)
+        panel._fill()
+        self.assertEqual(panel.tree.parent("PCECD"), "pcenginecd")
+        self.assertFalse(panel.tree.exists("tg16cd"))  # empty and hidden
+
+    def test_n_with_hide_empty_says_where_the_folder_went(self):
+        self.fill()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        panel.hide_empty.set(True)
+        panel._fill()
+        panel.tree.selection_set("nes")
+        panel.tree.focus("nes")
+        window._no_games_key()
+        self.assertEqual(window.status.get(), "nes holds no games now and is hidden, since Hide empty is on: h "
+                                              "shows it, n there takes it back.")
+        self.assertFalse(window.overview_panel.tree.exists("nes"))
+
+
+class EmptyStandardFolderTerminalTests(OverviewTerminalBase):
+
+    async def test_n_with_hide_empty_says_where_the_folder_went(self):
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("h")  # Hide empty on
+            await pilot.pause()
+            table = app.screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("nes"))
+            await pilot.press("n")
+            await self.settle(app, pilot)
+            self.assertIn("nes holds no games now and is hidden", str(app.screen.query_one("#overview-status").render()))
+            self.assertNotIn("nes", self.overview_rows(app))
