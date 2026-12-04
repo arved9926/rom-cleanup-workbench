@@ -3618,9 +3618,9 @@ class ReviewWindowTests(RedundanzTestCase):
             self.assertTrue(window.root.bind(f"<KeyPress-{key}>"), key)
         for sequence in ("<Return>", "<slash>", "<F5>", "<F1>", "<Escape>", "<Tab>", "<Shift-Tab>"):
             self.assertTrue(window.root.bind(sequence), sequence)
-        # The old keys are gone, as in the terminal version (d now switches the overview's deep scan only).
-        for sequence in ("<KeyPress-p>", "<KeyPress-P>", "<Control-l>",
-                         "<Control-o>", "<Control-f>"):
+        # The old keys are gone, as in the terminal version (d now switches the overview's deep scan only;
+        # p chooses a profile on the golden copy's page).
+        for sequence in ("<Control-l>", "<Control-o>", "<Control-f>"):
             self.assertFalse(window.root.bind(sequence), sequence)
 
     def test_the_keys_exist_in_every_language(self):
@@ -11204,6 +11204,107 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertIsNone(window.golden_panel)
         self.assertTrue(window.overview_panel.frame.winfo_manager())
 
+class ProfilePageTests(GoldenViewTests):
+    """Merkliste 8: target profiles are chosen, made, changed, deleted and exported on the golden copy's page."""
+
+    def page(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._g_key()
+        return window
+
+    def test_a_new_profile_is_saved_from_its_form_and_the_rows_show_what_it_takes(self):
+        import workbench_profiles
+
+        window = self.page()
+        window.new_profile()
+        form = window.profile_form
+        self.assertIsNotNone(form)
+        self.assertFalse(window.golden_panel.frame.winfo_manager())  # the form in place of the rows
+        form.name.set("Only snes")
+        form.platforms.checked.add("snes")
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showerror") as error:
+            window.save_profile()
+        error.assert_not_called()
+        self.assertIsNone(window.profile_form)
+        self.assertEqual([item.name for item in workbench_profiles.load_profiles(self.roms)], ["Only snes"])
+        panel = window.golden_panel
+        self.assertEqual(panel.profile.platforms, ["snes"])
+        self.assertEqual(panel.tree.set("nes", "taken"), "0 of 2")
+        self.assertEqual(panel.tree.set("snes", "taken"), "1 of 1")
+        self.assertIn("Profile Only snes", panel.summary.cget("text"))
+
+    def test_a_wrong_value_keeps_the_form_open(self):
+        window = self.page()
+        window.new_profile()
+        window.profile_form.name.set("Old")
+        window.profile_form.year_from.set("nineteen")
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showerror") as error:
+            window.save_profile()
+        self.assertIn("is no year", error.call_args.args[1])
+        self.assertIsNotNone(window.profile_form)
+        window.close_profile_form()  # Esc
+        self.assertTrue(window.golden_panel.frame.winfo_manager())
+
+    def test_p_goes_through_the_profiles_e_edits_and_delete_asks_first(self):
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("A", "batocera"))
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("B", "batocera", year_to=1980))
+        window = self.page()
+        panel = window.golden_panel
+        self.assertIsNone(panel.profile)
+        window._p_key()
+        self.assertEqual(panel.profile.name, "A")
+        window._p_key()
+        self.assertEqual(panel.profile.name, "B")
+        self.assertEqual(panel.tree.set("nes", "taken"), "0 of 2")  # the NES came out in 1983
+        window.edit_profile()
+        self.assertEqual(window.profile_form.year_to.get(), "1980")
+        window.profile_form.name.set("C")
+        window.save_profile()
+        self.assertEqual([item.name for item in workbench_profiles.load_profiles(self.roms)], ["A", "C"])
+        self.assertEqual(panel.profile.name, "C")
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=False):
+            window.delete_profile()
+        self.assertEqual(len(workbench_profiles.load_profiles(self.roms)), 2)
+        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True):
+            window.delete_profile()
+        self.assertEqual([item.name for item in workbench_profiles.load_profiles(self.roms)], ["A"])
+        self.assertIsNone(panel.profile)
+        window._p_key()
+        window._p_key()  # after the last one the whole golden copy again
+        self.assertIsNone(panel.profile)
+
+    def test_b_exports_the_chosen_profile_into_its_own_folder(self):
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("Snes", "batocera", platforms=["snes"]))
+        window = self.page()
+        window.choose_profile(0)
+        with mock.patch.object(window, "ask", side_effect=[True]) as ask,                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            window._export_key()
+            self.finish(window)
+            self.finish(window)
+        self.assertEqual(ask.call_count, 1)  # no device to choose: the profile has one
+        self.assertIn("exported", info.call_args.args[1])
+        target = self.repository.folder / "Targets" / "Batocera" / "Snes"
+        files = sorted(path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file())
+        self.assertIn("roms/snes/Game (USA).sfc", files)
+        self.assertFalse([name for name in files if "/nes/" in name])
+
+    def test_the_folder_view_greys_what_the_profile_leaves_out(self):
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("Snes", "batocera", platforms=["snes"]))
+        window = self.page()
+        window.choose_profile(0)
+        window.golden_panel.tree.selection_set("nes")
+        window.golden_panel.open()
+        text = window.info_panel.text.get("1.0", "end")
+        self.assertIn("Title (USA).nes  · 1 media  — not in the profile: platform", text)
+
+
 class GoldenViewTerminalTests(OverviewTerminalBase):
 
     async def test_g_shows_the_golden_copy_and_esc_goes_back(self):
@@ -11237,6 +11338,92 @@ class GoldenViewTerminalTests(OverviewTerminalBase):
             await pilot.press("g")  # back to the overview
             await pilot.pause()
             self.assertTrue(app.overview_open())
+
+
+class ProfilePageTerminalTests(OverviewTerminalBase):
+    """Merkliste 8 in the terminal: profiles on the golden copy's page (p, +, e, Del, b)."""
+
+    async def golden_page(self, app, pilot):
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        await self.settle(app, pilot)
+        await pilot.press("g")
+        await pilot.pause()
+        self.assertIsInstance(app.screen, self.tui.GoldenOverviewScreen)
+        return app.screen
+
+    def taken(self, page, folder):
+        table = page.query_one("#golden-table")
+        return str(table.get_cell(folder, "taken")).strip()
+
+    async def test_plus_makes_a_profile_p_chooses_e_edits_and_del_deletes(self):
+        import workbench_profiles
+        from textual.widgets import Input, SelectionList
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            page = await self.golden_page(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.ProfileScreen)
+            app.screen.query_one("#profile-name", Input).value = "Only snes"
+            app.screen.query_one("#profile-platforms", SelectionList).select("snes")
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            self.assertEqual(page.profile.name, "Only snes")
+            self.assertEqual((self.taken(page, "nes"), self.taken(page, "snes")), ("0 of 1", "1 of 1"))
+            self.assertIn("Profile Only snes", str(page.query_one("#golden-summary").render()))
+            await pilot.press("p")  # after the last one the whole golden copy again
+            await pilot.pause()
+            self.assertIsNone(page.profile)
+            await pilot.press("e")  # no profile chosen: nothing to edit
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            await pilot.press("p")
+            await pilot.press("e")
+            await pilot.pause()
+            app.screen.query_one("#profile-year-to", Input).value = "nineteen"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)  # no year: the form stays
+            self.assertIn("is no year", str(app.screen.query_one("#question-text").render()))
+            app.screen.query_one("#answer-0").press()
+            await pilot.pause()
+            app.screen.query_one("#profile-year-to", Input).value = "1990"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].year_to, 1990)
+            await pilot.press("delete")
+            await pilot.pause()
+            app.screen.query_one("#answer-0").press()  # yes
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            self.assertEqual(workbench_profiles.load_profiles(self.roms), [])
+            self.assertIsNone(page.profile)
+
+    async def test_b_exports_the_chosen_profile(self):
+        import workbench_profiles
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("Snes", "batocera",
+                                                                                  platforms=["snes"]))
+            page = await self.golden_page(app, pilot)
+            await pilot.press("p")
+            await pilot.press("b")  # no device asked: the profile has one
+            await self.settle(app, pilot)
+            self.assertIn("Export for Knulli / Batocera", str(app.screen.query_one("#question-text").render()))
+            app.screen.query_one("#answer-0").press()
+            await self.settle(app, pilot)
+            await self.settle(app, pilot)
+            self.assertIn("file(s) exported", str(app.screen.query_one("#question-text").render()))
+        target = self.repository.folder / "Targets" / "Batocera" / "Snes"
+        self.assertTrue((target / "roms" / "snes" / "Game (USA).sfc").is_file())
+        self.assertFalse((target / "roms" / "nes").exists())
 
 
 class FrontendHelperFileTests(OverviewWindowBase):

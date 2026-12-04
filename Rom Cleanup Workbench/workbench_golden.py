@@ -580,10 +580,12 @@ def golden_states(root: Path, config, rows) -> dict[str, str]:
 
 # The view of the golden copy (g in the overview) --------------------------------------------------------
 
-def golden_view(root: Path, platform: str, state: str | None = None) -> tuple[str, str, list, Path | None]:
+def golden_view(root: Path, platform: str, state: str | None = None,
+                selection=None) -> tuple[str, str, list, Path | None]:
     """What the golden copy holds for a platform of the overview (with the folders that go into it):
-    (title, subtitle, blocks of workbench_view, its folder in the golden copy or None). Reads the database's
-    list of the golden copy's files and its gamelist.xml; changes nothing."""
+    (title, subtitle, blocks of workbench_view, its folder in the golden copy or None). With a profile's
+    selection (workbench_profiles.select), the files it leaves out are grey, with the reason. Reads the
+    database's list of the golden copy's files and its gamelist.xml; changes nothing."""
     import xml.etree.ElementTree as ET
 
     from translations import tr
@@ -600,6 +602,11 @@ def golden_view(root: Path, platform: str, state: str | None = None) -> tuple[st
     if golden is None or not names:
         return title, "", [("note", tr("golden.view.none", platform=platform))], None
     blocks: list = []
+    left_out = {}  # (golden folder, file) -> why the profile does not take it
+    for choice in (selection.choices if selection is not None else []):
+        if choice.reason:
+            for relative in choice.files:
+                left_out[(choice.folder, relative)] = choice.reason
     for name in names:
         folder = golden / name
         own = {path: values for path, values in files.items() if path.split("/", 1)[0] == name}
@@ -638,7 +645,11 @@ def golden_view(root: Path, platform: str, state: str | None = None) -> tuple[st
                 line += "  " + tr("golden.view.from", source=games[path][0])
             if media_of.get(relative):
                 line += "  · " + tr("golden.view.media_count", count=media_of[relative])
-            blocks.append(("line", line))
+            reason = left_out.get((name, relative))
+            if reason:
+                blocks.append(("note", f"{line}  — {tr(f'profile.reason.{reason}')}"))
+            else:
+                blocks.append(("line", line))
     subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)
     return title, subtitle, blocks, golden / names[0]
 

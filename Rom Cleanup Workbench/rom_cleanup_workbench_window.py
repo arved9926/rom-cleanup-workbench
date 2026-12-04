@@ -554,62 +554,126 @@ class KeysPanel:
 
 
 class GoldenPanel:
-    """g in the overview: the golden copy, one row per folder, in yellow; Enter shows a folder's files, o opens
-    its folder in Explorer, g or Esc go back to the overview."""
+    """g in the overview: the golden copy, one row per folder, in yellow; with a profile chosen, what it takes from
+    each folder. Enter shows a folder's files, o opens it, p chooses the next profile, + new, e edit, Del delete,
+    b export; g or Esc go back to the overview."""
 
-    _COLUMNS = ("sources", "games", "size", "media", "gamelist", "state")
+    _COLUMNS = ("sources", "taken", "games", "size", "media", "gamelist", "state")
     _NUMERIC = ("games", "size", "media")
 
-    def __init__(self, window: "ReviewWindow", rows, golden: Path):
+    def __init__(self, window: "ReviewWindow", rows, golden: Path, profiles):
+        from workbench_export import backend_label
+
         self.window = window
         self.rows = {row.name: row for row in rows}
         self.golden = golden
+        self.profiles = list(profiles)
+        self.profile = None  # the profile chosen; None: the whole golden copy
+        self.selection = None
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(1, weight=1)
+        frame.rowconfigure(2, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         ttk.Label(heading, text=tr("golden.overview.title"), font=window.bold_font,
                   foreground=_CHANGED_TEXT).pack(side="left")
         ttk.Label(heading, text=str(golden), foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
-        # The keys on a line of their own: next to a long path they were cut off.
-        ttk.Label(frame, text=tr("golden.overview.hint"), foreground=_LIGHT_GRAY).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        controls = ttk.Frame(frame)
+        controls.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        ttk.Label(controls, text=tr("profile.label")).pack(side="left", padx=(0, 8))
+        self.choice = ttk.Combobox(controls, state="readonly", width=32)
+        self.choice.pack(side="left")
+        self.choice.bind("<<ComboboxSelected>>", lambda _event: window.choose_profile(
+            self.choice.current() - 1 if self.choice.current() > 0 else None))
+        for key, command in (("profile.new", window.new_profile), ("profile.edit", window.edit_profile),
+                             ("profile.delete", window.delete_profile), ("profile.export", window.export_profile)):
+            ttk.Button(controls, text=tr(key), command=command).pack(side="left", padx=(8, 0))
+        self._backend_label = backend_label
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
         tree.heading("#0", text=tr("golden.overview.folder"), anchor="w")
         font = tkfont.nametofont("TkDefaultFont")
         widest = max([font.measure(tr("golden.overview.folder"))] + [font.measure(row.name) for row in rows])
         tree.column("#0", width=widest + 40, stretch=False)
+        sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "state": tr("overview.golden.outdated"),
+                  "taken": tr("profile.taken_value", taken="99,999", total="99,999")}
         for column in self._COLUMNS:
             numeric = column in self._NUMERIC
-            anchor = "e" if numeric else "center" if column == "gamelist" else "w"
-            tree.heading(column, text=tr(f"golden.overview.{column}"), anchor=anchor)
-            # each column as wide as its heading or a long value, with room on either side
-            sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "state": tr("overview.golden.outdated")}
-            width = max(font.measure(tr(f"golden.overview.{column}")), font.measure(sample.get(column, ""))) + 32
-            tree.column(column, width=max(width, 200) if column == "sources" else width,
-                        anchor=anchor, stretch=column == "sources")
+            anchor = "e" if numeric or column == "taken" else "center" if column == "gamelist" else "w"
+            title = tr("profile.taken") if column == "taken" else tr(f"golden.overview.{column}")
+            tree.heading(column, text=title, anchor=anchor)
+            width = max(font.measure(title), font.measure(sample.get(column, ""))) + 32
+            tree.column(column, width=max(width, 200) if column == "sources" else width, anchor=anchor,
+                        stretch=column == "sources")
         tree.tag_configure("total", font=window.bold_font)
         tree.tag_configure("outdated", foreground=_CHANGED_TEXT)
-        tree.grid(row=1, column=0, sticky="nsew")
+        tree.tag_configure("out", foreground=_LINE_COLOR)  # the profile takes nothing from it
+        tree.grid(row=2, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-        scrollbar.grid(row=1, column=1, sticky="ns")
+        scrollbar.grid(row=2, column=1, sticky="ns")
         tree.configure(yscrollcommand=scrollbar.set)
-        from workbench_golden import megabytes
-
-        for row in rows:
-            tree.insert("", "end", row.name, text=row.name, tags=("outdated",) if row.state == "outdated" else (),
-                        values=(", ".join(row.sources), _count(row.games), megabytes(row.size), _count(row.media),
-                                tr("golden.overview.yes") if row.gamelist else "–",
-                                tr(f"overview.golden.{row.state}") if row.state else ""))
-        tree.insert("", "end", "*total*", text=tr("overview.total"), tags=("total",),
-                    values=("", _count(sum(row.games for row in rows)), megabytes(sum(row.size for row in rows)),
-                            _count(sum(row.media for row in rows)), "", ""))
+        self.summary = ttk.Label(frame, text="", foreground=_CHANGED_TEXT, font=window.bold_font)
+        self.summary.grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        # The keys on a line of their own: next to a long path they were cut off.
+        ttk.Label(frame, text=tr("golden.overview.hint"), foreground=_LIGHT_GRAY).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(frame, text=tr("profile.hint"), foreground=_LIGHT_GRAY).grid(
+            row=5, column=0, columnspan=2, sticky="w")
         tree.bind("<Return>", lambda _event: self.open() or "break")
         tree.bind("<Double-Button-1>", lambda _event: self.open() or "break")
+        self.fill_choice()
+        self.show(None)
         if rows:
             tree.selection_set(rows[0].name)
             tree.focus(rows[0].name)
+
+    def fill_choice(self) -> None:
+        self.choice.configure(values=[tr("profile.whole"), *(profile.name for profile in self.profiles)])
+        index = self.profiles.index(self.profile) + 1 if self.profile in self.profiles else 0
+        self.choice.current(index)
+
+    def show(self, selection) -> None:
+        """The rows, with what the chosen profile takes from each folder (selection), or the whole golden copy."""
+        from workbench_golden import megabytes
+
+        self.selection = selection
+        tree = self.tree
+        chosen = tree.selection()
+        tree.delete(*tree.get_children())
+        tree.configure(displaycolumns=self._COLUMNS if selection is not None else
+                       tuple(column for column in self._COLUMNS if column != "taken"))
+        by_folder = selection.by_folder() if selection is not None else {}
+        for row in self.rows.values():
+            tags = ("outdated",) if row.state == "outdated" else ()
+            taken = ""
+            size = megabytes(row.size)
+            if selection is not None:
+                games_taken, games, size_taken = by_folder.get(row.name, (0, 0, 0))
+                taken = tr("profile.taken_value", taken=_count(games_taken), total=_count(games))
+                size = megabytes(size_taken)
+                if not games_taken:
+                    tags = ("out",)
+            tree.insert("", "end", row.name, text=row.name, tags=tags,
+                        values=(", ".join(row.sources), taken, _count(row.games), size, _count(row.media),
+                                tr("golden.overview.yes") if row.gamelist else "–",
+                                tr(f"overview.golden.{row.state}") if row.state else ""))
+        rows = list(self.rows.values())
+        total_size = selection.size() if selection is not None else sum(row.size for row in rows)
+        taken_total = len(selection.taken()) if selection is not None else ""
+        tree.insert("", "end", "*total*", text=tr("overview.total"), tags=("total",),
+                    values=("", _count(taken_total) if selection is not None else "", _count(sum(row.games for row in rows)),
+                            megabytes(total_size), _count(sum(row.media for row in rows)), "", ""))
+        if selection is not None:
+            profile = selection.profile
+            limit = tr("profile.limit", max=megabytes(profile.max_bytes)) if profile.max_bytes else ""
+            self.summary.configure(text=tr("profile.summary", name=profile.name,
+                                           device=self._backend_label(profile.backend), games=len(selection.taken()),
+                                           size=megabytes(selection.size()), limit=limit))
+        else:
+            self.summary.configure(text="")
+        for item in chosen:
+            if tree.exists(item):
+                tree.selection_set(item)
+                tree.focus(item)
 
     def selected(self):
         selection = self.tree.selection()
@@ -619,6 +683,115 @@ class GoldenPanel:
         row = self.selected()
         if row is not None:
             self.window.open_golden_view(row.platform, row.state)
+
+
+class ProfileForm:
+    """A profile's form in place of the golden copy's rows: name, device, platforms, console years, genres and
+    a size; Save (Ctrl+S) or Cancel (Esc)."""
+
+    def __init__(self, window: "ReviewWindow", profile, folders: list[str]):
+        from workbench_export import backend_label
+        from workbench_genres import genre_name
+        from workbench_platforms import BACKENDS
+        from workbench_profiles import genre_items
+
+        self.window = window
+        self.old_name = profile.name if profile is not None else None
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        frame.columnconfigure(1, weight=1)
+        frame.columnconfigure(3, weight=1)
+        frame.rowconfigure(4, weight=1)
+        title = tr("profile.form_edit", name=profile.name) if profile is not None else tr("profile.form_new")
+        ttk.Label(frame, text=title, font=window.bold_font, foreground=_CHANGED_TEXT).grid(
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
+        self.name = tk.StringVar(frame, profile.name if profile is not None else "")
+        fields = ttk.Frame(frame)  # before the device's list: made later, the frame would hide it
+        fields.grid(row=1, column=0, columnspan=4, sticky="ew")
+        self.backends = list(BACKENDS)
+        self.backend = ttk.Combobox(fields, width=30, state="readonly", values=[backend_label(name) for name in self.backends])
+        self.backend.current(self.backends.index(profile.backend) if profile is not None and profile.backend
+                             in self.backends else 0)
+        self.year_from = tk.StringVar(frame, str(profile.year_from) if profile is not None and profile.year_from else "")
+        self.year_to = tk.StringVar(frame, str(profile.year_to) if profile is not None and profile.year_to else "")
+        size = profile.max_bytes / 1024 ** 3 if profile is not None and profile.max_bytes else None
+        self.size = tk.StringVar(frame, f"{size:g}" if size else "")
+        entries = []
+        for row, (label, widget) in enumerate((
+                ("profile.field.name", ttk.Entry(fields, textvariable=self.name, width=32)),
+                ("profile.field.backend", self.backend))):
+            ttk.Label(fields, text=tr(label)).grid(row=row, column=0, sticky="w", pady=3)
+            widget.grid(row=row, column=1, sticky="w", padx=(12, 0), pady=3)
+            entries.append(widget)
+        years = ttk.Frame(fields)
+        ttk.Label(fields, text=tr("profile.field.years")).grid(row=2, column=0, sticky="w", pady=3)
+        years.grid(row=2, column=1, sticky="w", padx=(12, 0), pady=3)
+        for variable in (self.year_from, self.year_to):
+            entry = ttk.Entry(years, textvariable=variable, width=8)
+            entry.pack(side="left", padx=(0, 8))
+            entries.append(entry)
+        ttk.Label(fields, text=tr("profile.field.size")).grid(row=3, column=0, sticky="w", pady=3)
+        size_entry = ttk.Entry(fields, textvariable=self.size, width=10)
+        size_entry.grid(row=3, column=1, sticky="w", padx=(12, 0), pady=3)
+        entries.append(size_entry)
+        for widget in entries:  # what is typed stays text: the window's keys do not act here
+            widget.bindtags((str(widget), widget.winfo_class(), "all"))
+            widget.bind("<Escape>", lambda _event: window.close_profile_form() or "break")
+            widget.bind("<Control-s>", lambda _event: window.save_profile() or "break")
+        ttk.Label(frame, text=tr("profile.field.platforms")).grid(row=3, column=0, columnspan=2, sticky="w",
+                                                                    pady=(10, 4))
+        ttk.Label(frame, text=tr("profile.field.genres"), wraplength=520).grid(row=3, column=2, columnspan=2, sticky="w",
+                                                                 pady=(10, 4), padx=(16, 0))
+        self.platforms = self._check_tree(frame, 4, 0, [(name, name, "") for name in folders],
+                                          {name.casefold() for name in (profile.platforms if profile else [])})
+        items = [(str(number), genre_name(number), str(main) if main else "") for number, main in genre_items()]
+        self.genres = self._check_tree(frame, 4, 2, items, {str(number) for number in (profile.genres if profile else [])})
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=5, column=0, columnspan=4, sticky="e", pady=(10, 0))
+        ttk.Button(buttons, text=tr("profile.save"), command=window.save_profile).pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text=tr("settings.cancel"), command=window.close_profile_form).pack(side="left")
+        entries[0].focus_set()
+
+    def _check_tree(self, frame, row: int, column: int, items, checked: set):
+        """A list with a check mark per entry: a click or Space ticks or unticks it."""
+        tree = ttk.Treeview(frame, show="tree", selectmode="browse", height=12)
+        tree.grid(row=row, column=column, sticky="nsew", padx=(16, 0) if column else (0, 0))
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=row, column=column + 1, sticky="nsw")
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.checked = set()
+        tree.names = {}
+        for key, name, parent in items:
+            tree.names[key] = name
+            tree.insert(parent, "end", key, text=name, open=False)
+            if key.casefold() in checked or key in checked:
+                tree.checked.add(key)
+            self._mark(tree, key)
+
+        def toggle(_event=None) -> str:
+            item = tree.focus()
+            if item:
+                tree.checked.symmetric_difference_update({item})
+                self._mark(tree, item)
+            return "break"
+
+        tree.bind("<space>", toggle)
+        tree.bind("<ButtonRelease-1>", lambda event: toggle() if tree.identify_element(event.x, event.y) != "Treeitem.indicator"
+                  and tree.identify_row(event.y) else None)
+        tree.bind("<Escape>", lambda _event: self.window.close_profile_form() or "break")
+        tree.bindtags((str(tree), tree.winfo_class(), "all"))
+        return tree
+
+    @staticmethod
+    def _mark(tree, item: str) -> None:
+        tree.item(item, text=("☑ " if item in tree.checked else "☐ ") + tree.names[item])
+
+    def profile(self):
+        """The profile as filled in; ValueError with a message for the user if a value is wrong."""
+        from workbench_profiles import profile_from_form
+
+        return profile_from_form(self.name.get(), self.backends[self.backend.current()], self.platforms.checked,
+                                 self.year_from.get(), self.year_to.get(), self.size.get(),
+                                 self.genres.checked)
 
 
 class InfoPanel:
@@ -1197,6 +1370,7 @@ class ReviewWindow:
         self.keys_panel = None  # all keys, on F1 or ?
         self.info_panel = None  # the game view (i) or the gamelist report (g)
         self.golden_panel = None  # g in the overview: the golden copy, one row per folder
+        self.profile_form = None  # a profile's form on the golden copy's page
         self.edit_panel = None  # the form for a game's information (e in the game view)
         self._game_info = {}  # rom -> what the database knows about it (gamelist.xml, media)
         self.list_sort = load_list_sort(settings_path)  # "name" or "genre" (a click on the heading)
@@ -1992,7 +2166,7 @@ class ReviewWindow:
             "x": self.demote_selected, "k": self.promote_selected, "s": self.toggle_settings,
             "f": self.choose_directory, "r": self.reanalyze, "c": self.show_credits, "q": self._quit_key,
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
-            "n": self._no_games_key, "g": self._g_key, "o": self._open_golden_folder,
+            "n": self._no_games_key, "g": self._g_key, "o": self._open_golden_folder, "p": self._p_key,
             "e": self._edit_key, "z": self.toggle_compact,
             "j": self._merge_key, "i": self._enrich_key, "t": self._system_key, "v": self._normalize_key,
             "b": self._export_key,
@@ -2008,6 +2182,9 @@ class ReviewWindow:
         self.root.bind("<Return>", lambda _event: self._enter_key())
         self.root.bind("<KP_Enter>", lambda _event: self._enter_key())
         self.root.bind("<F12>", lambda _event: None if self._overview_key_waits() else self.confirm_delete())
+        for key in ("<plus>", "<KP_Add>", "<Insert>"):  # on the golden copy's page: a new profile
+            self.root.bind(key, lambda _event: self.new_profile())
+        self.root.bind("<Delete>", lambda _event: self.delete_profile())
         self.root.bind("<F2>", lambda _event: None if self._overview_key_waits() else self._rename_key())
         self.root.bind("<slash>", lambda _event: self.focus_search())
         self.root.bind("<KP_Divide>", lambda _event: self.focus_search())
@@ -2083,20 +2260,131 @@ class ReviewWindow:
 
     def open_golden(self) -> None:
         """The golden copy in place of the overview: one row per folder, with where it came from, its game files,
-        size, media, gamelist.xml and state."""
+        size, media, gamelist.xml and state; above it the profile chosen."""
         from workbench_golden import golden_folder, golden_overview
+        from workbench_profiles import load_profiles
 
         panel = self.overview_panel
         states = {folder: row.golden for folder, row in panel.rows.items() if getattr(row, "golden", None)}
         root = self.collection_root
-        rows = self._wait_for(lambda: golden_overview(root, states))
-        golden = self.golden_panel = GoldenPanel(self, rows, golden_folder(root))
+        rows, profiles = self._wait_for(lambda: (golden_overview(root, states), load_profiles(root)))
+        golden = self.golden_panel = GoldenPanel(self, rows, golden_folder(root), profiles)
         panel.frame.pack_forget()  # comes back when the golden copy closes
         golden.frame.pack(fill="both", expand=True)
         self._refresh_locks()
         golden.tree.focus_set()
         if not rows:
             self.status.set(tr("golden.overview.empty"))
+
+    def choose_profile(self, index: int | None) -> None:
+        """The profile at index of the page's list (None: the whole golden copy): the rows show what it takes."""
+        from workbench_profiles import select
+
+        panel = self.golden_panel
+        if panel is None:
+            return
+        panel.profile = panel.profiles[index] if index is not None and index < len(panel.profiles) else None
+        profile, root = panel.profile, self.collection_root
+        selection = self._wait_for(lambda: select(root, profile)) if profile is not None else None
+        panel.fill_choice()
+        panel.show(selection)
+        panel.tree.focus_set()
+
+    def _p_key(self) -> None:
+        """p on the golden copy's page: the next profile (after the last one the whole golden copy again)."""
+        panel = self.golden_panel
+        if panel is None or self.info_panel is not None or self.profile_form is not None or self._busy:
+            return
+        index = panel.profiles.index(panel.profile) + 1 if panel.profile in panel.profiles else 0
+        self.choose_profile(index if index < len(panel.profiles) else None)
+
+    def _golden_page_free(self) -> bool:
+        return (self.golden_panel is not None and self.info_panel is None and self.profile_form is None
+                and not self._questions and self._busy is None)
+
+    def new_profile(self) -> None:
+        if self._golden_page_free():
+            self._open_profile_form(None)
+
+    def edit_profile(self) -> None:
+        if not self._golden_page_free():
+            return
+        if self.golden_panel.profile is None:
+            self.status.set(tr("profile.none_chosen"))
+            return
+        self._open_profile_form(self.golden_panel.profile)
+
+    def _open_profile_form(self, profile) -> None:
+        panel = self.golden_panel
+        form = self.profile_form = ProfileForm(self, profile, list(panel.rows))
+        panel.frame.pack_forget()
+        form.frame.pack(fill="both", expand=True)
+        self._refresh_locks()
+
+    def close_profile_form(self) -> None:
+        if self.profile_form is None:
+            return
+        self.profile_form.frame.destroy()
+        self.profile_form = None
+        if self.golden_panel is not None:
+            self.golden_panel.frame.pack(fill="both", expand=True)
+            self.golden_panel.tree.focus_set()
+        self._refresh_locks()
+
+    def save_profile(self) -> None:
+        """Save in the profile's form: stored, and the page shows what it takes."""
+        from workbench_profiles import load_profiles, save_profile
+
+        form = self.profile_form
+        if form is None:
+            return
+        try:
+            profile = form.profile()
+            save_profile(self.collection_root, profile, old_name=form.old_name)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("profile.label").rstrip(": "), str(error), parent=self.root)
+            return
+        self.close_profile_form()
+        panel = self.golden_panel
+        panel.profiles = load_profiles(self.collection_root)
+        names = [item.name for item in panel.profiles]
+        self.choose_profile(names.index(profile.name) if profile.name in names else None)
+        self.status.set(tr("profile.saved", name=profile.name))
+
+    def delete_profile(self) -> None:
+        from workbench_profiles import delete_profile, load_profiles
+
+        if not self._golden_page_free():
+            return
+        panel = self.golden_panel
+        if panel.profile is None:
+            self.status.set(tr("profile.none_chosen"))
+            return
+        name = panel.profile.name
+        if not messagebox.askyesno(tr("profile.delete"), tr("profile.delete_question", name=name), default="no",
+                                   parent=self.root):
+            return
+        delete_profile(self.collection_root, name)
+        panel.profiles = load_profiles(self.collection_root)
+        self.choose_profile(None)
+        self.status.set(tr("profile.deleted", name=name))
+
+    def export_profile(self) -> None:
+        """b or Export... on the golden copy's page: the profile chosen into Targets/<device>/<profile>; with the
+        whole golden copy the device is asked, as b in the overview does."""
+        from workbench_platforms import BACKENDS
+
+        if not self._golden_page_free():
+            return
+        profile = self.golden_panel.profile
+        if profile is not None:
+            self.export_to(profile.backend, profile=profile)
+            return
+        backend = self.ask("question", tr("export.title"), tr("export.choose_backend"),
+                           (*((f"export.backend.{name}", name) for name in BACKENDS), ("settings.cancel", None)),
+                           BACKENDS[0])
+        if backend is not None:
+            self.export_to(backend)
 
     def close_golden(self) -> None:
         if self.golden_panel is None:
@@ -2113,8 +2401,9 @@ class ReviewWindow:
         media; g or Esc lead back to the rows."""
         from workbench_golden import golden_view
 
+        selection = self.golden_panel.selection if self.golden_panel is not None else None
         title, subtitle, blocks, golden = self._wait_for(
-            lambda: golden_view(self.collection_root, platform, state))
+            lambda: golden_view(self.collection_root, platform, state, selection))
         info = self.info_panel = InfoPanel(self, "golden", title, subtitle, blocks)
         info.folder = golden
         if self.golden_panel is not None:
@@ -2278,7 +2567,10 @@ class ReviewWindow:
             self.toggle_game_view()
 
     def _edit_key(self) -> None:
-        """e in the game view: the form for the game's information."""
+        """e in the game view: the form for the game's information; on the golden copy's page: the profile's."""
+        if self._golden_page_free():
+            self.edit_profile()
+            return
         if (self.info_panel is not None and self.info_panel.kind == "game" and not self._questions
                 and self.keys_panel is None):
             self.open_edit()
@@ -3132,10 +3424,15 @@ class ReviewWindow:
         self.status.set(message)
 
     def _export_key(self) -> None:
-        """b or Export... in the overview: the target system, then the dry run asks."""
+        """b or Export... in the overview: the target system, then the dry run asks; on the golden copy's page the
+        profile chosen."""
         from workbench_platforms import BACKENDS
 
         from workbench_golden import golden_built, golden_folder
+
+        if self._golden_page_free():
+            self.export_profile()
+            return
 
         if not self._overview_keys_work() or self._batch is not None or self._busy is not None:
             return
@@ -3151,7 +3448,7 @@ class ReviewWindow:
             return
         self.export_to(backend)
 
-    def export_to(self, backend: str, asked: bool = False) -> None:
+    def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
         from workbench_export import export_plan, run_export
@@ -3181,7 +3478,8 @@ class ReviewWindow:
                     return
                 if answer == "update":
                     self._in_background(lambda report: run_golden(golden_plan(root, config, scan=True), report),
-                                        lambda _outcome, error: self.export_to(backend, asked=True) if error is None
+                                        lambda _outcome, error: self.export_to(backend, asked=True, profile=profile)
+                                        if error is None
                                         else messagebox.showerror(title, error, parent=self.root), writing=True,
                                         banner=tr("golden.patience"))
                     return
@@ -3208,7 +3506,7 @@ class ReviewWindow:
                     messagebox.showinfo(title, message, parent=self.root)
                 self.status.set(message.split("\n")[0])
 
-        self._in_background(lambda report: export_plan(root, backend, config, report), planned,
+        self._in_background(lambda report: export_plan(root, backend, config, report, profile=profile), planned,
                             banner=tr("export.patience"))
 
     def _normalize_key(self) -> None:
@@ -3493,6 +3791,8 @@ class ReviewWindow:
             self.close_edit()
         elif self.info_panel is not None:
             self.close_info()
+        elif self.profile_form is not None:
+            self.close_profile_form()
         elif self.golden_panel is not None:
             self.close_golden()
         elif self.folder_panel is not None:

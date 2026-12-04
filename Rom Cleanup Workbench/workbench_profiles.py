@@ -95,6 +95,44 @@ def name_problem(name: str) -> str | None:
     return None
 
 
+def profile_from_form(name: str, backend: str, platforms, year_from: str, year_to: str, size_gb: str,
+                      genres) -> Profile:
+    """The profile as a form (window or terminal) has it filled in: years and size as typed. ValueError with a
+    message for the user if a value is wrong."""
+    from translations import tr
+
+    problem = name_problem(name)
+    if problem:
+        raise ValueError(problem)
+    years = []
+    for text in (year_from.strip(), year_to.strip()):
+        if text and not (text.isdigit() and 1950 <= int(text) <= 2100):
+            raise ValueError(tr("profile.year_invalid", value=text))
+        years.append(int(text) if text else None)
+    size_text = size_gb.strip().replace(",", ".")
+    try:
+        size = float(size_text) if size_text else None
+    except ValueError:
+        raise ValueError(tr("profile.size_invalid", value=size_text)) from None
+    if size is not None and size <= 0:
+        raise ValueError(tr("profile.size_invalid", value=size_text))
+    return Profile(name.strip(), backend, platforms=sorted(platforms, key=str.casefold), year_from=years[0],
+                   year_to=years[1], genres=sorted(int(number) for number in genres),
+                   max_bytes=int(size * 1024 ** 3) if size else None)
+
+
+def genre_items() -> list[tuple[int, int | None]]:
+    """The genres for a form: (number, its main genre or None), each main genre followed by its sub genres."""
+    from workbench_genres import GENRES
+
+    items = []
+    for number in GENRES:
+        if number and number & 0xFF == 0:
+            items.append((number, None))
+            items += [(sub, number) for sub in GENRES if sub & 0xFF00 == number and sub & 0xFF]
+    return items
+
+
 def load_profiles(root: Path) -> list[Profile]:
     from workbench_db import Collection
 
