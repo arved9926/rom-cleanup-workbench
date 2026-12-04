@@ -1440,18 +1440,27 @@ class GoldenScreen(InfoScreen):
 
 class GoldenOverviewScreen(Screen):
     """g in the overview: the golden copy in yellow, one row per folder (where it came from, game files, size,
-    media, gamelist.xml, state); Enter shows a folder's files, o opens it, g, q or Esc go back."""
+    media, gamelist.xml, state); Enter shows a folder's files, o opens it, g, q or Esc go back. The target
+    profiles live here: p chooses one (the rows then show what it takes), + makes one, e edits it, Del deletes
+    it, b exports it."""
 
     BINDINGS = [Binding("escape,q,Q,g,G", "close", show=False), Binding("enter", "open", show=False, priority=True),
-                Binding("o,O", "open_folder", show=False)]
-    COLUMNS = ("folder", "sources", "games", "size", "media", "gamelist", "state")
+                Binding("o,O", "open_folder", show=False), Binding("p,P", "next_profile", show=False),
+                Binding("plus,insert", "new_profile", show=False), Binding("e,E", "edit_profile", show=False),
+                Binding("delete", "delete_profile", show=False), Binding("b,B", "export", show=False)]
+    COLUMNS = ("folder", "sources", "taken", "games", "size", "media", "gamelist", "state")
     TOTAL = "*total*"
 
     def __init__(self, root, rows, golden):
+        from workbench_profiles import load_profiles
+
         super().__init__()
         self.root_folder = root
         self.rows = {row.name: row for row in rows}
         self.golden = golden
+        self.profiles = load_profiles(root)
+        self.profile = None  # None: the whole golden copy
+        self.selection = None  # what the profile takes (workbench_profiles.select)
 
     def _yellow(self) -> str:
         return "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
@@ -1463,30 +1472,66 @@ class GoldenOverviewScreen(Screen):
             yield Static(head, id="keys-title")
             yield Static(tr("golden.overview.hint"), id="keys-hint", markup=False)
         yield DataTable(id="golden-table", cursor_type="row", zebra_stripes=False)
+        yield Static("", id="golden-summary")
+        yield Static(tr("profile.hint"), id="golden-profile-hint", markup=False)
 
     def on_mount(self) -> None:
+        self.fill()
+        self.query_one("#golden-table", DataTable).focus()
+        if not self.rows:
+            self.app.notify(tr("golden.overview.empty"), timeout=6)
+
+    def fill(self) -> None:
+        """The rows, with what the chosen profile takes from each folder, or the whole golden copy."""
         from workbench_golden import megabytes
+        from workbench_export import backend_label
 
         table = self.query_one("#golden-table", DataTable)
-        for column in self.COLUMNS:
-            table.add_column(tr(f"golden.overview.{column}"), key=column)
+        row = self.selected()
+        table.clear(columns=True)
+        selection = self.selection
+        columns = [column for column in self.COLUMNS if selection is not None or column != "taken"]
+        for column in columns:
+            table.add_column(tr("profile.taken") if column == "taken" else tr(f"golden.overview.{column}"),
+                             key=column)
         yellow = self._yellow()
-        for row in self.rows.values():
-            style = yellow if row.state == "outdated" else ""
-            table.add_row(_padded(row.name, style="bold"), _padded(", ".join(row.sources)),
-                          _padded(str(row.games), justify="right"), _padded(megabytes(row.size), justify="right"),
-                          _padded(str(row.media), justify="right"),
-                          _padded(tr("golden.overview.yes") if row.gamelist else "-"),
-                          _padded(tr(f"overview.golden.{row.state}") if row.state else "", style=style), key=row.name)
+        by_folder = selection.by_folder() if selection is not None else {}
+        for folder in self.rows.values():
+            style = yellow if folder.state == "outdated" else ""
+            size = megabytes(folder.size)
+            cells = {}
+            if selection is not None:
+                games_taken, games, size_taken = by_folder.get(folder.name, (0, 0, 0))
+                cells["taken"] = _padded(tr("profile.taken_value", taken=games_taken, total=games), justify="right")
+                size = megabytes(size_taken)
+                if not games_taken:
+                    style = "#666666"  # the profile takes nothing from it
+            cells.update(folder=_padded(folder.name, style=f"bold {style}".strip()),
+                         sources=_padded(", ".join(folder.sources), style=style),
+                         games=_padded(str(folder.games), justify="right", style=style),
+                         size=_padded(size, justify="right", style=style),
+                         media=_padded(str(folder.media), justify="right", style=style),
+                         gamelist=_padded(tr("golden.overview.yes") if folder.gamelist else "-", style=style),
+                         state=_padded(tr(f"overview.golden.{folder.state}") if folder.state else "", style=style))
+            table.add_row(*(cells[column] for column in columns), key=folder.name)
         rows = list(self.rows.values())
-        table.add_row(_padded(tr("overview.total"), style="bold"), _padded(""),
-                      _padded(str(sum(row.games for row in rows)), justify="right", style="bold"),
-                      _padded(megabytes(sum(row.size for row in rows)), justify="right", style="bold"),
-                      _padded(str(sum(row.media for row in rows)), justify="right", style="bold"),
-                      _padded(""), _padded(""), key=self.TOTAL)
-        table.focus()
-        if not rows:
-            self.app.notify(tr("golden.overview.empty"), timeout=6)
+        total_size = selection.size() if selection is not None else sum(folder.size for folder in rows)
+        totals = {"folder": _padded(tr("overview.total"), style="bold"),
+                  "taken": _padded(str(len(selection.taken())) if selection is not None else "", justify="right",
+                                   style="bold"),
+                  "games": _padded(str(sum(folder.games for folder in rows)), justify="right", style="bold"),
+                  "size": _padded(megabytes(total_size), justify="right", style="bold"),
+                  "media": _padded(str(sum(folder.media for folder in rows)), justify="right", style="bold")}
+        table.add_row(*(totals.get(column, _padded("")) for column in columns), key=self.TOTAL)
+        if row is not None and row.name in self.rows:
+            table.move_cursor(row=table.get_row_index(row.name))
+        summary = ""
+        if selection is not None:
+            profile = selection.profile
+            limit = tr("profile.limit", max=megabytes(profile.max_bytes)) if profile.max_bytes else ""
+            summary = tr("profile.summary", name=profile.name, device=backend_label(profile.backend),
+                         games=len(selection.taken()), size=megabytes(selection.size()), limit=limit)
+        self.query_one("#golden-summary", Static).update(Text(summary, style=f"bold {yellow}"))
 
     def selected(self):
         table = self.query_one("#golden-table", DataTable)
@@ -1495,17 +1540,83 @@ class GoldenOverviewScreen(Screen):
         key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
         return self.rows.get(key)
 
+    def choose_profile(self, index: int | None) -> None:
+        """The profile at index (None: the whole golden copy): the rows show what it takes."""
+        from workbench_profiles import select
+
+        self.profile = self.profiles[index] if index is not None and index < len(self.profiles) else None
+        self.selection = select(self.root_folder, self.profile) if self.profile is not None else None
+        self.fill()
+
+    def _reload(self, name: str | None) -> None:
+        from workbench_profiles import load_profiles
+
+        self.profiles = load_profiles(self.root_folder)
+        names = [profile.name for profile in self.profiles]
+        self.choose_profile(names.index(name) if name in names else None)
+
+    def action_next_profile(self) -> None:
+        """p: the next profile; after the last one the whole golden copy again."""
+        index = self.profiles.index(self.profile) + 1 if self.profile in self.profiles else 0
+        self.choose_profile(index if index < len(self.profiles) else None)
+        self.app.notify(self.profile.name if self.profile is not None else tr("profile.whole"), timeout=3)
+
+    def action_new_profile(self) -> None:
+        self.app.push_screen(ProfileScreen(self.root_folder, None, list(self.rows)), self._profile_saved)
+
+    def action_edit_profile(self) -> None:
+        if self.profile is None:
+            self.app.notify(tr("profile.none_chosen"), timeout=4)
+            return
+        self.app.push_screen(ProfileScreen(self.root_folder, self.profile, list(self.rows)), self._profile_saved)
+
+    def _profile_saved(self, name) -> None:
+        if name is not None:
+            self._reload(name)
+            self.app.notify(tr("profile.saved", name=name), timeout=4)
+
+    def action_delete_profile(self) -> None:
+        from workbench_profiles import delete_profile
+
+        if self.profile is None:
+            self.app.notify(tr("profile.none_chosen"), timeout=4)
+            return
+        name = self.profile.name
+
+        def answered(yes) -> None:
+            if yes:
+                delete_profile(self.root_folder, name)
+                self._reload(None)
+                self.app.notify(tr("profile.deleted", name=name), timeout=4)
+
+        self.app.ask("question", tr("profile.delete"), tr("profile.delete_question", name=name), YES_NO, False,
+                     then=answered)
+
+    def action_export(self) -> None:
+        """b: the profile chosen into Targets/<device>/<profile>; with the whole golden copy the device is asked,
+        as b in the overview does. The export runs in the overview, which shows its progress."""
+        app, profile = self.app, self.profile
+        self.dismiss(None)
+        overview = app.screen
+        if not isinstance(overview, OverviewScreen):
+            return
+        if profile is not None:
+            app.call_after_refresh(app.export_to, profile.backend, profile=profile)
+        else:
+            app.call_after_refresh(overview.action_export)
+
     def action_close(self) -> None:
         self.dismiss(None)
 
     def action_open(self) -> None:
-        """Enter: the files of the highlighted folder, under their names in the golden copy."""
+        """Enter: the files of the highlighted folder, under their names in the golden copy; with a profile the
+        files it leaves out are grey."""
         from workbench_golden import golden_view
 
         row = self.selected()
         if row is None:
             return
-        title, subtitle, blocks, folder = golden_view(self.root_folder, row.platform, row.state)
+        title, subtitle, blocks, folder = golden_view(self.root_folder, row.platform, row.state, self.selection)
         self.app.push_screen(GoldenScreen(title, subtitle, blocks, folder))
 
     def action_open_folder(self) -> None:
@@ -1516,6 +1627,97 @@ class GoldenOverviewScreen(Screen):
         error = open_in_file_manager(folder)
         self.app.notify(tr("golden.view.open_failed", folder=folder, error=error) if error
                         else tr("golden.view.opened", folder=folder), timeout=4)
+
+
+class ProfileScreen(Screen):
+    """A profile's form (+ or e on the golden copy's page): name, device, console years, size, platforms and
+    genres. Ctrl+S saves (the screen returns the name), Esc goes back unsaved (None)."""
+
+    BINDINGS = [Binding("ctrl+s", "save", show=False, priority=True), Binding("escape", "cancel", show=False)]
+
+    def __init__(self, root, profile, folders: list[str]):
+        super().__init__()
+        self.root_folder = root
+        self.profile = profile
+        self.folders = folders
+
+    def compose(self) -> ComposeResult:
+        from textual.widgets import SelectionList
+        from workbench_genres import genre_name
+        from workbench_export import backend_label
+        from workbench_platforms import BACKENDS
+        from workbench_profiles import genre_items
+
+        profile = self.profile
+        title = tr("profile.form_edit", name=profile.name) if profile is not None else tr("profile.form_new")
+        yellow = "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
+        size = profile.max_bytes / 1024 ** 3 if profile is not None and profile.max_bytes else None
+        with Horizontal(id="keys-head"):
+            yield Static(Text(title, style=f"bold {yellow}"), id="keys-title")
+            yield Static(tr("game.edit.tui_hint"), id="keys-hint", markup=False)
+        with Vertical(id="profile-body"):
+            with Horizontal(classes="edit-row"):
+                yield Static(tr("profile.field.name"), classes="profile-label", markup=False)
+                yield Input(profile.name if profile is not None else "", id="profile-name", select_on_focus=False,
+                            compact=True)
+            with Horizontal(classes="edit-row"):
+                yield Static(tr("profile.field.backend"), classes="profile-label", markup=False)
+                backend = profile.backend if profile is not None and profile.backend in BACKENDS else BACKENDS[0]
+                yield Select([(backend_label(name), name) for name in BACKENDS], value=backend, allow_blank=False,
+                             id="profile-backend", compact=True)
+            with Horizontal(classes="edit-row"):
+                yield Static(tr("profile.field.years"), classes="profile-label", markup=False)
+                yield Input(str(profile.year_from) if profile is not None and profile.year_from else "",
+                            id="profile-year-from", classes="profile-short", compact=True)
+                yield Input(str(profile.year_to) if profile is not None and profile.year_to else "",
+                            id="profile-year-to", classes="profile-short", compact=True)
+            with Horizontal(classes="edit-row"):
+                yield Static(tr("profile.field.size"), classes="profile-label", markup=False)
+                yield Input(f"{size:g}" if size else "", id="profile-size", classes="profile-short", compact=True)
+            with Horizontal(id="profile-lists"):
+                with Vertical():
+                    yield Static(tr("profile.field.platforms"), classes="profile-list-label", markup=False)
+                    platforms = {name.casefold() for name in (profile.platforms if profile is not None else [])}
+                    yield SelectionList(*((name, name, name.casefold() in platforms) for name in self.folders),
+                                        id="profile-platforms", compact=True)
+                with Vertical():
+                    yield Static(tr("profile.field.genres"), classes="profile-list-label", markup=False)
+                    genres = set(profile.genres if profile is not None else [])
+                    yield SelectionList(*(((genre_name(number) if main is None else "  " + genre_name(number)),
+                                           number, number in genres) for number, main in genre_items()),
+                                        id="profile-genres", compact=True)
+            with Horizontal(id="edit-buttons"):
+                yield Button(tr("profile.save"), id="profile-save", compact=True)
+                yield Button(tr("settings.cancel"), id="profile-cancel", compact=True)
+
+    def on_mount(self) -> None:
+        self.query_one("#profile-name", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "profile-save":
+            self.action_save()
+        elif event.button.id == "profile-cancel":
+            self.action_cancel()
+
+    def action_save(self) -> None:
+        from textual.widgets import SelectionList
+        from workbench_profiles import profile_from_form, save_profile
+
+        try:
+            profile = profile_from_form(
+                self.query_one("#profile-name", Input).value, self.query_one("#profile-backend", Select).value,
+                self.query_one("#profile-platforms", SelectionList).selected,
+                self.query_one("#profile-year-from", Input).value, self.query_one("#profile-year-to", Input).value,
+                self.query_one("#profile-size", Input).value, self.query_one("#profile-genres", SelectionList).selected)
+            save_profile(self.root_folder, profile, old_name=self.profile.name if self.profile is not None else None)
+        except (OSError, ValueError) as error:
+            self.app.show_message("error", tr("profile.label").rstrip(": "), str(error))
+            return
+        self.dismiss(profile.name)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class EditScreen(Screen):
@@ -1865,6 +2067,15 @@ class WorkbenchApp(App):
     #keys-body { height: 1fr; }
     #info-body { height: 1fr; padding: 0 1; }
     #edit-body { height: 1fr; padding: 0 1; }
+    #golden-summary { height: auto; margin: 1 1 0 1; }
+    #golden-profile-hint { height: auto; margin: 0 1; color: #aaaaaa; }
+    #profile-body { height: 1fr; padding: 0 1; }
+    .profile-label { width: 50; color: #aaaaaa; }
+    .profile-short { width: 10; margin-right: 2; background: #222222; }
+    #profile-lists { height: 1fr; margin-top: 1; }
+    #profile-lists > Vertical { width: 1fr; margin-right: 2; }
+    .profile-list-label { height: auto; color: #aaaaaa; }
+    #profile-lists SelectionList { height: 1fr; background: #111111; }
     .edit-row { height: auto; }
     .edit-row > Input { width: 1fr; background: #222222; }
     .edit-row > TextArea { width: 1fr; height: 4; background: #222222; }
@@ -2962,7 +3173,7 @@ class WorkbenchApp(App):
             scanning=lambda *state: scanning(*state, report)), planned,
             banner=tr("golden.patience"))
 
-    def export_to(self, backend: str, asked: bool = False) -> None:
+    def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
         from workbench_export import ExportOutcome, export_plan, run_export
@@ -2990,11 +3201,12 @@ class WorkbenchApp(App):
                     elif answer == "update":
                         self._in_background(screen, lambda report: run_golden(golden_plan(root, config, scan=True),
                                                                               report),
-                                            lambda _outcome, error: self.export_to(backend, asked=True)
+                                            lambda _outcome, error: self.export_to(backend, asked=True,
+                                                                                   profile=profile)
                                             if error is None else self.show_message("error", title, error),
                                             banner=tr("golden.patience"))
                     else:
-                        self.export_to(backend, asked=True)
+                        self.export_to(backend, asked=True, profile=profile)
 
                 self.ask("question", title, tr("export.outdated", count=len(plan.outdated),
                                                folders=", ".join(plan.outdated)),
@@ -3017,7 +3229,8 @@ class WorkbenchApp(App):
             self.ask("question", title, plan.message(), (("export.go", True), ("settings.cancel", False)), False,
                      then=answered)
 
-        self._in_background(screen, lambda report: export_plan(root, backend, config, report), planned,
+        self._in_background(screen, lambda report: export_plan(root, backend, config, report, profile=profile),
+                            planned,
                             banner=tr("export.patience"))
 
     def _export_finished(self, screen: OverviewScreen, plan, outcome) -> None:
