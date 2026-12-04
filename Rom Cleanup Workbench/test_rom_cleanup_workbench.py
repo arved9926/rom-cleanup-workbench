@@ -9948,8 +9948,8 @@ class KnownWritePathsTests(OverviewWindowBase):
 
 
 class CollectionSubfolderTests(OverviewWindowBase):
-    """Collection subfolders (famicom/# PT-BR #, famicom/top100): part of their platform by themselves, until
-    j leaves one out; a numbering that counts through loses its numbers in the golden copy."""
+    """Collection subfolders (famicom/# PT-BR #, famicom/top100): left out until j integrates them into their
+    platform; a numbering that counts through loses its numbers in the golden copy."""
 
     def setUp(self):
         super().setUp()
@@ -9990,7 +9990,7 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.write("famicom", "FAMICOM/Gradius (Japan).nes", b"gradius")
         self.write("famicom", "FAMICOM/Zanac (Japan).nes", b"zanac")
         self.assertEqual(self.rows()["famicom/FAMICOM"].merged_into, "famicom")
-        self.assertEqual(self.rows()["famicom/top100"].merged_into, "famicom")  # the others as well
+        self.assertIsNone(self.rows()["famicom/top100"].merged_into)  # others stay out
         self.assertEqual(self.rows()["famicom"].state, "not_scanned")  # the new part wants a scan
         workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)  # opening (or r) scans it
         self.assertIn("Gradius (Japan).nes", self.golden())
@@ -9998,44 +9998,42 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertIsNone(self.rows()["famicom/FAMICOM"].merged_into)  # and it stays out
         self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/FAMICOM"), "famicom")  # j: in again
         self.assertEqual(self.rows()["famicom/FAMICOM"].merged_into, "famicom")
-
-    def test_subfolders_are_found_and_go_in_by_themselves(self):
+    def test_subfolders_are_found_and_left_out_at_first(self):
         import workbench_db
 
         self.assertEqual(workbench_db.collection_subfolders(self.roms / "famicom"), ["# PT-BR #", "top100"])
         rows = self.rows()
-        self.assertEqual((rows["famicom/top100"].parent, rows["famicom/top100"].merged_into), ("famicom", "famicom"))
-        self.assertEqual(rows["famicom"].state, "not_scanned")  # the new parts want a scan
+        self.assertEqual((rows["famicom/top100"].parent, rows["famicom/top100"].merged_into), ("famicom", None))
+        self.assertEqual(rows["famicom"].games, 1)
         before = CollectionSnapshot(self.roms)
-        results = workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)  # opening scans them
-        self.assertEqual(self.rows()["famicom"].games, 5)
+        self.assertEqual(self.golden(), ["Contra (Japan).nes"])
+        assert_collection_unchanged(self, before)
+    def test_j_integrates_and_a_numbering_that_counts_through_goes(self):
+        import workbench_db
+
+        before = CollectionSnapshot(self.roms)
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/top100"), "famicom")
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/# PT-BR #"), "famicom")
+        rows = self.rows()
+        self.assertEqual((rows["famicom"].games, rows["famicom/top100"].merged_into), (5, "famicom"))
+        results = workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)
         contra = next(result for result in results if result.title == "Contra")
         self.assertEqual([entry.path.parent.name for entry in contra.marked], ["top100"])  # its own copy stays
         # top100 counts 001, 002, 003: the numbers go; "1943 - The Battle of Midway" keeps its number.
         self.assertEqual(self.golden(), ["1943 - The Battle of Midway (U) (PT-BR).nes", "Abadox (U) (PT-BR).nes",
                                          "Contra (Japan).nes", "Metroid (USA).nes", "Super Mario Bros. 3 (USA).nes"])
         assert_collection_unchanged(self, before)
-
-    def test_j_leaves_a_subfolder_out_and_takes_it_in_again(self):
-        import workbench_db
-
-        self.rows()  # the overview joins them
-        workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)
-        self.assertIsNone(workbench_db.integrate_subfolder(self.roms, "famicom/top100"))  # j: left out
-        self.assertIsNone(self.rows()["famicom/top100"].merged_into)  # and it stays out
+        self.assertIsNone(workbench_db.integrate_subfolder(self.roms, "famicom/top100"))  # j again: left out
         self.assertEqual(self.golden(), ["1943 - The Battle of Midway (U) (PT-BR).nes", "Abadox (U) (PT-BR).nes",
                                          "Contra (Japan).nes"])
-        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/top100"), "famicom")  # j: in again
-        self.assertIn("Metroid (USA).nes", self.golden())
-
     def test_subfolders_follow_their_platform_into_a_merge(self):
         import workbench_db
 
+        workbench_db.integrate_subfolder(self.roms, "famicom/top100")
         workbench_db.plan_merge(self.roms, "famicom", "nes")
         self.assertEqual(self.rows()["famicom/top100"].merged_into, "nes")
         workbench_db.unplan_merge(self.roms, "famicom")
         self.assertEqual(self.rows()["famicom/top100"].merged_into, "famicom")
-
     def test_other_kinds_and_folders_by_initial_join_flat_side_folders_stay_out(self):
         import workbench_db
 
@@ -10052,10 +10050,16 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.write("gb", "backup/gamelist_20200331.xml", b"<gameList/>")
         self.write("gb", "Doom/DOOM.EXE", b"exe")  # an installed game: a game folder, copied as it is
         self.write("gb", "Doom/DOOM1.WAD", b"wad")
+        for folder, names in (("hi", ("a.hi", "b.hi")), ("nvram", ("a.nv", "b.nv"))):
+            (gb / folder).mkdir()
+            for name in names:
+                self.write("gb", f"{folder}/{name}", b"x")
         self.assertEqual(workbench_db.collection_subfolders(gb), ["complete works", "Featured Games"])
         before = CollectionSnapshot(self.roms)
         rows = self.rows()
-        self.assertEqual(rows["gb/complete works"].merged_into, "gb")
+        self.assertIsNone(rows["gb/complete works"].merged_into)  # out until j
+        for key in ("gb/complete works", "gb/Featured Games"):
+            self.assertEqual(workbench_db.integrate_subfolder(self.roms, key), "gb")
         workbench_db.open_platform(self.roms, gb, self.config)
         self.assertEqual(self.rows()["gb"].games, 6)  # Alleyway once, Asteroids, Balloon Kid, three featured
         import workbench_golden
@@ -10081,18 +10085,16 @@ class CollectionSubfolderTests(OverviewWindowBase):
         window.open_folder(self.roms)
         panel = window.overview_panel
         self.assertEqual(panel.tree.parent("famicom/top100"), "famicom")
-        self.assertEqual(panel.tree.item("famicom/top100", "text"), "top100  → famicom")  # in by itself
+        self.assertEqual(panel.tree.item("famicom/top100", "text"), "top100  (not integrated)")
         panel.tree.selection_set("famicom/top100")
         window._merge_key()
         self.finish(window)
-        self.assertEqual(window.status.get(), "famicom/top100 is left out: its games do not reach the golden copy. "
-                                              "j integrates it again.")
-        self.assertEqual(window.overview_panel.tree.item("famicom/top100", "text"), "top100  (not integrated)")
+        self.assertEqual(window.status.get(), "famicom/top100 goes into famicom: its games are analysed with it and "
+                                              "reach the golden copy. j takes it back.")
+        self.assertEqual(window.overview_panel.tree.item("famicom/top100", "text"), "top100  → famicom")
         window.overview_panel.tree.selection_set("famicom/top100")
         window._system_key()
         self.assertIn("is a collection subfolder", window.status.get())
-
-
 class CollectionSubfolderTerminalTests(OverviewTerminalBase):
 
     async def test_j_in_the_terminal_on_a_subfolder(self):
@@ -10103,14 +10105,12 @@ class CollectionSubfolderTerminalTests(OverviewTerminalBase):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  → nes")  # in by itself
+            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  (not integrated)")
             table = app.screen.query_one("#overview-table")
             table.move_cursor(row=table.get_row_index("nes/top100"))
             await pilot.press("j")
             await self.settle(app, pilot)
-            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  (not integrated)")
-
-
+            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  → nes")
 class GameRepositoryTests(unittest.TestCase):
     """Step 1 of the golden copy: the database lives in the game repository, the collection is only read."""
 
@@ -10821,3 +10821,79 @@ class GoldenCopyTests(OverviewWindowBase):
         self.assertIn("The golden copy is up to date", info.call_args.args[1])
         assert_collection_unchanged(self, before)
 
+
+
+class LongWorkBannerTests(OverviewWindowBase):
+    """Merkliste 1: scan all, the golden copy and the export show the red line that they can take long."""
+
+    def run_slowly(self, window, module, name, start, text_start):
+        import threading
+        import tkinter as tk
+
+        release = threading.Event()
+
+        def slow(*_args, **_kwargs):
+            release.wait(10)
+            raise ValueError("stopped")
+
+        def banners():
+            return [widget.cget("text") for widget in window.root.pack_slaves() if isinstance(widget, tk.Label)
+                    and "patient" in widget.cget("text")]
+
+        with mock.patch.object(module, name, slow), mock.patch("rom_cleanup_workbench_window.messagebox.showerror"):
+            start()
+            window.root.update()
+            shown = banners()
+            release.set()
+            deadline = time.monotonic() + 10
+            while (window._busy is not None or window._batch is not None) and time.monotonic() < deadline:
+                window.root.update()
+                time.sleep(0.01)
+        self.assertEqual(len(shown), 1)
+        self.assertTrue(shown[0].startswith(text_start), shown)
+        self.assertEqual(banners(), [])
+
+    def test_scan_all_golden_copy_and_export_show_the_banner(self):
+        import workbench_db
+        import workbench_export
+        import workbench_golden
+
+        self.fill()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        self.run_slowly(window, workbench_db, "scan_all", window.scan_all, "Scanning all platforms can take")
+        self.run_slowly(window, workbench_golden, "golden_plan", window.confirm_delete, "The golden copy can take")
+        self.run_slowly(window, workbench_export, "export_plan", lambda: window.export_to("batocera"),
+                        "Exporting can take")
+
+
+class LongWorkBannerTerminalTests(OverviewTerminalBase):
+
+    async def test_scan_all_and_golden_copy_show_the_banner(self):
+        import threading
+
+        import workbench_db
+        import workbench_golden
+
+        for module, name, key, text in ((workbench_db, "scan_all", "a", "Scanning all platforms can take"),
+                                        (workbench_golden, "golden_plan", "f12", "The golden copy can take")):
+            release = threading.Event()
+
+            def slow(*_args, **_kwargs):
+                release.wait(10)
+                raise ValueError("stopped")
+
+            app = self.app(self.roms)
+            with mock.patch.object(module, name, slow):
+                async with app.run_test(size=(140, 30)) as pilot:
+                    await self.settle(app, pilot)
+                    overview = app.screen
+                    await pilot.press(key)
+                    await pilot.pause()
+                    self.assertTrue(str(overview.query_one("#overview-banner").render()).startswith(text))
+                    release.set()
+                    for _ in range(50):
+                        await self.settle(app, pilot)
+                        if not app.deleting and app._batch is None:
+                            break
+                    self.assertFalse(app.screen.query("#overview-banner"))

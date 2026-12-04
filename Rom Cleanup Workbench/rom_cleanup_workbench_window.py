@@ -1490,6 +1490,7 @@ class ReviewWindow:
             return
         answer, cancel, state = queue.Queue(), threading.Event(), {"rows": queue.Queue(), "only": only}
         self._batch = (answer, cancel)
+        state["banner"] = self._show_banner(tr("scan_all.patience")) if only is None else None
         full = panel.full.get()
         root = self.collection_root
         try:
@@ -1546,6 +1547,8 @@ class ReviewWindow:
             self.root.after(100, self._poll_scan_all, answer, state)
             return
         self._batch = None
+        if state.get("banner") is not None:
+            state["banner"].destroy()
         self.progress_bar.place_forget()
         self._refresh_locks()
         self._enable_gc_when_idle()
@@ -2659,6 +2662,13 @@ class ReviewWindow:
             raise outcome["error"]
         return outcome.get("value")
 
+    def _show_banner(self, text: str):
+        """A red line across the top of the middle, above the overview and covering nothing, for long work
+        (scan all, golden copy, export, enrich). The caller destroys it when the work is done."""
+        label = tk.Label(self.root, text=text, bg="#b00020", fg="white", pady=6, font=("TkDefaultFont", 11, "bold"))
+        label.pack(before=self.middle, fill="x")
+        return label
+
     def _in_background(self, work, finished, writing: bool = False, banner: str | None = None) -> None:
         """Runs work(report) in a thread, so that the window keeps answering and redrawing.
 
@@ -2668,11 +2678,7 @@ class ReviewWindow:
         runs (Enrich: it can take hours). Tk is only touched here, never in the thread.
         """
         answer, state = queue.Queue(), {}
-        banner_label = None
-        if banner:
-            banner_label = tk.Label(self.root, text=banner, bg="#b00020", fg="white", pady=6,
-                                    font=("TkDefaultFont", 11, "bold"))
-            banner_label.pack(before=self.middle, fill="x")  # above the overview, covering nothing
+        banner_label = self._show_banner(banner) if banner else None
         self._busy = "writing" if writing else "reading"
         panel = self.overview_panel
         widgets = (panel.buttons + [panel.full_box]) if panel is not None else []
@@ -2757,7 +2763,8 @@ class ReviewWindow:
                 back()
                 return
             self._in_background(lambda report: run_golden(plan, report),
-                                lambda outcome, error: built(plan, outcome, error), writing=True)
+                                lambda outcome, error: built(plan, outcome, error), writing=True,
+                                banner=tr("golden.patience"))
 
         def built(plan, outcome, error) -> None:
             if error is not None or outcome.errors:
@@ -2771,7 +2778,8 @@ class ReviewWindow:
             back()
 
         self._in_background(lambda report: golden_plan(root, config, lambda platform, number, count: report(
-            tr("golden.planning", platform=platform, number=number, count=count), number, count)), planned)
+            tr("golden.planning", platform=platform, number=number, count=count), number, count)), planned,
+            banner=tr("golden.patience"))
 
     def _enrich_key(self) -> None:
         """i or Enrich... in the overview: choose the other roms folder, then the dry run asks."""
@@ -2973,7 +2981,8 @@ class ReviewWindow:
                 if answer == "update":
                     self._in_background(lambda report: run_golden(golden_plan(root, config), report),
                                         lambda _outcome, error: self.export_to(backend, asked=True) if error is None
-                                        else messagebox.showerror(title, error, parent=self.root), writing=True)
+                                        else messagebox.showerror(title, error, parent=self.root), writing=True,
+                                        banner=tr("golden.patience"))
                     return
             if not plan.files:
                 messagebox.showinfo(title, tr("export.nothing") + "\n\n" + plan.message(), parent=self.root)
@@ -2983,7 +2992,7 @@ class ReviewWindow:
                 self.status.set(tr("export.cancelled"))
                 return
             self._in_background(lambda report: run_export(plan, report), lambda outcome, error: done(plan, outcome, error),
-                                writing=True)
+                                writing=True, banner=tr("export.patience"))
 
         def done(plan, outcome, error) -> None:
             if error is not None:
@@ -2998,7 +3007,8 @@ class ReviewWindow:
                     messagebox.showinfo(title, message, parent=self.root)
                 self.status.set(message.split("\n")[0])
 
-        self._in_background(lambda report: export_plan(root, backend, config, report), planned)
+        self._in_background(lambda report: export_plan(root, backend, config, report), planned,
+                            banner=tr("export.patience"))
 
     def _normalize_key(self) -> None:
         """v in the overview: plans that the folders of one system go into one (genesis and md into megadrive),
