@@ -1468,12 +1468,18 @@ class GoldenOverviewScreen(Screen):
     def compose(self) -> ComposeResult:
         head = Text(tr("golden.overview.title"), style=f"bold {self._yellow()}")
         head.append("   " + str(self.golden), style="#888888")
+        with Horizontal(id="title-row", classes="golden-bar"):  # in yellow, as the page
+            yield Static(APP_NAME, id="title")
+            yield Static(self.app._folder_text(), id="folder", markup=False)
         with Horizontal(id="keys-head"):
             yield Static(head, id="keys-title")
             yield Static(tr("golden.overview.hint"), id="keys-hint", markup=False)
         yield DataTable(id="golden-table", cursor_type="row", zebra_stripes=False)
         yield Static("", id="golden-summary")
         yield Static(tr("profile.hint"), id="golden-profile-hint", markup=False)
+        rows = list(self.rows.values())
+        yield Static(tr("golden.overview.status", folders=len(rows), files=sum(row.games for row in rows))
+                     if rows else tr("golden.overview.empty"), id="status", classes="golden-bar", markup=False)
 
     def on_mount(self) -> None:
         self.fill()
@@ -1482,9 +1488,10 @@ class GoldenOverviewScreen(Screen):
             self.app.notify(tr("golden.overview.empty"), timeout=6)
 
     def fill(self) -> None:
-        """The rows, with what the chosen profile takes from each folder, or the whole golden copy."""
+        """The rows by manufacturer, with what the chosen profile takes from each folder, or the whole golden
+        copy."""
         from workbench_golden import megabytes
-        from workbench_export import backend_label
+        from workbench_platforms import group_rows
 
         table = self.query_one("#golden-table", DataTable)
         row = self.selected()
@@ -1496,24 +1503,56 @@ class GoldenOverviewScreen(Screen):
                              key=column)
         yellow = self._yellow()
         by_folder = selection.by_folder() if selection is not None else {}
-        for folder in self.rows.values():
-            style = yellow if folder.state == "outdated" else ""
-            size = megabytes(folder.size)
-            cells = {}
-            if selection is not None:
-                games_taken, games, size_taken = by_folder.get(folder.name, (0, 0, 0))
-                cells["taken"] = _padded(tr("profile.taken_value", taken=games_taken, total=games), justify="right")
-                size = megabytes(size_taken)
-                if not games_taken:
-                    style = "#666666"  # the profile takes nothing from it
-            cells.update(folder=_padded(folder.name, style=f"bold {style}".strip()),
-                         sources=_padded(", ".join(folder.sources), style=style),
-                         games=_padded(str(folder.games), justify="right", style=style),
-                         size=_padded(size, justify="right", style=style),
-                         media=_padded(str(folder.media), justify="right", style=style),
-                         gamelist=_padded(tr("golden.overview.yes") if folder.gamelist else "-", style=style),
-                         state=_padded(tr(f"overview.golden.{folder.state}") if folder.state else "", style=style))
-            table.add_row(*(cells[column] for column in columns), key=folder.name)
+        self.order = []  # the folders as shown
+        for label, members in group_rows(list(self.rows.values()), by_year=True):
+            # The manufacturer's heading with the group's sums, as in the overview; its folders below it,
+            # oldest console first.
+            numbers = [by_folder.get(folder.name, (0, 0, 0)) if selection is not None else (0, 0, folder.size)
+                       for folder in members]
+            heading = {"folder": _padded(label, style=f"bold {yellow}"),
+                       "taken": _padded(tr("profile.taken_value", taken=sum(n[0] for n in numbers),
+                                           total=sum(n[1] for n in numbers)) if selection is not None else "",
+                                        justify="right", style="bold"),
+                       "games": _padded(str(sum(folder.games for folder in members)), justify="right", style="bold"),
+                       "size": _padded(megabytes(sum(n[2] for n in numbers)), justify="right", style="bold"),
+                       "media": _padded(str(sum(folder.media for folder in members)), justify="right", style="bold")}
+            table.add_row(*(heading.get(column, _padded("")) for column in columns), key=self.MAKER + label)
+            for folder in members:
+                self._add_folder(table, columns, folder, selection, by_folder)
+                self.order.append(folder.name)
+        self._totals(table, columns, selection)
+        if row is not None and row.name in self.rows:
+            table.move_cursor(row=table.get_row_index(row.name))
+        elif self.order:  # the first folder, not its manufacturer's heading
+            table.move_cursor(row=table.get_row_index(self.order[0]))
+        self._summary(selection)
+
+    MAKER = "*maker*"  # + the manufacturer's label: the heading row of a group
+
+    def _add_folder(self, table, columns, folder, selection, by_folder) -> None:
+        from workbench_golden import megabytes
+
+        style = self._yellow() if folder.state == "outdated" else ""
+        size = megabytes(folder.size)
+        cells = {}
+        if selection is not None:
+            games_taken, games, size_taken = by_folder.get(folder.name, (0, 0, 0))
+            cells["taken"] = _padded(tr("profile.taken_value", taken=games_taken, total=games), justify="right")
+            size = megabytes(size_taken)
+            if not games_taken:
+                style = "#666666"  # the profile takes nothing from it
+        cells.update(folder=_padded("  " + folder.name, style=f"bold {style}".strip()),
+                     sources=_padded(", ".join(folder.sources), style=style),
+                     games=_padded(str(folder.games), justify="right", style=style),
+                     size=_padded(size, justify="right", style=style),
+                     media=_padded(str(folder.media), justify="right", style=style),
+                     gamelist=_padded(tr("golden.overview.yes") if folder.gamelist else "-", style=style),
+                     state=_padded(tr(f"overview.golden.{folder.state}") if folder.state else "", style=style))
+        table.add_row(*(cells[column] for column in columns), key=folder.name)
+
+    def _totals(self, table, columns, selection) -> None:
+        from workbench_golden import megabytes
+
         rows = list(self.rows.values())
         total_size = selection.size() if selection is not None else sum(folder.size for folder in rows)
         totals = {"folder": _padded(tr("overview.total"), style="bold"),
@@ -1523,8 +1562,12 @@ class GoldenOverviewScreen(Screen):
                   "size": _padded(megabytes(total_size), justify="right", style="bold"),
                   "media": _padded(str(sum(folder.media for folder in rows)), justify="right", style="bold")}
         table.add_row(*(totals.get(column, _padded("")) for column in columns), key=self.TOTAL)
-        if row is not None and row.name in self.rows:
-            table.move_cursor(row=table.get_row_index(row.name))
+
+    def _summary(self, selection) -> None:
+        from workbench_export import backend_label
+        from workbench_golden import megabytes
+
+        yellow = self._yellow()
         summary = ""
         if selection is not None:
             profile = selection.profile
@@ -2068,6 +2111,8 @@ class WorkbenchApp(App):
     #info-body { height: 1fr; padding: 0 1; }
     #edit-body { height: 1fr; padding: 0 1; }
     #golden-summary { height: auto; margin: 1 1 0 1; }
+    #title-row.golden-bar, #status.golden-bar { background: #e3b341; color: #000000; }
+    GoldenOverviewScreen > #status { height: 1; margin-top: 1; }
     #golden-profile-hint { height: auto; margin: 0 1; color: #aaaaaa; }
     #profile-body { height: 1fr; padding: 0 1; }
     .profile-label { width: 50; color: #aaaaaa; }
@@ -2243,6 +2288,7 @@ class WorkbenchApp(App):
     /* Black on green: many terminals (PuTTY among them) show ANSI green so light that white
        text on it, such as the folder, is hard to read. */
     .-colors16 #title-row, .-colors16 #status { background: #00aa00; color: #000000; }
+    .-colors16 #title-row.golden-bar, .-colors16 #status.golden-bar { background: #aaaa00; color: #000000; }
     .-colors16 #games > .datatable--header { background: #000000; color: #ffffff; text-style: bold underline; }
     /* ANSI 3 is brown on the Linux console but yellow in PuTTY and many others: black text on it. */
     .-colors16 #games > .datatable--moved { background: #aa5500; color: #000000; }

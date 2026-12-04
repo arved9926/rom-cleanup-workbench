@@ -59,6 +59,8 @@ _DOT_STYLE = "Dot.TCheckbutton"  # a switch that looks like the view choice: red
 _MARKED_TEXT = "#ff6b6b"
 _HIGHLIGHT_STYLE = "Highlight.TLabel"
 _HIGHLIGHT_FRAME_STYLE = "Highlight.TFrame"
+_GOLDEN_STYLE = "Golden.TLabel"  # the title and status bar on the golden copy's page
+_GOLDEN_FRAME_STYLE = "Golden.TFrame"
 _APP_NAME = "Rom Cleanup Workbench"
 _LINE_COLOR = "#888888"
 _CHANGED_TEXT = "#e3b341"  # yellow: a platform that changed since its last scan
@@ -592,7 +594,11 @@ class GoldenPanel:
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
         tree.heading("#0", text=tr("golden.overview.folder"), anchor="w")
         font = tkfont.nametofont("TkDefaultFont")
-        widest = max([font.measure(tr("golden.overview.folder"))] + [font.measure(row.name) for row in rows])
+        from workbench_platforms import group_rows
+
+        widest = max([font.measure(tr("golden.overview.folder"))]
+                     + [font.measure(row.name) + 20 for row in rows]  # indented below their manufacturer
+                     + [window.bold_font.measure(label) for label, _members in group_rows(rows)])
         tree.column("#0", width=widest + 40, stretch=False)
         sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "state": tr("overview.golden.outdated"),
                   "taken": tr("profile.taken_value", taken="99,999", total="99,999")}
@@ -605,6 +611,7 @@ class GoldenPanel:
             tree.column(column, width=max(width, 200) if column == "sources" else width, anchor=anchor,
                         stretch=column == "sources")
         tree.tag_configure("total", font=window.bold_font)
+        tree.tag_configure("maker", font=window.bold_font, foreground=_CHANGED_TEXT)
         tree.tag_configure("outdated", foreground=_CHANGED_TEXT)
         tree.tag_configure("out", foreground=_LINE_COLOR)  # the profile takes nothing from it
         tree.grid(row=2, column=0, sticky="nsew")
@@ -622,18 +629,23 @@ class GoldenPanel:
         tree.bind("<Double-Button-1>", lambda _event: self.open() or "break")
         self.fill_choice()
         self.show(None)
-        if rows:
-            tree.selection_set(rows[0].name)
-            tree.focus(rows[0].name)
+        if self.order:  # the first folder, below its manufacturer's heading
+            tree.selection_set(self.order[0])
+            tree.focus(self.order[0])
 
     def fill_choice(self) -> None:
         self.choice.configure(values=[tr("profile.whole"), *(profile.name for profile in self.profiles)])
         index = self.profiles.index(self.profile) + 1 if self.profile in self.profiles else 0
         self.choice.current(index)
 
+    _MAKER = "*maker*"  # + the manufacturer's label: the heading row of a group
+
     def show(self, selection) -> None:
-        """The rows, with what the chosen profile takes from each folder (selection), or the whole golden copy."""
+        """The rows by manufacturer as in the overview (a heading with the group's sums, its folders below it by
+        the year the console came out), with what the chosen profile takes from each folder (selection), or the
+        whole golden copy."""
         from workbench_golden import megabytes
+        from workbench_platforms import group_rows
 
         self.selection = selection
         tree = self.tree
@@ -642,20 +654,33 @@ class GoldenPanel:
         tree.configure(displaycolumns=self._COLUMNS if selection is not None else
                        tuple(column for column in self._COLUMNS if column != "taken"))
         by_folder = selection.by_folder() if selection is not None else {}
-        for row in self.rows.values():
-            tags = ("outdated",) if row.state == "outdated" else ()
-            taken = ""
-            size = megabytes(row.size)
-            if selection is not None:
-                games_taken, games, size_taken = by_folder.get(row.name, (0, 0, 0))
-                taken = tr("profile.taken_value", taken=_count(games_taken), total=_count(games))
-                size = megabytes(size_taken)
-                if not games_taken:
+
+        def counted(row) -> tuple[int, int, int]:  # games taken, games, size shown
+            if selection is None:
+                return 0, 0, row.size
+            return by_folder.get(row.name, (0, 0, 0))
+
+        def taken_text(taken: int, games: int) -> str:
+            return tr("profile.taken_value", taken=_count(taken), total=_count(games)) if selection is not None else ""
+
+        self.order = []  # the folders as shown
+        for label, members in group_rows(list(self.rows.values()), by_year=True):
+            group = self._MAKER + label
+            numbers = [counted(row) for row in members]
+            tree.insert("", "end", group, text=label, tags=("maker",), open=True,
+                        values=("", taken_text(sum(n[0] for n in numbers), sum(n[1] for n in numbers)),
+                                _count(sum(row.games for row in members)), megabytes(sum(n[2] for n in numbers)),
+                                _count(sum(row.media for row in members)), "", ""))
+            for row, (games_taken, games, size) in zip(members, numbers):
+                tags = ("outdated",) if row.state == "outdated" else ()
+                if selection is not None and not games_taken:
                     tags = ("out",)
-            tree.insert("", "end", row.name, text=row.name, tags=tags,
-                        values=(", ".join(row.sources), taken, _count(row.games), size, _count(row.media),
-                                tr("golden.overview.yes") if row.gamelist else "–",
-                                tr(f"overview.golden.{row.state}") if row.state else ""))
+                tree.insert(group, "end", row.name, text=row.name, tags=tags,
+                            values=(", ".join(row.sources), taken_text(games_taken, games), _count(row.games),
+                                    megabytes(size), _count(row.media),
+                                    tr("golden.overview.yes") if row.gamelist else "–",
+                                    tr(f"overview.golden.{row.state}") if row.state else ""))
+                self.order.append(row.name)
         rows = list(self.rows.values())
         total_size = selection.size() if selection is not None else sum(row.size for row in rows)
         taken_total = len(selection.taken()) if selection is not None else ""
@@ -1974,6 +1999,9 @@ class ReviewWindow:
         self._fit_radio_indicator()
         style.configure(_HIGHLIGHT_STYLE, background=_GREEN, foreground=_WHITE)
         style.configure(_HIGHLIGHT_FRAME_STYLE, background=_GREEN)
+        # The golden copy's page: title and status bar in its yellow, black text on it.
+        style.configure(_GOLDEN_STYLE, background=_CHANGED_TEXT, foreground="#000000")
+        style.configure(_GOLDEN_FRAME_STYLE, background=_CHANGED_TEXT)
         style.configure(
             "TEntry", fieldbackground=_DARK_GRAY, foreground=_WHITE, insertcolor=_WHITE,
             bordercolor=_GRAY, selectbackground=_SELECTED, selectforeground=_WHITE,
@@ -2271,10 +2299,19 @@ class ReviewWindow:
         golden = self.golden_panel = GoldenPanel(self, rows, golden_folder(root), profiles)
         panel.frame.pack_forget()  # comes back when the golden copy closes
         golden.frame.pack(fill="both", expand=True)
+        self._golden_bars(True)
+        self._overview_status = self.status.get()
+        self.status.set(tr("golden.overview.status", folders=_count(len(rows)),
+                           files=_count(sum(row.games for row in rows))) if rows else tr("golden.overview.empty"))
         self._refresh_locks()
         golden.tree.focus_set()
-        if not rows:
-            self.status.set(tr("golden.overview.empty"))
+
+    def _golden_bars(self, golden: bool) -> None:
+        """The title and status bar: yellow on the golden copy's page, green elsewhere."""
+        label, frame = (_GOLDEN_STYLE, _GOLDEN_FRAME_STYLE) if golden else (_HIGHLIGHT_STYLE, _HIGHLIGHT_FRAME_STYLE)
+        self.title_row.configure(style=frame)
+        for widget in (self.title_label, self.folder_label, self.status_label):
+            widget.configure(style=label)
 
     def choose_profile(self, index: int | None) -> None:
         """The profile at index of the page's list (None: the whole golden copy): the rows show what it takes."""
@@ -2391,6 +2428,8 @@ class ReviewWindow:
             return
         self.golden_panel.frame.destroy()
         self.golden_panel = None
+        self._golden_bars(False)
+        self.status.set(getattr(self, "_overview_status", ""))
         if self.overview_panel is not None:
             self.overview_panel.frame.pack(fill="both", expand=True)
             self._refresh_locks()

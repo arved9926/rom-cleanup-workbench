@@ -682,6 +682,10 @@ class GoldenRow:
     gamelist: bool = False
     state: str | None = None  # missing, current or outdated, as the overview's column shows it
 
+    @property
+    def folder(self) -> str:  # as the overview's rows: workbench_platforms.group_rows groups by it
+        return self.name
+
 
 def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
     """Every folder of the golden copy, by name, from the database's list of its files; reads nothing else.

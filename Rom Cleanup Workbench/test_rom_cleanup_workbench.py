@@ -11340,6 +11340,50 @@ class GoldenViewTerminalTests(OverviewTerminalBase):
             self.assertTrue(app.overview_open())
 
 
+class GoldenPageLookTests(GoldenViewTests):
+    """The golden copy's page: title and status bar in yellow; folders by manufacturer, oldest console first."""
+
+    def test_bars_turn_yellow_and_back_and_the_rows_are_grouped(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        status = window.status.get()
+        window._g_key()
+        self.assertEqual(str(window.status_label.cget("style")), "Golden.TLabel")
+        self.assertEqual(str(window.title_row.cget("style")), "Golden.TFrame")
+        self.assertEqual(window.status.get(), "2 folder(s) in the golden copy, 3 game file(s)")
+        tree = window.golden_panel.tree
+        self.assertEqual(tree.get_children(), ("*maker*Nintendo", "*total*"))
+        self.assertEqual(tree.get_children("*maker*Nintendo"), ("nes", "snes"))  # 1983 before 1990
+        self.assertEqual(tree.selection(), ("nes",))
+        window._on_escape()
+        self.assertEqual(str(window.status_label.cget("style")), "Highlight.TLabel")
+        self.assertEqual(window.status.get(), status)
+
+
+class GoldenPageLookTerminalTests(OverviewTerminalBase):
+
+    async def test_yellow_bars_and_rows_by_manufacturer(self):
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "gb").mkdir()
+        (self.roms / "gb" / "Tetris (World).gb").write_bytes(b"t")
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("g")
+            await pilot.pause()
+            page = app.screen
+            self.assertTrue(page.query_one("#title-row").has_class("golden-bar"))
+            self.assertIn("3 folder(s) in the golden copy", str(page.query_one("#status").render()))
+            table = page.query_one("#golden-table")
+            keys = [key.value for key in table.rows]
+            self.assertEqual(keys, ["*maker*Nintendo", "nes", "gb", "snes", "*total*"])  # 1983, 1989, 1990
+            self.assertEqual(page.selected().name, "nes")
+
+
 class ProfilePageTerminalTests(OverviewTerminalBase):
     """Merkliste 8 in the terminal: profiles on the golden copy's page (p, +, e, Del, b)."""
 
