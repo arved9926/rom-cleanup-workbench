@@ -1061,15 +1061,21 @@ class OverviewPanel:
             self.window.status.set(tr("subfolder.only_j", folder=folder))
             return
         row = toggle_no_games(self.window.collection_root, folder, self.window.config_loader())
+        # Hidden at once where Hide empty is on: the status line says where it went and how to get it back.
+        note = (tr("overview.no_games_hidden", platform=folder)
+                if row.state == "no_games" and self.hide_empty.get() else "")
         if row.state != "no_games" or self.rows[folder].merged_into or any(
                 other.merged_into == folder for other in self.rows.values()):
             # A merge changed with it, or it may join one again (sms into mastersystem): the rows anew.
-            self.window.show_overview()
-            if self.window.overview_panel is not None:
-                self.window.overview_panel.select(folder)
+            window = self.window
+            window.show_overview()
+            if window.overview_panel is not None:
+                window.overview_panel.select(folder)
+            window.status.set(note)
             return
         self.rows[folder] = row
         self._fill()
+        self.window.status.set(note)
 
     def set_scanning(self, scanning: bool) -> None:
         """While all platforms are scanned, only Cancel works."""

@@ -1039,13 +1039,16 @@ class OverviewScreen(Screen):
         if platform is None or self._waiting() or self._subfolder(platform):
             return
         row = toggle_no_games(self.root_folder, platform, self.app.config_loader())
+        # Hidden at once where Hide empty is on: the status line says where it went and how to get it back.
+        note = (tr("overview.no_games_hidden", platform=platform)
+                if row.state == "no_games" and self.query_one("#overview-hide", Checkbox).value else None)
         if row.state != "no_games" or self.rows[platform].merged_into or any(
                 other.merged_into == platform for other in self.rows.values()):
             # A merge changed with it, or it may join one again (sms into mastersystem): the rows anew.
-            self.dismiss(("reload", platform))
+            self.dismiss(("reload", platform, note))
             return
         self.rows[platform] = row
-        self._fill()
+        self._fill(note)
 
     def action_scan(self) -> None:
         """r, F5 and Scan: the highlighted platform is scanned here, in the overview; Enter opens it."""
@@ -2707,7 +2710,7 @@ class WorkbenchApp(App):
         elif choice == "enrich":
             self.push_screen(FolderScreen(self.collection_root.parent), self._donor_chosen)
         elif isinstance(choice, tuple) and choice[0] == "reload":  # n changed a merge: every row anew
-            self._show_overview(select=choice[1])
+            self._show_overview(choice[2], select=choice[1])
         elif choice:
             platform, rescan, full = choice
             self.directory = self.collection_root / platform
