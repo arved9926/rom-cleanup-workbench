@@ -1033,18 +1033,14 @@ class OverviewScreen(Screen):
         return False
 
     def action_golden_view(self) -> None:
-        """g: what the golden copy holds for the highlighted platform, as the game view shows a game."""
-        from workbench_golden import golden_view
+        """g: the golden copy, one row per folder, as the window shows it; Enter shows a folder's files."""
+        from workbench_golden import golden_folder, golden_overview
 
-        platform = self.selected()
-        if platform is None or self._waiting():
+        if self._waiting():
             return
-        row = self.rows[platform]
-        if row.parent:  # a collection subfolder: the platform it goes into, or lies in
-            platform = row.merged_into or row.parent
-            row = self.rows.get(platform, row)
-        title, subtitle, blocks, folder = golden_view(self.root_folder, platform, getattr(row, "golden", None))
-        self.app.push_screen(GoldenScreen(title, subtitle, blocks, folder))
+        states = {folder: row.golden for folder, row in self.rows.items() if getattr(row, "golden", None)}
+        rows = golden_overview(self.root_folder, states)
+        self.app.push_screen(GoldenOverviewScreen(self.root_folder, rows, golden_folder(self.root_folder)))
 
     def action_toggle_no_games(self) -> None:
         """n: the highlighted folder holds no games (or does again)."""
@@ -1440,6 +1436,86 @@ class GoldenScreen(InfoScreen):
         error = open_in_file_manager(self.folder)
         self.app.notify(tr("golden.view.open_failed", folder=self.folder, error=error) if error
                         else tr("golden.view.opened", folder=self.folder), timeout=4)
+
+
+class GoldenOverviewScreen(Screen):
+    """g in the overview: the golden copy in yellow, one row per folder (where it came from, game files, size,
+    media, gamelist.xml, state); Enter shows a folder's files, o opens it, g, q or Esc go back."""
+
+    BINDINGS = [Binding("escape,q,Q,g,G", "close", show=False), Binding("enter", "open", show=False, priority=True),
+                Binding("o,O", "open_folder", show=False)]
+    COLUMNS = ("folder", "sources", "games", "size", "media", "gamelist", "state")
+    TOTAL = "*total*"
+
+    def __init__(self, root, rows, golden):
+        super().__init__()
+        self.root_folder = root
+        self.rows = {row.name: row for row in rows}
+        self.golden = golden
+
+    def _yellow(self) -> str:
+        return "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
+
+    def compose(self) -> ComposeResult:
+        head = Text(tr("golden.overview.title"), style=f"bold {self._yellow()}")
+        head.append("   " + str(self.golden), style="#888888")
+        with Horizontal(id="keys-head"):
+            yield Static(head, id="keys-title")
+            yield Static(tr("golden.overview.hint"), id="keys-hint", markup=False)
+        yield DataTable(id="golden-table", cursor_type="row", zebra_stripes=False)
+
+    def on_mount(self) -> None:
+        from workbench_golden import megabytes
+
+        table = self.query_one("#golden-table", DataTable)
+        for column in self.COLUMNS:
+            table.add_column(tr(f"golden.overview.{column}"), key=column)
+        yellow = self._yellow()
+        for row in self.rows.values():
+            style = yellow if row.state == "outdated" else ""
+            table.add_row(_padded(row.name, style="bold"), _padded(", ".join(row.sources)),
+                          _padded(str(row.games), justify="right"), _padded(megabytes(row.size), justify="right"),
+                          _padded(str(row.media), justify="right"),
+                          _padded(tr("golden.overview.yes") if row.gamelist else "-"),
+                          _padded(tr(f"overview.golden.{row.state}") if row.state else "", style=style), key=row.name)
+        rows = list(self.rows.values())
+        table.add_row(_padded(tr("overview.total"), style="bold"), _padded(""),
+                      _padded(str(sum(row.games for row in rows)), justify="right", style="bold"),
+                      _padded(megabytes(sum(row.size for row in rows)), justify="right", style="bold"),
+                      _padded(str(sum(row.media for row in rows)), justify="right", style="bold"),
+                      _padded(""), _padded(""), key=self.TOTAL)
+        table.focus()
+        if not rows:
+            self.app.notify(tr("golden.overview.empty"), timeout=6)
+
+    def selected(self):
+        table = self.query_one("#golden-table", DataTable)
+        if not table.row_count:
+            return None
+        key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+        return self.rows.get(key)
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+    def action_open(self) -> None:
+        """Enter: the files of the highlighted folder, under their names in the golden copy."""
+        from workbench_golden import golden_view
+
+        row = self.selected()
+        if row is None:
+            return
+        title, subtitle, blocks, folder = golden_view(self.root_folder, row.platform, row.state)
+        self.app.push_screen(GoldenScreen(title, subtitle, blocks, folder))
+
+    def action_open_folder(self) -> None:
+        from workbench_golden import open_in_file_manager
+
+        row = self.selected()
+        folder = self.golden / row.name if row is not None else self.golden
+        error = open_in_file_manager(folder)
+        self.app.notify(tr("golden.view.open_failed", folder=folder, error=error) if error
+                        else tr("golden.view.opened", folder=folder), timeout=4)
 
 
 class EditScreen(Screen):
@@ -1898,6 +1974,7 @@ class WorkbenchApp(App):
     .-colors16 #overview-title { color: #00aa00; }
     #overview-folder { width: 1fr; text-align: right; }  /* as in the platform view */
     #overview-table { height: 1fr; }
+    #golden-table { height: 1fr; margin: 0 1; }
     /* a grid, so that what does not fit wraps to a further line (columns and height: _wrap_buttons) */
     #overview-buttons { layout: grid; grid-size: 12; grid-columns: auto; grid-gutter: 0 2; height: 1;
                         margin-top: 1; }

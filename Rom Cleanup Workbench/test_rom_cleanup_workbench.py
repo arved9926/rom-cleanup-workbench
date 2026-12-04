@@ -11219,12 +11219,47 @@ class GoldenViewTerminalTests(OverviewTerminalBase):
             table.move_cursor(row=table.get_row_index("nes"))
             await pilot.press("g")
             await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenOverviewScreen)  # one row per folder
+            self.assertEqual(sorted(app.screen.rows), ["nes", "snes"])
+            golden_table = app.screen.query_one("#golden-table")
+            golden_table.move_cursor(row=golden_table.get_row_index("nes"))
+            await pilot.press("enter")  # the files of nes
+            await pilot.pause()
             self.assertIsInstance(app.screen, self.tui.GoldenScreen)
             self.assertIn("Title (USA).nes", str(app.screen.query_one("#info-text").render()))
             with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:
                 await pilot.press("o")
                 await pilot.pause()
             opened.assert_called_once()
-            await pilot.press("escape")
+            await pilot.press("escape")  # back to the rows
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenOverviewScreen)
+            await pilot.press("g")  # back to the overview
             await pilot.pause()
             self.assertTrue(app.overview_open())
+
+
+class FrontendHelperFileTests(OverviewWindowBase):
+    """Merkliste 11: Scan_for_new_games.alg (Batocera, Knulli) is no game, but stays in the golden copy."""
+
+    def test_the_helper_is_copied_but_no_game(self):
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "alg").mkdir()
+        self.write("alg", "Scan_for_new_games.alg", b"scan")
+        self.write("alg", "Mad Dog McCree.alg", b"maddog")
+        workbench_db.scan_all(self.roms)
+        info = workbench_db.load_game_info(self.roms / "alg")
+        self.assertEqual(info["Scan_for_new_games.alg"]["kind"], "no_game")
+        with workbench_db.Collection(self.roms) as collection:  # as 0.30 kept it: a game
+            collection._db.execute("UPDATE game_info SET kind = 'game' WHERE rom = 'Scan_for_new_games.alg'")
+            collection._db.commit()
+        workbench_db.scan_all(self.roms, full=True)
+        self.assertEqual(workbench_db.load_game_info(self.roms / "alg")["Scan_for_new_games.alg"]["kind"], "no_game")
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        golden = self.repository.folder / "Golden Copy" / "alg"
+        self.assertTrue((golden / "Scan_for_new_games.alg").is_file())
+        gamelist = (golden / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("Mad Dog McCree.alg", gamelist)
+        self.assertNotIn("Scan_for_new_games", gamelist)

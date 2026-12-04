@@ -572,15 +572,23 @@ class GoldenPanel:
         ttk.Label(heading, text=tr("golden.overview.title"), font=window.bold_font,
                   foreground=_CHANGED_TEXT).pack(side="left")
         ttk.Label(heading, text=str(golden), foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
-        ttk.Label(heading, text=tr("golden.overview.hint"), foreground=_LIGHT_GRAY).pack(side="right")
+        # The keys on a line of their own: next to a long path they were cut off.
+        ttk.Label(frame, text=tr("golden.overview.hint"), foreground=_LIGHT_GRAY).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
         tree.heading("#0", text=tr("golden.overview.folder"), anchor="w")
-        tree.column("#0", width=220, stretch=False)
+        font = tkfont.nametofont("TkDefaultFont")
+        widest = max([font.measure(tr("golden.overview.folder"))] + [font.measure(row.name) for row in rows])
+        tree.column("#0", width=widest + 40, stretch=False)
         for column in self._COLUMNS:
             numeric = column in self._NUMERIC
-            tree.heading(column, text=tr(f"golden.overview.{column}"), anchor="e" if numeric else "w")
-            tree.column(column, width=110 if numeric else 180, anchor="e" if numeric else "w",
-                        stretch=column == "sources")
+            anchor = "e" if numeric else "center" if column == "gamelist" else "w"
+            tree.heading(column, text=tr(f"golden.overview.{column}"), anchor=anchor)
+            # each column as wide as its heading or a long value, with room on either side
+            sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "state": tr("overview.golden.outdated")}
+            width = max(font.measure(tr(f"golden.overview.{column}")), font.measure(sample.get(column, ""))) + 32
+            tree.column(column, width=max(width, 200) if column == "sources" else width,
+                        anchor=anchor, stretch=column == "sources")
         tree.tag_configure("total", font=window.bold_font)
         tree.tag_configure("outdated", foreground=_CHANGED_TEXT)
         tree.grid(row=1, column=0, sticky="nsew")
@@ -640,13 +648,14 @@ class InfoPanel:
         text.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         text.pack(side="left", fill="both", expand=True)
-        text.tag_configure("heading", font=window.bold_font, foreground=accent, spacing1=12, spacing3=4)
+        # The heading's spacing above makes the gap; a blank line besides (with that spacing too) made it twice.
+        text.tag_configure("heading", font=window.bold_font, foreground=accent, spacing1=18, spacing3=4)
         text.tag_configure("label", font=window.bold_font)
         text.tag_configure("note", foreground=_LINE_COLOR)
         text.tag_configure("value", lmargin1=0, lmargin2=24)
-        for index, block in enumerate(blocks):
+        for block in blocks:
             if block[0] == "heading":
-                text.insert("end", ("" if index == 0 else "\n") + block[1].upper() + "\n", "heading")
+                text.insert("end", block[1].upper() + "\n", "heading")
             elif block[0] == "field":
                 text.insert("end", block[1] + ": ", ("label", "value"))
                 text.insert("end", block[2] + "\n", "value")
