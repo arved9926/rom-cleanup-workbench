@@ -1015,7 +1015,7 @@ class OverviewScreen(Screen):
 
     def action_open(self, rescan: bool = False) -> None:
         platform = self.selected()
-        if platform is None or self.scanning:
+        if platform is None or self._waiting():
             return
         if self.rows[platform].state == "no_games":  # never scanned, never opened
             self.show_status(tr("overview.no_games_locked", platform=platform))
@@ -1036,7 +1036,7 @@ class OverviewScreen(Screen):
         from workbench_db import toggle_no_games
 
         platform = self.selected()
-        if platform is None or self.scanning or self._subfolder(platform):
+        if platform is None or self._waiting() or self._subfolder(platform):
             return
         row = toggle_no_games(self.root_folder, platform, self.app.config_loader())
         if row.state != "no_games" or self.rows[platform].merged_into or any(
@@ -1050,7 +1050,7 @@ class OverviewScreen(Screen):
     def action_scan(self) -> None:
         """r, F5 and Scan: the highlighted platform is scanned here, in the overview; Enter opens it."""
         platform = self.selected()
-        if platform is None or self.scanning:
+        if platform is None or self._waiting():
             return
         if self.rows[platform].state == "no_games":
             self.show_status(tr("overview.no_games_locked", platform=platform))
@@ -1060,7 +1060,7 @@ class OverviewScreen(Screen):
         self.app.scan_all(self, self._full(), only=platform)
 
     def action_scan_all(self) -> None:
-        if not self.scanning:
+        if not self._waiting():
             self.app.scan_all(self, self._full())
 
     async def action_escape(self) -> None:
@@ -1073,13 +1073,13 @@ class OverviewScreen(Screen):
 
     def action_enrich(self) -> None:
         """i or Enrich...: choose the other roms folder; the dry run asks afterwards."""
-        if not self.scanning:
+        if not self._waiting():
             self.dismiss("enrich")
 
     def action_merge(self) -> None:
         """j or Merge...: first on the platform to merge, then on the target."""
         platform = self.selected()
-        if platform is None or self.scanning:
+        if platform is None or self._waiting():
             return
         if self.merge_source is None and getattr(self.rows.get(platform), "parent", None):
             self.app.integrate(self, platform)  # a collection subfolder: into its platform, or left out again
@@ -1097,7 +1097,7 @@ class OverviewScreen(Screen):
     def action_rename(self) -> None:
         """F2 or Rename...: the name of a folder without a known system in the golden copy."""
         platform = self.selected()
-        if platform is None or self.scanning or self._subfolder(platform):
+        if platform is None or self._waiting() or self._subfolder(platform):
             return
         self.merge_source = None
         self.app.rename_platform(self, platform)
@@ -1114,7 +1114,7 @@ class OverviewScreen(Screen):
         from workbench_golden import golden_built, golden_folder
         from workbench_platforms import BACKENDS
 
-        if self.scanning:
+        if self._waiting():
             return
         if not golden_built(self.root_folder):
             self.show_status(tr("export.no_golden", golden=golden_folder(self.root_folder)))
@@ -1133,26 +1133,33 @@ class OverviewScreen(Screen):
 
     def action_normalize(self) -> None:
         """v: plans that the folders of one system go into one."""
-        if not self.scanning:
+        if not self._waiting():
             self.merge_source = None
             self.app.normalize(self)
 
     def action_system(self) -> None:
         """t: which system the highlighted platform holds, by hand."""
         platform = self.selected()
-        if platform is None or self.scanning or self._subfolder(platform):
+        if platform is None or self._waiting() or self._subfolder(platform):
             return
         self.merge_source = None
         self.app.assign_system(self, platform)
 
     def action_cleanup_all(self) -> None:
         """F12: the golden copy of every scanned platform, after one question."""
-        if not self.scanning:
+        if not self._waiting():
             self.app.build_golden(self)
 
     def action_folder(self) -> None:
-        if not self.scanning:
+        if not self._waiting():
             self.dismiss("folder")
+
+    def _waiting(self) -> bool:
+        """While something runs in the background the overview's keys wait: a note says so, instead of
+        the key doing nothing without a word."""
+        if self.scanning:
+            self.app.notify(tr("overview.wait"), timeout=4)
+        return self.scanning
 
     def set_scanning(self, scanning: bool) -> None:
         self.scanning = scanning
@@ -2065,6 +2072,7 @@ class WorkbenchApp(App):
             self._set_status(tr("window.choose_folder_status"))
             self.call_after_refresh(self.action_choose_folder)  # as the window does at the start
         elif self.config_loader is not None and _is_collection(directory):
+            self._set_status(tr("overview.loading"))  # shown before the reading begins, which takes seconds
             self.call_after_refresh(self.open_folder, directory)  # the overview, once the list is built
         else:
             self.open_folder(directory)  # at once, as before: the analysis starts right away
@@ -2823,9 +2831,14 @@ class WorkbenchApp(App):
 
             self.ask("question", title, plan.message(), then=answered)
 
+        def scanning(platform, number, count, done, total, report) -> None:
+            report(tr("overview.scanning", platform=platform, done=done, total=total, number=number, count=count),
+                   done, total)
+
         self._in_background(screen, lambda report: golden_plan(
             self.collection_root, config, lambda platform, number, count: report(
-                tr("golden.planning", platform=platform, number=number, count=count), number, count)), planned,
+                tr("golden.planning", platform=platform, number=number, count=count), number, count), scan=True,
+            scanning=lambda *state: scanning(*state, report)), planned,
             banner=tr("golden.patience"))
 
     def export_to(self, backend: str, asked: bool = False) -> None:
@@ -2854,7 +2867,8 @@ class WorkbenchApp(App):
                     if answer is None:
                         screen.show_status(tr("export.cancelled"))
                     elif answer == "update":
-                        self._in_background(screen, lambda report: run_golden(golden_plan(root, config), report),
+                        self._in_background(screen, lambda report: run_golden(golden_plan(root, config, scan=True),
+                                                                              report),
                                             lambda _outcome, error: self.export_to(backend, asked=True)
                                             if error is None else self.show_message("error", title, error),
                                             banner=tr("golden.patience"))
@@ -3000,8 +3014,10 @@ class WorkbenchApp(App):
             self._show_overview(tr("subfolder.integrated", folder=folder, target=target) if target
                                 else tr("subfolder.left_out", folder=folder), select=folder)
 
+        joining = screen.rows[folder].merged_into is None  # integrated now: it is scanned, which takes a while
         self._in_background(screen, lambda report: integrate_subfolder(root, folder, lambda done, total: report(
-            tr("subfolder.scanning", folder=folder, done=done, total=total), done, total)), done)
+            tr("subfolder.scanning", folder=folder, done=done, total=total), done, total)), done,
+            banner=tr("subfolder.patience", folder=folder) if joining else None)
 
     def unmerge_platform(self, screen: OverviewScreen, source: str) -> None:
         from workbench_db import unplan_merge

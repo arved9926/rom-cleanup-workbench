@@ -1557,7 +1557,7 @@ def _golden_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParse
     if roms is None:
         return 1
     try:
-        plan = golden_plan(roms, load_config())
+        plan = golden_plan(roms, load_config(), scan=True)
     except (OSError, ValueError, TypeError) as error:
         print(str(error), file=sys.stderr)
         return 1

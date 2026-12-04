@@ -10950,3 +10950,96 @@ class NoGamesInAMergeTerminalTests(OverviewTerminalBase):
             await self.settle(app, pilot)
             self.assertTrue(app.overview_open())
             self.assertEqual(self.overview_rows(app)["sms"][-2], "no games")
+
+
+class ProgressNotesTests(OverviewWindowBase):
+    """Merkliste 2 to 4: a note while the overview is read, a red line while j scans a subfolder, a note when an
+    overview key has to wait, and the golden copy scans what is not current first."""
+
+    def setUp(self):
+        super().setUp()
+        self.fill()
+
+    def labels(self, window):
+        import tkinter as tk
+
+        return [widget.cget("text") for widget in window.root.pack_slaves() if isinstance(widget, tk.Label)]
+
+    def test_reading_the_overview_shows_a_note(self):
+        window = self.make_window(self.roms)
+        with mock.patch.object(window, "_show_banner", wraps=window._show_banner) as banner:
+            window.open_folder(self.roms)
+        self.assertEqual(banner.call_args_list[0].args[0], "Reading the overview from the database …")
+        self.assertEqual(self.labels(window), [])  # gone once it is shown
+
+    def test_a_key_that_has_to_wait_says_so(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._busy = "reading"  # something runs in the background
+        with mock.patch.object(window, "_no_games_key") as key:
+            self.assertTrue(window._overview_key_waits())
+            key.assert_not_called()
+        self.assertEqual(self.labels(window), ["Please wait: something is still running (see the line at the bottom). "
+                                               "The key does nothing until it is done."])
+        window._busy = None
+        self.assertFalse(window._overview_key_waits())
+
+    def test_j_on_a_subfolder_shows_the_red_line_while_it_scans(self):
+        import threading
+
+        import workbench_db
+
+        sub = self.roms / "nes" / "top100"
+        sub.mkdir()
+        for number, name in enumerate(["A (USA)", "B (USA)", "C (USA)"], 1):
+            (sub / f"{number:03d} - {name}.nes").write_bytes(name.encode())
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        release = threading.Event()
+        real = workbench_db.integrate_subfolder
+
+        def slow(*args, **kwargs):
+            release.wait(10)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(workbench_db, "integrate_subfolder", slow):
+            window._integrate("nes/top100")
+            window.root.update()
+            shown = self.labels(window)
+            release.set()
+            self.finish(window)
+        self.assertEqual(shown, ["nes/top100 is integrated and scanned. With many files on a network drive this can "
+                                 "take some minutes."])
+        self.assertEqual(self.labels(window), [])
+        self.assertEqual(window.overview_panel.rows["nes/top100"].merged_into, "nes")
+
+    def test_the_golden_copy_scans_what_is_not_current_first(self):
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.scan_all(self.roms)
+        self.write("snes", "New (USA).sfc", b"n")  # changed since the scan
+        (self.roms / "gb").mkdir()
+        self.write("gb", "Tetris (World).gb", b"t")  # never scanned
+        before = CollectionSnapshot(self.roms)
+        scanned = []
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True,
+                                            scanning=lambda platform, *_state: scanned.append(platform))
+        self.assertEqual((plan.changed, plan.not_scanned), ([], []))
+        self.assertEqual(sorted(set(scanned)), ["gb", "snes"])
+        self.assertIn("snes/New (USA).sfc", [job.path for job in plan.jobs])
+        self.assertIn("gb/Tetris (World).gb", [job.path for job in plan.jobs])
+        assert_collection_unchanged(self, before)
+
+
+class ProgressNotesTerminalTests(OverviewTerminalBase):
+
+    async def test_a_key_that_has_to_wait_says_so(self):
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            app.screen.scanning = True
+            await pilot.press("n")
+            await pilot.pause()
+            self.assertIn("Please wait", " ".join(str(note.message) for note in app._notifications))
+            self.assertEqual(self.overview_rows(app)["nes"][-2], "not scanned")  # n did nothing
