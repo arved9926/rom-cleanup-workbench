@@ -10073,6 +10073,27 @@ class CollectionSubfolderTests(OverviewWindowBase):
                           "Doom/DOOM.EXE", "Doom/DOOM1.WAD", "Kirby.gb", "Super Mario Land.gb", "Tetris.gb"])
         assert_collection_unchanged(self, before)
 
+    def test_the_same_name_with_other_content_in_a_subfolder_gets_its_own_name(self):
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "gb" / "Featured Games").mkdir(parents=True)
+        self.write("gb", "Adventure Island 2.gb", b"one")
+        self.write("gb", "Featured Games/Adventure Island 2.gb", b"other")  # same name, other content
+        self.write("gb", "Featured Games/Tetris.gb", b"tetris")
+        self.rows()
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "gb/Featured Games"), "gb")
+        results = workbench_db.open_platform(self.roms, self.roms / "gb", self.config)
+        review = rf.Review(results, self.config, collection_root=self.roms, directory=self.roms / "gb")
+        island = next(result for result in results if result.title.startswith("Adventure"))
+        for entry in list(island.marked):
+            review.promote(island, entry)  # k: both stay
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(outcome.errors, [])
+        golden = self.repository.folder / "Golden Copy" / "gb"
+        self.assertEqual(sorted(path.name for path in golden.iterdir() if path.suffix == ".gb"),
+                         ["Adventure Island 2 [Featured Games].gb", "Adventure Island 2.gb", "Tetris.gb"])
+
     def test_consecutive_numbers(self):
         import workbench_golden
 

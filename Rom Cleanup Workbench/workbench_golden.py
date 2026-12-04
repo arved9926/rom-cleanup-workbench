@@ -222,7 +222,8 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
             # Another folder's file of that name gets [folder]; one of this folder that differs only in
             # case (QIX and Qix, possible on Linux) gets [2]: Windows and SD cards cannot hold both.
             path = PurePosixPath(destination)
-            label = folder if owner[0] != folder else None
+            # the folder's own name, never its path: gb/Featured Games gives "[Featured Games]"
+            label = PurePosixPath(folder).name if owner[0] != folder else None
             number = 1 if label else 2
             while True:
                 tag = label if number == 1 else (f"{label} {number}" if label else str(number))
