@@ -62,7 +62,7 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
                                         ("r  F5", "keys.scan"), ("a", "keys.scan_all"),
                                         ("F12", "keys.cleanup_all"), ("j", "keys.merge"),
                                         ("F2", "keys.rename"), ("t", "keys.system"), ("v", "keys.normalize"),
-                                        ("b", "keys.export")]),
+                                        ("b", "keys.export"), ("g", "keys.golden_view")]),
             ("keys.section.switches", [("d", "keys.deep_scan"), ("h", "keys.hide_empty"), ("n", "keys.no_games")]),
             ("keys.section.game", [("i", "keys.enrich")]),
             ("keys.section.program", [("f", "keys.other_roms_folder"), *zoom, ("c", "keys.credits"),

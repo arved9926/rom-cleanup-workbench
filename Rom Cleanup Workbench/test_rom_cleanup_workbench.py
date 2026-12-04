@@ -11138,3 +11138,88 @@ class EmptyStandardFolderTerminalTests(OverviewTerminalBase):
             await self.settle(app, pilot)
             self.assertIn("nes holds no games now and is hidden", str(app.screen.query_one("#overview-status").render()))
             self.assertNotIn("nes", self.overview_rows(app))
+
+
+class GoldenViewTests(OverviewWindowBase):
+    """Merkliste 7: g in the overview shows what the golden copy holds for a platform; o opens its folder."""
+
+    def setUp(self):
+        super().setUp()
+        import workbench_db
+        import workbench_golden
+
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.write("nes", "Title (Japan).nes", b"jap")
+        (self.roms / "nes" / "images").mkdir()
+        self.write("nes", "images/Title (USA)-image.png", b"png")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (USA).nes</path><name>Title</name>"
+            "<image>./images/Title (USA)-image.png</image></game></gameList>", encoding="utf-8")
+        self.write("snes", "057 Game (USA).sfc", b"g")
+        (self.roms / "famicom").mkdir()
+        self.write("famicom", "Only (Japan).nes", b"only")  # goes into nes by itself
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+
+    def test_the_blocks_name_folder_files_origin_renames_and_media(self):
+        import workbench_golden
+
+        title, subtitle, blocks, folder = workbench_golden.golden_view(self.roms, "nes", "current")
+        self.assertEqual(title, "Golden copy: nes")
+        self.assertEqual(folder, self.repository.folder / "Golden Copy" / "nes")
+        fields = {block[1]: block[2] for block in blocks if block[0] == "field"}
+        self.assertEqual((fields["Game files"], fields["Media in Media"], fields["gamelist.xml"], fields["State"]),
+                         ("2", "1", "2 entries", "current"))
+        lines = [block[1] for block in blocks if block[0] == "line"]
+        self.assertEqual(lines, ["Only (Japan).nes  (from famicom)", "Title (USA).nes  · 1 media"])
+        _title, _subtitle, blocks, _folder = workbench_golden.golden_view(self.roms, "snes")
+        self.assertIn("Game (USA).sfc  ← snes/057 Game (USA).sfc", [block[1] for block in blocks])
+        _title, _subtitle, blocks, folder = workbench_golden.golden_view(self.roms, "gb")
+        self.assertIsNone(folder)
+        self.assertIn("holds nothing of gb yet", blocks[0][1])
+
+    def test_g_in_the_window_shows_it_in_place_of_the_overview_and_o_opens_the_folder(self):
+        import workbench_golden
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        panel.tree.selection_set("nes")
+        panel.tree.focus("nes")
+        window._g_key()
+        self.assertEqual(window.info_panel.kind, "golden")
+        self.assertEqual(str(window.info_panel.text.tag_cget("heading", "foreground")), "#e3b341")  # yellow
+        self.assertFalse(panel.frame.winfo_manager())  # the overview waits behind it
+        with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:
+            window._open_golden_folder()
+        opened.assert_called_once_with(self.repository.folder / "Golden Copy" / "nes")
+        self.assertIn("Opened", window.status.get())
+        window._g_key()  # g again: back
+        self.assertIsNone(window.info_panel)
+        self.assertTrue(window.overview_panel.frame.winfo_manager())
+
+
+class GoldenViewTerminalTests(OverviewTerminalBase):
+
+    async def test_g_shows_the_golden_copy_and_esc_goes_back(self):
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            table = app.screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("nes"))
+            await pilot.press("g")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenScreen)
+            self.assertIn("Title (USA).nes", str(app.screen.query_one("#info-text").render()))
+            with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:
+                await pilot.press("o")
+                await pilot.pause()
+            opened.assert_called_once()
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertTrue(app.overview_open())

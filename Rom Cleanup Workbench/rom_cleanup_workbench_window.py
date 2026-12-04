@@ -558,15 +558,18 @@ class InfoPanel:
 
     def __init__(self, window: "ReviewWindow", kind: str, title: str, subtitle: str, blocks: list):
         self.window = window
-        self.kind = kind  # "game" or "report"
+        self.kind = kind  # "game", "report" or "golden" (the golden copy of a platform, g in the overview)
+        self.folder = None  # golden: its folder in the golden copy, for o
         self.blocks = blocks
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         heading = ttk.Frame(frame)
         heading.pack(fill="x", pady=(0, 8))
-        ttk.Label(heading, text=title, font=window.bold_font, foreground=_KEEP_TEXT).pack(side="left")
+        accent = _CHANGED_TEXT if kind == "golden" else _KEEP_TEXT  # the golden copy in yellow, set apart
+        ttk.Label(heading, text=title, font=window.bold_font, foreground=accent).pack(side="left")
         if subtitle:
             ttk.Label(heading, text=subtitle, foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
-        ttk.Label(heading, text=tr("game.close_hint" if kind == "game" else "report.close_hint"),
+        ttk.Label(heading, text=tr({"game": "game.close_hint", "golden": "golden.view.close_hint"}.get(
+                  kind, "report.close_hint")),
                   foreground=_LIGHT_GRAY).pack(side="right")
         body = ttk.Frame(frame)
         body.pack(fill="both", expand=True)
@@ -577,7 +580,7 @@ class InfoPanel:
         text.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         text.pack(side="left", fill="both", expand=True)
-        text.tag_configure("heading", font=window.bold_font, foreground=_KEEP_TEXT, spacing1=12, spacing3=4)
+        text.tag_configure("heading", font=window.bold_font, foreground=accent, spacing1=12, spacing3=4)
         text.tag_configure("label", font=window.bold_font)
         text.tag_configure("note", foreground=_LINE_COLOR)
         text.tag_configure("value", lmargin1=0, lmargin2=24)
@@ -1919,7 +1922,7 @@ class ReviewWindow:
             "x": self.demote_selected, "k": self.promote_selected, "s": self.toggle_settings,
             "f": self.choose_directory, "r": self.reanalyze, "c": self.show_credits, "q": self._quit_key,
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
-            "n": self._no_games_key, "g": self.toggle_report,
+            "n": self._no_games_key, "g": self._g_key, "o": self._open_golden_folder,
             "e": self._edit_key, "z": self.toggle_compact,
             "j": self._merge_key, "i": self._enrich_key, "t": self._system_key, "v": self._normalize_key,
             "b": self._export_key,
@@ -1994,7 +1997,49 @@ class ReviewWindow:
     def _overview_keys_work(self) -> bool:
         """The overview is shown, nothing lies on top of it, and no merge, enrichment or cleanup is running."""
         return (self.overview_panel is not None and self.settings_panel is None and self.folder_panel is None
-                and self.keys_panel is None and not self._questions and self._busy is None)
+                and self.keys_panel is None and self.info_panel is None and not self._questions
+                and self._busy is None)
+
+    def _g_key(self) -> None:
+        """g: in the overview the golden copy of the highlighted platform (and back); in a platform the report."""
+        if self.info_panel is not None and self.info_panel.kind == "golden":
+            self.close_info()
+        elif self._overview_keys_work():
+            self.open_golden_view()
+        else:
+            self.toggle_report()
+
+    def open_golden_view(self) -> None:
+        """What the golden copy holds for the highlighted platform, in place of the overview: its folder, the
+        game files under their names there, where they came from, the media and the gamelist.xml."""
+        from workbench_golden import golden_view
+
+        panel = self.overview_panel
+        folder = panel.selected() if panel is not None else None
+        if folder is None:
+            return
+        row = panel.rows[folder]
+        if row.parent:  # a collection subfolder: the platform it goes into, or lies in
+            folder = row.merged_into or row.parent
+            row = panel.rows.get(folder, row)
+        title, subtitle, blocks, golden = self._wait_for(
+            lambda: golden_view(self.collection_root, folder, getattr(row, "golden", None)))
+        info = self.info_panel = InfoPanel(self, "golden", title, subtitle, blocks)
+        info.folder = golden
+        panel.frame.pack_forget()  # comes back when the view closes
+        info.frame.pack(fill="both", expand=True)
+        self._refresh_locks()
+
+    def _open_golden_folder(self) -> None:
+        """o in the view of the golden copy: its folder in Explorer."""
+        from workbench_golden import open_in_file_manager
+
+        info = self.info_panel
+        if info is None or info.kind != "golden" or info.folder is None:
+            return
+        error = open_in_file_manager(info.folder)
+        self.status.set(tr("golden.view.open_failed", folder=info.folder, error=error) if error
+                        else tr("golden.view.opened", folder=info.folder))
 
     # The keys ---------------------------------------------------------------------------------
 
@@ -2220,8 +2265,14 @@ class ReviewWindow:
     def close_info(self) -> None:
         if self.info_panel is None:
             return
+        golden = self.info_panel.kind == "golden"
         self.info_panel.frame.destroy()
         self.info_panel = None
+        if golden and self.overview_panel is not None:  # back to the overview it lay on
+            self.overview_panel.frame.pack(fill="both", expand=True)
+            self._refresh_locks()
+            self.overview_panel.tree.focus_set()
+            return
         self._hide_panel()
 
     def _hide_empty_key(self) -> None:
