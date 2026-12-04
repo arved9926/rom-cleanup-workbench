@@ -735,6 +735,7 @@ class OverviewScreen(Screen):
         Binding("d,D", "toggle_full", show=False),
         Binding("h,H", "toggle_hide_empty", show=False),
         Binding("n,N", "toggle_no_games", show=False),
+        Binding("g,G", "golden_view", show=False),
         Binding("f,F", "folder", show=False),
     ]
     TOTAL = "*total*"
@@ -1030,6 +1031,20 @@ class OverviewScreen(Screen):
             self.show_status(tr("subfolder.only_j", folder=platform))
             return True
         return False
+
+    def action_golden_view(self) -> None:
+        """g: what the golden copy holds for the highlighted platform, as the game view shows a game."""
+        from workbench_golden import golden_view
+
+        platform = self.selected()
+        if platform is None or self._waiting():
+            return
+        row = self.rows[platform]
+        if row.parent:  # a collection subfolder: the platform it goes into, or lies in
+            platform = row.merged_into or row.parent
+            row = self.rows.get(platform, row)
+        title, subtitle, blocks, folder = golden_view(self.root_folder, platform, getattr(row, "golden", None))
+        self.app.push_screen(GoldenScreen(title, subtitle, blocks, folder))
 
     def action_toggle_no_games(self) -> None:
         """n: the highlighted folder holds no games (or does again)."""
@@ -1352,16 +1367,22 @@ class InfoScreen(Screen):
         self.blocks = blocks
 
     def compose(self) -> ComposeResult:
-        green = _green(self.app)
+        green = self.accent()
         head = Text(self._plain(self.title_text), style=f"bold {green}")
         if self.subtitle:
             head.append("   " + self._plain(self.subtitle), style="#888888")
         with Horizontal(id="keys-head"):
             yield Static(head, id="keys-title")
-            yield Static(tr("game.close_hint" if self.kind == "game" else "report.close_hint"), id="keys-hint",
-                         markup=False)
+            yield Static(tr({"game": "game.close_hint", "golden": "golden.view.close_hint"}.get(
+                self.kind, "report.close_hint")), id="keys-hint", markup=False)
         with VerticalScroll(id="info-body"):
             yield Static(self.text(green), id="info-text")
+
+    def accent(self) -> str:
+        """The colour of the title and the headings: green; the golden copy's view in yellow."""
+        if self.kind == "golden":
+            return "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
+        return _green(self.app)
 
     def _plain(self, text: str) -> str:
         if getattr(self.app, "ascii", False):
@@ -1399,6 +1420,26 @@ class InfoScreen(Screen):
         """e: the form for the game's information (the app opens it once this view is closed)."""
         if self.kind == "game":
             self.dismiss("edit")
+
+
+class GoldenScreen(InfoScreen):
+    """g in the overview: the golden copy of a platform; g, q or Esc go back, o opens its folder."""
+
+    BINDINGS = [Binding("escape,q,Q,g,G", "close", show=False), Binding("o,O", "open_folder", show=False),
+                Binding("f1,question_mark", "show_keys", show=False)]
+
+    def __init__(self, title: str, subtitle: str, blocks: list, folder):
+        super().__init__("golden", title, subtitle, blocks)
+        self.folder = folder
+
+    def action_open_folder(self) -> None:
+        from workbench_golden import open_in_file_manager
+
+        if self.folder is None:
+            return
+        error = open_in_file_manager(self.folder)
+        self.app.notify(tr("golden.view.open_failed", folder=self.folder, error=error) if error
+                        else tr("golden.view.opened", folder=self.folder), timeout=4)
 
 
 class EditScreen(Screen):

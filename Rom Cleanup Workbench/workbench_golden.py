@@ -576,3 +576,83 @@ def golden_states(root: Path, config, rows) -> dict[str, str]:
     with Collection(root) as collection:
         states = {row.folder: golden_state(collection, row, config) for row in rows}
     return {folder: state for folder, state in states.items() if state is not None}
+
+
+# The view of the golden copy (g in the overview) --------------------------------------------------------
+
+def golden_view(root: Path, platform: str, state: str | None = None) -> tuple[str, str, list, Path | None]:
+    """What the golden copy holds for a platform of the overview (with the folders that go into it):
+    (title, subtitle, blocks of workbench_view, its folder in the golden copy or None). Reads the database's
+    list of the golden copy's files and its gamelist.xml; changes nothing."""
+    import xml.etree.ElementTree as ET
+
+    from translations import tr
+    from workbench_db import Collection
+
+    root = Path(root)
+    golden = golden_folder(root)
+    title = tr("golden.view.title", platform=platform)
+    with Collection(root) as collection:
+        members = set(collection.members(platform))
+        members |= {key for key, target in collection.merges().items() if target in members}  # its subfolders
+        files = {path: values for path, values in collection.golden_files().items() if values[0] in members}
+    names = sorted({path.split("/", 1)[0] for path in files}, key=str.casefold)
+    if golden is None or not names:
+        return title, "", [("note", tr("golden.view.none", platform=platform))], None
+    blocks: list = []
+    for name in names:
+        folder = golden / name
+        own = {path: values for path, values in files.items() if path.split("/", 1)[0] == name}
+        games = {path: values for path, values in own.items()
+                 if not path.startswith(f"{name}/{MEDIA_FOLDER}/") and values[1] != GAMELIST}
+        media = [path for path in own if path.startswith(f"{name}/{MEDIA_FOLDER}/")]
+        media_of: dict[str, int] = {}
+        entries = None
+        try:
+            tree = ET.parse(folder / "gamelist.xml")
+            entries = 0
+            for game in tree.getroot().iter("game"):
+                entries += 1
+                rom = (game.findtext("path") or "").removeprefix("./")
+                media_of[rom] = sum(1 for child in game if (child.text or "").startswith(f"./{MEDIA_FOLDER}/"))
+        except (OSError, ET.ParseError):
+            pass
+        size = sum(values[2] or 0 for values in own.values())
+        blocks.append(("heading", tr("golden.view.platform", folder=name)))
+        blocks.append(("field", tr("golden.view.folder"), str(folder)))
+        blocks.append(("field", tr("golden.view.games"), str(len(games))))
+        blocks.append(("field", tr("golden.view.size"), megabytes(size)))
+        blocks.append(("field", tr("golden.view.media"), str(len(media))))
+        blocks.append(("field", "gamelist.xml", tr("golden.view.entries", count=entries) if entries is not None
+                       else tr("golden.view.gamelist_missing")))
+        if state:
+            blocks.append(("field", tr("golden.view.state"), tr(f"overview.golden.{state}")))
+        blocks.append(("heading", tr("golden.view.games_heading", count=len(games))))
+        for path in sorted(games, key=str.casefold):
+            relative = path.split("/", 1)[1]
+            source = games[path][1]
+            line = relative
+            if PurePosixPath(source).name != PurePosixPath(relative).name:  # 057 Robocop, [Featured Games]
+                line += "  " + tr("golden.view.renamed", source=source)
+            elif games[path][0] != platform:  # from a folder that goes into it, or a subfolder
+                line += "  " + tr("golden.view.from", source=games[path][0])
+            if media_of.get(relative):
+                line += "  · " + tr("golden.view.media_count", count=media_of[relative])
+            blocks.append(("line", line))
+    subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)
+    return title, subtitle, blocks, golden / names[0]
+
+
+def open_in_file_manager(folder: Path) -> str | None:
+    """Opens the folder in Explorer (Windows) or the file manager (elsewhere); returns an error, if any."""
+    import subprocess
+    import sys
+
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(folder))  # noqa: S606 - the user's own folder
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
+    except OSError as error:
+        return str(error)
+    return None
