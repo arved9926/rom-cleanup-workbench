@@ -275,7 +275,7 @@ def export_plan(root: Path, backend: str, config, progress=None) -> ExportPlan:
                 if _same_content(source_dir / relative, golden / owner / relative):
                     continue  # the other platform brings the very same file
                 path = PurePosixPath(relative)
-                destination = str(path.with_name(f"{path.stem} [{folder}]{path.suffix}"))
+                destination = str(path.with_name(f"{path.stem} [{PurePosixPath(folder).name}]{path.suffix}"))
                 platform.renamed.append((relative, destination))
             taken[destination.casefold()] = folder
             platform.names[relative] = destination
