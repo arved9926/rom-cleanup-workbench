@@ -553,6 +553,66 @@ class KeysPanel:
                     wraplength=max(event.width, 1)))
 
 
+class GoldenPanel:
+    """g in the overview: the golden copy, one row per folder, in yellow; Enter shows a folder's files, o opens
+    its folder in Explorer, g or Esc go back to the overview."""
+
+    _COLUMNS = ("sources", "games", "size", "media", "gamelist", "state")
+    _NUMERIC = ("games", "size", "media")
+
+    def __init__(self, window: "ReviewWindow", rows, golden: Path):
+        self.window = window
+        self.rows = {row.name: row for row in rows}
+        self.golden = golden
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+        heading = ttk.Frame(frame)
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        ttk.Label(heading, text=tr("golden.overview.title"), font=window.bold_font,
+                  foreground=_CHANGED_TEXT).pack(side="left")
+        ttk.Label(heading, text=str(golden), foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
+        ttk.Label(heading, text=tr("golden.overview.hint"), foreground=_LIGHT_GRAY).pack(side="right")
+        tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
+        tree.heading("#0", text=tr("golden.overview.folder"), anchor="w")
+        tree.column("#0", width=220, stretch=False)
+        for column in self._COLUMNS:
+            numeric = column in self._NUMERIC
+            tree.heading(column, text=tr(f"golden.overview.{column}"), anchor="e" if numeric else "w")
+            tree.column(column, width=110 if numeric else 180, anchor="e" if numeric else "w",
+                        stretch=column == "sources")
+        tree.tag_configure("total", font=window.bold_font)
+        tree.tag_configure("outdated", foreground=_CHANGED_TEXT)
+        tree.grid(row=1, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+        from workbench_golden import megabytes
+
+        for row in rows:
+            tree.insert("", "end", row.name, text=row.name, tags=("outdated",) if row.state == "outdated" else (),
+                        values=(", ".join(row.sources), _count(row.games), megabytes(row.size), _count(row.media),
+                                tr("golden.overview.yes") if row.gamelist else "–",
+                                tr(f"overview.golden.{row.state}") if row.state else ""))
+        tree.insert("", "end", "*total*", text=tr("overview.total"), tags=("total",),
+                    values=("", _count(sum(row.games for row in rows)), megabytes(sum(row.size for row in rows)),
+                            _count(sum(row.media for row in rows)), "", ""))
+        tree.bind("<Return>", lambda _event: self.open() or "break")
+        tree.bind("<Double-Button-1>", lambda _event: self.open() or "break")
+        if rows:
+            tree.selection_set(rows[0].name)
+            tree.focus(rows[0].name)
+
+    def selected(self):
+        selection = self.tree.selection()
+        return self.rows.get(selection[0]) if selection else None
+
+    def open(self) -> None:
+        row = self.selected()
+        if row is not None:
+            self.window.open_golden_view(row.platform, row.state)
+
+
 class InfoPanel:
     """The game view (i) or the gamelist report (g) in place of the list: blocks of workbench_view."""
 
@@ -1127,6 +1187,7 @@ class ReviewWindow:
         self.folder_panel = None
         self.keys_panel = None  # all keys, on F1 or ?
         self.info_panel = None  # the game view (i) or the gamelist report (g)
+        self.golden_panel = None  # g in the overview: the golden copy, one row per folder
         self.edit_panel = None  # the form for a game's information (e in the game view)
         self._game_info = {}  # rom -> what the database knows about it (gamelist.xml, media)
         self.list_sort = load_list_sort(settings_path)  # "name" or "genre" (a click on the heading)
@@ -1997,36 +2058,58 @@ class ReviewWindow:
     def _overview_keys_work(self) -> bool:
         """The overview is shown, nothing lies on top of it, and no merge, enrichment or cleanup is running."""
         return (self.overview_panel is not None and self.settings_panel is None and self.folder_panel is None
-                and self.keys_panel is None and self.info_panel is None and not self._questions
-                and self._busy is None)
+                and self.keys_panel is None and self.info_panel is None and self.golden_panel is None
+                and not self._questions and self._busy is None)
 
     def _g_key(self) -> None:
-        """g: in the overview the golden copy of the highlighted platform (and back); in a platform the report."""
+        """g: in the overview the golden copy (and back); in a platform the gamelist report."""
         if self.info_panel is not None and self.info_panel.kind == "golden":
-            self.close_info()
+            self.close_info()  # back to the golden copy's rows
+        elif self.golden_panel is not None:
+            self.close_golden()
         elif self._overview_keys_work():
-            self.open_golden_view()
+            self.open_golden()
         else:
             self.toggle_report()
 
-    def open_golden_view(self) -> None:
-        """What the golden copy holds for the highlighted platform, in place of the overview: its folder, the
-        game files under their names there, where they came from, the media and the gamelist.xml."""
-        from workbench_golden import golden_view
+    def open_golden(self) -> None:
+        """The golden copy in place of the overview: one row per folder, with where it came from, its game files,
+        size, media, gamelist.xml and state."""
+        from workbench_golden import golden_folder, golden_overview
 
         panel = self.overview_panel
-        folder = panel.selected() if panel is not None else None
-        if folder is None:
+        states = {folder: row.golden for folder, row in panel.rows.items() if getattr(row, "golden", None)}
+        root = self.collection_root
+        rows = self._wait_for(lambda: golden_overview(root, states))
+        golden = self.golden_panel = GoldenPanel(self, rows, golden_folder(root))
+        panel.frame.pack_forget()  # comes back when the golden copy closes
+        golden.frame.pack(fill="both", expand=True)
+        self._refresh_locks()
+        golden.tree.focus_set()
+        if not rows:
+            self.status.set(tr("golden.overview.empty"))
+
+    def close_golden(self) -> None:
+        if self.golden_panel is None:
             return
-        row = panel.rows[folder]
-        if row.parent:  # a collection subfolder: the platform it goes into, or lies in
-            folder = row.merged_into or row.parent
-            row = panel.rows.get(folder, row)
+        self.golden_panel.frame.destroy()
+        self.golden_panel = None
+        if self.overview_panel is not None:
+            self.overview_panel.frame.pack(fill="both", expand=True)
+            self._refresh_locks()
+            self.overview_panel.tree.focus_set()
+
+    def open_golden_view(self, platform: str, state: str | None = None) -> None:
+        """Enter on a row of the golden copy: its game files under their names there, where they came from, their
+        media; g or Esc lead back to the rows."""
+        from workbench_golden import golden_view
+
         title, subtitle, blocks, golden = self._wait_for(
-            lambda: golden_view(self.collection_root, folder, getattr(row, "golden", None)))
+            lambda: golden_view(self.collection_root, platform, state))
         info = self.info_panel = InfoPanel(self, "golden", title, subtitle, blocks)
         info.folder = golden
-        panel.frame.pack_forget()  # comes back when the view closes
+        if self.golden_panel is not None:
+            self.golden_panel.frame.pack_forget()
         info.frame.pack(fill="both", expand=True)
         self._refresh_locks()
 
@@ -2035,11 +2118,18 @@ class ReviewWindow:
         from workbench_golden import open_in_file_manager
 
         info = self.info_panel
-        if info is None or info.kind != "golden" or info.folder is None:
+        if info is not None and info.kind == "golden":
+            folder = info.folder
+        elif self.golden_panel is not None and info is None:
+            row = self.golden_panel.selected()
+            folder = self.golden_panel.golden / row.name if row is not None else self.golden_panel.golden
+        else:
             return
-        error = open_in_file_manager(info.folder)
-        self.status.set(tr("golden.view.open_failed", folder=info.folder, error=error) if error
-                        else tr("golden.view.opened", folder=info.folder))
+        if folder is None:
+            return
+        error = open_in_file_manager(folder)
+        self.status.set(tr("golden.view.open_failed", folder=folder, error=error) if error
+                        else tr("golden.view.opened", folder=folder))
 
     # The keys ---------------------------------------------------------------------------------
 
@@ -2268,6 +2358,11 @@ class ReviewWindow:
         golden = self.info_panel.kind == "golden"
         self.info_panel.frame.destroy()
         self.info_panel = None
+        if golden and self.golden_panel is not None:  # back to the golden copy's rows it lay on
+            self.golden_panel.frame.pack(fill="both", expand=True)
+            self._refresh_locks()
+            self.golden_panel.tree.focus_set()
+            return
         if golden and self.overview_panel is not None:  # back to the overview it lay on
             self.overview_panel.frame.pack(fill="both", expand=True)
             self._refresh_locks()
@@ -3389,6 +3484,8 @@ class ReviewWindow:
             self.close_edit()
         elif self.info_panel is not None:
             self.close_info()
+        elif self.golden_panel is not None:
+            self.close_golden()
         elif self.folder_panel is not None:
             self.close_folder_panel()
         elif self.settings_panel is not None:

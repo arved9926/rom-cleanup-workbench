@@ -656,3 +656,46 @@ def open_in_file_manager(folder: Path) -> str | None:
     except OSError as error:
         return str(error)
     return None
+
+
+@dataclass
+class GoldenRow:
+    """One folder of the golden copy, for its overview (g): where it came from and what it holds."""
+
+    name: str  # the folder in the golden copy (snes, megadrive)
+    platform: str  # the platform of the overview it belongs to (the folder the others go into)
+    sources: list  # the folders of the collection its files came from
+    games: int = 0
+    size: int = 0
+    media: int = 0
+    gamelist: bool = False
+    state: str | None = None  # missing, current or outdated, as the overview's column shows it
+
+
+def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
+    """Every folder of the golden copy, by name, from the database's list of its files; reads nothing else.
+    states: platform folder -> state of its golden copy (the overview's column)."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        files = collection.golden_files()
+        targets = collection.merges()
+    rows: dict[str, GoldenRow] = {}
+    for path, (folder, source, size, _mtime) in files.items():
+        name, _, rest = path.partition("/")
+        head = targets.get(folder) or folder
+        head = targets.get(head) or head
+        row = rows.setdefault(name.casefold(), GoldenRow(name, head, []))
+        if folder not in row.sources:
+            row.sources.append(folder)
+        row.size += size or 0
+        if rest.startswith(f"{MEDIA_FOLDER}/"):
+            row.media += 1
+        elif source == GAMELIST:
+            row.gamelist = True
+        else:
+            row.games += 1
+    for row in rows.values():
+        row.sources.sort(key=str.casefold)
+        row.state = (states or {}).get(row.platform)
+    return sorted(rows.values(), key=lambda row: row.name.casefold())

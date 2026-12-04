@@ -11178,26 +11178,31 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertIsNone(folder)
         self.assertIn("holds nothing of gb yet", blocks[0][1])
 
-    def test_g_in_the_window_shows_it_in_place_of_the_overview_and_o_opens_the_folder(self):
+    def test_g_in_the_window_shows_the_golden_copy_enter_a_folder_and_o_opens_it(self):
         import workbench_golden
 
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         panel = window.overview_panel
-        panel.tree.selection_set("nes")
-        panel.tree.focus("nes")
-        window._g_key()
+        window._g_key()  # the golden copy, one row per folder
+        golden = window.golden_panel
+        self.assertEqual(sorted(golden.rows), ["nes", "snes"])
+        self.assertEqual(golden.rows["nes"].sources, ["famicom", "nes"])
+        self.assertEqual((golden.rows["nes"].games, golden.rows["nes"].media), (2, 1))
+        self.assertFalse(panel.frame.winfo_manager())  # the overview waits behind it
+        golden.tree.selection_set("nes")
+        golden.open()  # Enter: the files of nes
         self.assertEqual(window.info_panel.kind, "golden")
         self.assertEqual(str(window.info_panel.text.tag_cget("heading", "foreground")), "#e3b341")  # yellow
-        self.assertFalse(panel.frame.winfo_manager())  # the overview waits behind it
         with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:
             window._open_golden_folder()
         opened.assert_called_once_with(self.repository.folder / "Golden Copy" / "nes")
-        self.assertIn("Opened", window.status.get())
-        window._g_key()  # g again: back
+        window._g_key()  # back to the rows
         self.assertIsNone(window.info_panel)
+        self.assertIsNotNone(window.golden_panel)
+        window._on_escape()  # back to the overview
+        self.assertIsNone(window.golden_panel)
         self.assertTrue(window.overview_panel.frame.winfo_manager())
-
 
 class GoldenViewTerminalTests(OverviewTerminalBase):
 
