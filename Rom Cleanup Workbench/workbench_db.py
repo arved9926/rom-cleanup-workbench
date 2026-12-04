@@ -1952,11 +1952,13 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
 
 
 def _join_subfolder(collection: "Collection", directory: Path, platform: str) -> None:
-    """A collection subfolder (gb/Featured Games, mame/MAME) is part of its platform: it goes into it by
-    itself, its games analysed with the platform's and copied into its golden copy folder, unless j took it
-    out (apart)."""
+    """A subfolder named like its platform (mame/MAME, gb/GB, left over from moving one folder into the other)
+    is no collection of its own: it goes into its platform by itself, unless j took it out. Every other
+    collection subfolder (gb/Featured Games, snes/HACKS) stays out until j integrates it: that is the user's
+    decision, folder by folder."""
     key = collection.key(directory)
-    if collection.merge_target(key) or collection.is_apart(key):
+    if (directory.name.casefold() != Path(platform).name.casefold() or collection.merge_target(key)
+            or collection.is_apart(key)):
         return
     collection.plan_merge(key, collection.merge_target(platform) or platform)
 
@@ -2000,6 +2002,13 @@ def join_systems(collection: "Collection", folders, family: str, has_games=None)
 PROGRAM_EXTENSIONS = frozenset({
     ".exe", ".com", ".bat", ".cmd", ".dll", ".dat", ".cfg", ".conf", ".ovl", ".drv", ".sys", ".cnf", ".pc",
     ".sh", ".py", ".lua", ".json", ".db", ".so",
+    # what an emulator writes next to the games: high scores, NVRAM, save states, recorded input
+    ".hi", ".hs", ".nv", ".nvram", ".state", ".sta", ".inp", ".cht",
+})
+# Folders an emulator or frontend keeps beside the games: never a collection of games of their own.
+EMULATOR_FOLDERS = frozenset({
+    "hi", "hiscore", "nvram", "cfg", "config", "saves", "save", "savestates", "states", "sta", "snap", "snaps",
+    "inp", "memcard", "diff", "cheats", "cheat", "logs", "backup", "backups",
 })
 
 
@@ -2044,6 +2053,7 @@ def collection_subfolders(directory: Path) -> list[str]:
     for name in sorted(names, key=str.casefold):
         child = directory / name
         if (category_of(name) or name.casefold() in _MEDIA_FOLDERS or Path(name).suffix
+                or name.casefold() in EMULATOR_FOLDERS or name.casefold().startswith("logs")
                 or _INDEX_FOLDER_RE.match(name)):
             continue  # a letter (A ... Z) is part of the folder sorted by initial, no collection of its own
         try:

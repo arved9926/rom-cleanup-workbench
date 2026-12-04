@@ -2709,6 +2709,8 @@ class WorkbenchApp(App):
         cancel = threading.Event()
         self._batch = cancel
         screen.set_scanning(True)
+        if only is None:  # the overview that shows the result is a new screen: the line goes with this one
+            self._show_banner(screen, tr("scan_all.patience"))
         root = self.collection_root
         try:
             config = self.config_loader()
@@ -2737,20 +2739,25 @@ class WorkbenchApp(App):
 
         self.run_worker(work, thread=True, group="scan-all", exit_on_error=False)
 
+    @staticmethod
+    def _show_banner(screen: OverviewScreen, text: str) -> Static:
+        """A red line above the overview's table while long work runs (scan all, golden copy, export, enrich);
+        it goes with the screen, or the caller removes it."""
+        line = Static(text, id="overview-banner", markup=False)
+        line.styles.background = "darkred"
+        line.styles.color = "white"
+        line.styles.text_style = "bold"
+        line.styles.padding = (0, 1)
+        screen.mount(line, before=screen.query_one("#overview-table"))
+        return line
+
     def _in_background(self, screen: OverviewScreen, work, finished, banner: str | None = None) -> None:
         """Runs work(report) in a thread; report(text, done, total) shows the progress at the bottom of the
         overview. finished(result, error) follows in the main thread. Meanwhile the overview is locked."""
         self.deleting = True
         screen.set_scanning(True)
         screen.query_one("#overview-cancel", Button).display = False  # this work is not cancelled halfway
-        banner_line = None
-        if banner:  # a red line above the table while it runs (Enrich: it can take hours)
-            banner_line = Static(banner, id="overview-banner", markup=False)
-            banner_line.styles.background = "darkred"
-            banner_line.styles.color = "white"
-            banner_line.styles.text_style = "bold"
-            banner_line.styles.padding = (0, 1)
-            screen.mount(banner_line, before=screen.query_one("#overview-table"))
+        banner_line = self._show_banner(screen, banner) if banner else None
         last_redraw = 0.0
 
         def report(text: str, done: int, total: int) -> None:
@@ -2803,13 +2810,15 @@ class WorkbenchApp(App):
                     return
                 self._in_background(screen, lambda report: run_golden(plan, report),
                                     lambda outcome, error: self._golden_finished(
-                                        screen, plan, outcome if error is None else GoldenOutcome(errors=[error])))
+                                        screen, plan, outcome if error is None else GoldenOutcome(errors=[error])),
+                                    banner=tr("golden.patience"))
 
             self.ask("question", title, plan.message(), then=answered)
 
         self._in_background(screen, lambda report: golden_plan(
             self.collection_root, config, lambda platform, number, count: report(
-                tr("golden.planning", platform=platform, number=number, count=count), number, count)), planned)
+                tr("golden.planning", platform=platform, number=number, count=count), number, count)), planned,
+            banner=tr("golden.patience"))
 
     def export_to(self, backend: str, asked: bool = False) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
@@ -2839,7 +2848,8 @@ class WorkbenchApp(App):
                     elif answer == "update":
                         self._in_background(screen, lambda report: run_golden(golden_plan(root, config), report),
                                             lambda _outcome, error: self.export_to(backend, asked=True)
-                                            if error is None else self.show_message("error", title, error))
+                                            if error is None else self.show_message("error", title, error),
+                                            banner=tr("golden.patience"))
                     else:
                         self.export_to(backend, asked=True)
 
@@ -2858,12 +2868,14 @@ class WorkbenchApp(App):
                     return
                 self._in_background(screen, lambda report: run_export(plan, report),
                                     lambda outcome, error: self._export_finished(
-                                        screen, plan, outcome if error is None else ExportOutcome(errors=[error])))
+                                        screen, plan, outcome if error is None else ExportOutcome(errors=[error])),
+                                    banner=tr("export.patience"))
 
             self.ask("question", title, plan.message(), (("export.go", True), ("settings.cancel", False)), False,
                      then=answered)
 
-        self._in_background(screen, lambda report: export_plan(root, backend, config, report), planned)
+        self._in_background(screen, lambda report: export_plan(root, backend, config, report), planned,
+                            banner=tr("export.patience"))
 
     def _export_finished(self, screen: OverviewScreen, plan, outcome) -> None:
         message = outcome.message(plan)

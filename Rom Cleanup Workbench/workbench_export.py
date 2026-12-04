@@ -163,9 +163,9 @@ def _inside(path: Path, folder: Path) -> bool:
 
 def _game_files(directory: Path, skip=()) -> list[str]:
     """What a platform's export copies: its game files and game folders (DOS, ScummVM, multi-disc
-    folders), without the gamelist.xml, side files, hidden files, media folders and the subfolders in
-    skip (collection subfolders: they go in on their own, if at all)."""
-    from workbench_db import PLATFORM_SIDE_EXTENSIONS
+    folders), without the gamelist.xml, side files, hidden files, media and emulator folders (hi, nvram,
+    saves) and the subfolders in skip (collection subfolders: they go in on their own, if at all)."""
+    from workbench_db import EMULATOR_FOLDERS, PLATFORM_SIDE_EXTENSIONS
     from workbench_gamelist import category_of
 
     found = []
@@ -174,6 +174,7 @@ def _game_files(directory: Path, skip=()) -> list[str]:
         top = here == directory
         folders[:] = sorted(name for name in folders if not name.startswith(".") and not (
             top and (category_of(name) or name.casefold() in _MEDIA_FOLDERS or name in skip
+                     or name.casefold() in EMULATOR_FOLDERS or name.casefold().startswith("logs")
                      or not _holds_games(here / name))))
         for name in sorted(names):
             if name.startswith(".") or (top and (name.casefold().startswith("gamelist")
