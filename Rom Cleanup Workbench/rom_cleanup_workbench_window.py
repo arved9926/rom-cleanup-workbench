@@ -1127,6 +1127,7 @@ class ReviewWindow:
         self._case_hints: set[Path] = set()  # roms folders whose hint on case twins was shown in this run
         self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
         self._choosing_repository = None  # a roms folder without one: the folder choice picks its game repository
+        self._wait_note = None  # the yellow line of _overview_key_waits
         self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
         self._waiting = False  # _wait_for: a short job runs in a thread, the window only redraws meanwhile
         # The roms folder of the collection; None while a folder is open on its own.
@@ -1450,6 +1451,11 @@ class ReviewWindow:
         self._clear()
         self.directory = self.collection_root
         self._show_directory()
+        note = self._show_banner(tr("overview.loading"), "#1f6feb")  # it takes seconds on a NAS
+        bar = self.bottom_progress
+        bar.configure(mode="indeterminate", value=0, maximum=100)
+        bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
+        bar.start(15)
         try:
             config = self.config_loader()
             root = self.collection_root
@@ -1457,6 +1463,11 @@ class ReviewWindow:
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
             return
+        finally:
+            note.destroy()
+            if self._busy is None:  # the bar of work in the background stays
+                bar.stop()
+                bar.place_forget()
         self.close_keys()
         self.close_overview()
         panel = self.overview_panel = OverviewPanel(self, rows)
@@ -1907,16 +1918,18 @@ class ReviewWindow:
             "j": self._merge_key, "i": self._enrich_key, "t": self._system_key, "v": self._normalize_key,
             "b": self._export_key,
         }
+        waiting = set("adhnjitvbr")  # the overview's keys: they wait for work in the background, with a note
         for key, action in keys.items():
             for variant in (key, key.upper()):
-                self.root.bind(f"<KeyPress-{variant}>", lambda _event, action=action: action())
+                self.root.bind(f"<KeyPress-{variant}>", lambda _event, action=action, key=key: None
+                               if key in waiting and self._overview_key_waits() else action())
         for number in range(len(_SCOPES)):
             self.root.bind(f"<KeyPress-{number + 1}>", lambda _event, number=number: self._choose_scope(number))
         # Enter: the game view (2026-11-25, formerly i); the cleanup is on F12.
         self.root.bind("<Return>", lambda _event: self._enter_key())
         self.root.bind("<KP_Enter>", lambda _event: self._enter_key())
-        self.root.bind("<F12>", lambda _event: self.confirm_delete())
-        self.root.bind("<F2>", lambda _event: self._rename_key())
+        self.root.bind("<F12>", lambda _event: None if self._overview_key_waits() else self.confirm_delete())
+        self.root.bind("<F2>", lambda _event: None if self._overview_key_waits() else self._rename_key())
         self.root.bind("<slash>", lambda _event: self.focus_search())
         self.root.bind("<KP_Divide>", lambda _event: self.focus_search())
         self.root.bind("<F5>", lambda _event: self.reanalyze())
@@ -2670,12 +2683,24 @@ class ReviewWindow:
             raise outcome["error"]
         return outcome.get("value")
 
-    def _show_banner(self, text: str):
-        """A red line across the top of the middle, above the overview and covering nothing, for long work
-        (scan all, golden copy, export, enrich). The caller destroys it when the work is done."""
-        label = tk.Label(self.root, text=text, bg="#b00020", fg="white", pady=6, font=("TkDefaultFont", 11, "bold"))
+    def _show_banner(self, text: str, background: str = "#b00020", foreground: str = "white"):
+        """A line across the top of the middle, above the overview and covering nothing: red for long work
+        (scan all, golden copy, export, enrich, j), blue while the overview is read, yellow for a key that
+        has to wait. The caller destroys it when the work is done."""
+        label = tk.Label(self.root, text=text, bg=background, fg=foreground, pady=6,
+                         font=("TkDefaultFont", 11, "bold"))
         label.pack(before=self.middle, fill="x")
         return label
+
+    def _overview_key_waits(self) -> bool:
+        """An overview key while something runs in the background: a yellow note says to wait (for some
+        seconds), instead of the key doing nothing without a word."""
+        if self.overview_panel is None or (self._busy is None and self._batch is None):
+            return False
+        if self._wait_note is None or not self._wait_note.winfo_exists():
+            self._wait_note = self._show_banner(tr("overview.wait"), "#e3b341", "black")
+            self.root.after(4000, self._wait_note.destroy)
+        return True
 
     def _in_background(self, work, finished, writing: bool = False, banner: str | None = None) -> None:
         """Runs work(report) in a thread, so that the window keeps answering and redrawing.
@@ -2785,8 +2810,13 @@ class ReviewWindow:
                                golden=str(plan.golden)).split("\n")[0])
             back()
 
+        def scanning(platform, number, count, done, total, report) -> None:
+            report(tr("overview.scanning", platform=platform, done=done, total=total, number=number, count=count),
+                   done, total)
+
         self._in_background(lambda report: golden_plan(root, config, lambda platform, number, count: report(
-            tr("golden.planning", platform=platform, number=number, count=count), number, count)), planned,
+            tr("golden.planning", platform=platform, number=number, count=count), number, count), scan=True,
+            scanning=lambda *state: scanning(*state, report)), planned,
             banner=tr("golden.patience"))
 
     def _enrich_key(self) -> None:
@@ -2907,8 +2937,10 @@ class ReviewWindow:
             self.status.set(tr("subfolder.integrated", folder=folder, target=target) if target
                             else tr("subfolder.left_out", folder=folder))
 
+        joining = self.overview_panel.rows[folder].merged_into is None  # integrated now: scanned, which takes a while
         self._in_background(lambda report: integrate_subfolder(root, folder, lambda done, total: report(
-            tr("subfolder.scanning", folder=folder, done=done, total=total), done, total)), done)
+            tr("subfolder.scanning", folder=folder, done=done, total=total), done, total)), done,
+            banner=tr("subfolder.patience", folder=folder) if joining else None)
 
     def _system_key(self) -> None:
         """t in the overview: which system the highlighted platform holds, by hand."""
@@ -2987,7 +3019,7 @@ class ReviewWindow:
                     self.status.set(tr("export.cancelled"))
                     return
                 if answer == "update":
-                    self._in_background(lambda report: run_golden(golden_plan(root, config), report),
+                    self._in_background(lambda report: run_golden(golden_plan(root, config, scan=True), report),
                                         lambda _outcome, error: self.export_to(backend, asked=True) if error is None
                                         else messagebox.showerror(title, error, parent=self.root), writing=True,
                                         banner=tr("golden.patience"))

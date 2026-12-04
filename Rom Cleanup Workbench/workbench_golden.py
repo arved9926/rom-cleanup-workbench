@@ -358,12 +358,14 @@ def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> None:
             jobs[f"{folder}/{relative}"] = Job(f"{folder}/{relative}", folder, source=Path(current) / file)
 
 
-def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
-    """What updating the golden copy does; reads, writes nothing (but the database's numbers).
-    progress(platform, number, count) counts the platforms."""
+def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=None) -> GoldenPlan:
+    """What updating the golden copy does; reads the collection, writes nothing there (only the database).
+    progress(platform, number, count) counts the platforms. scan: platforms never scanned or changed since
+    their scan are scanned first (quickly: only what changed), rather than left as their golden copy is;
+    scanning(platform, number, count, done, total) reports that."""
     from translations import tr
     from workbench_db import (
-        CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, golden_target, open_platform, overview,
+        CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, golden_target, open_platform, overview, scan_all,
         with_own_settings,
     )
     from workbench_gamelist import build_gamelist
@@ -379,6 +381,15 @@ def golden_plan(root: Path, config, progress=None) -> GoldenPlan:
         plan.problem = tr("golden.inside", golden=str(golden), roms=str(root))
         return plan
     rows = overview(root, config)
+    if scan:  # what is not current (never scanned, changed since) is scanned first, as "scan all" would
+        stale = [row.folder for row in rows if row.state in (NOT_SCANNED, CHANGED) and not row.parent
+                 and not row.merged_into and (row.has_games or row.sources)]
+        for number, folder in enumerate(stale, 1):
+            scan_all(root, config=config, only=folder, progress=None if scanning is None else (
+                lambda platform, _number, _count, done, total, number=number: scanning(
+                    platform, number, len(stale), done, total)))
+        if stale:
+            rows = overview(root, config)
     jobs: dict[str, Job] = {}
     taken: dict[str, tuple] = {}
     gamelists: dict[str, list] = {}
