@@ -173,13 +173,27 @@ def _game_files(directory: Path, skip=()) -> list[str]:
         here = Path(current)
         top = here == directory
         folders[:] = sorted(name for name in folders if not name.startswith(".") and not (
-            top and (category_of(name) or name.casefold() in _MEDIA_FOLDERS or name in skip)))
+            top and (category_of(name) or name.casefold() in _MEDIA_FOLDERS or name in skip
+                     or not _holds_games(here / name))))
         for name in sorted(names):
             if name.startswith(".") or (top and (name.casefold().startswith("gamelist")
                                                  or Path(name).suffix.casefold() in PLATFORM_SIDE_EXTENSIONS)):
                 continue
             found.append((here / name).relative_to(directory).as_posix())
     return found
+
+
+def _holds_games(folder: Path) -> bool:
+    """Whether a subfolder of a platform holds anything but side files (backup/gamelist.xml, logs, notes):
+    a folder with nothing else is no game folder and stays out."""
+    from workbench_db import PLATFORM_SIDE_EXTENSIONS
+
+    for _current, folders, names in os.walk(folder):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        if any(not name.startswith(".") and not name.casefold().startswith("gamelist")
+               and Path(name).suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS for name in names):
+            return True
+    return False
 
 
 def _unchanged(source: Path, target: Path) -> bool:

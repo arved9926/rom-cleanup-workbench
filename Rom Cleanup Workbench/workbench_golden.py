@@ -18,8 +18,8 @@ The collection is only read. Cleaning up no longer deletes there: what the rules
 copied, and a kept "057 Robocop (USA).nes" arrives as "Robocop (USA).nes". The golden copy has the
 form of Knulli and Batocera: the platform folders under their standard names (genesis -> megadrive;
 folders of one system go into one, a file of the same name and other content gets "[folder]"), a
-fresh gamelist.xml from the database with one medium per game and category, and the media in the
-platform folder (media from outside it, ES-DE's say, in images, videos and manuals). Folders without a
+fresh gamelist.xml from the database with one medium per game and category, and all media of a
+platform in its one folder Media (wherever they lay: images, downloaded_images, ES-DE). Folders without a
 known system keep their name; folders marked "no games" (bios) are copied whole.
 
 Every file the program writes there is listed in the database (golden_files). Updating copies what is
@@ -37,6 +37,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 GOLDEN_FOLDER = "Golden Copy"
+MEDIA_FOLDER = "Media"  # the one folder of a platform in the golden copy that holds its media
 GAMELIST = "gamelist"  # the source of a gamelist.xml the golden copy writes itself
 
 # The state of a platform's golden copy in the overview.
@@ -169,6 +170,15 @@ def _game_files(directory: Path) -> list[str]:
     return game_files(directory, skip=set(collection_subfolders(directory)))
 
 
+def _without_initial(relative: str) -> str:
+    """A file of a collection subfolder sorted by initial ("A/Alleyway (World).zip") arrives in the platform
+    folder without the letter: the golden copy holds the games flat."""
+    from rom_cleanup_workbench import _INDEX_FOLDER_RE
+
+    parts = PurePosixPath(relative).parts
+    return "/".join(parts[1:]) if len(parts) > 1 and _INDEX_FOLDER_RE.match(parts[0]) else relative
+
+
 def consecutive_numbers(names) -> bool:
     """Whether the files are numbered in sequence (001 - X, 002 - Y ... as in a "top 100" folder): at least
     three files, most of them with a number in front, the numbers without gaps. "1943 - The Battle of Midway"
@@ -201,9 +211,9 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
     for relative in files:
         if _key(directory / relative) in marked:
             continue
-        destination = relative
+        destination = _without_initial(relative) if "/" in folder else relative
         if _key(directory / relative) in renames:
-            destination = str(PurePosixPath(relative).with_name(renames[_key(directory / relative)]))
+            destination = str(PurePosixPath(destination).with_name(renames[_key(directory / relative)]))
         owner = taken.get(f"{name}/{destination}".casefold())
         if owner is not None:
             if _same_content(directory / relative, owner[1]):
@@ -245,7 +255,7 @@ def _heirs(root: Path, results) -> dict[tuple[str, str], list[tuple[str, str]]]:
 def _information_jobs(root: Path, collection, folder: str, name: str, names: dict, jobs: dict,
                       gamelists: dict, heirs: dict | None = None, missing: list | None = None) -> None:
     """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form."""
-    from workbench_export import _BATOCERA_FOLDERS, _source_of
+    from workbench_export import _source_of
 
     from collections import Counter
 
@@ -301,15 +311,20 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
                 continue
             owner, original = found
             source = _source_of(root, owner, original)
-            relative = PurePosixPath(original)
-            if Path(original).is_absolute() or ".." in relative.parts:
-                relative = PurePosixPath(_BATOCERA_FOLDERS.get(category, "images"), source.name)
+            # All media of a platform in one folder, Media, under their own names: no tree of images,
+            # downloaded_images, videos, wheel ... as the collection has it.
+            relative = PurePosixPath(MEDIA_FOLDER, source.name)
             path = f"{name}/{relative}"
-            other = jobs.get(folded.get(path.casefold(), path))
-            if other is not None and other.source == source:
-                path = other.path  # the same medium, perhaps named in another spelling
-            elif other is not None:
-                path = f"{name}/{relative.with_name(f'{relative.stem} [{folder}]{relative.suffix}')}"
+            number = 1
+            while True:
+                other = jobs.get(folded.get(path.casefold(), path))
+                if other is None:
+                    break
+                if other.source == source:
+                    path = other.path  # the same medium, perhaps named in another spelling
+                    break
+                number += 1  # another file of that name (images/x.png and wheel/x.png): x [2].png
+                path = f"{name}/{relative.with_name(f'{relative.stem} [{number}]{relative.suffix}')}"
             jobs.setdefault(path, Job(path, folder, source=source))
             folded.setdefault(path.casefold(), path)
             entry["media"].setdefault(category, []).append(path.split("/", 1)[1])

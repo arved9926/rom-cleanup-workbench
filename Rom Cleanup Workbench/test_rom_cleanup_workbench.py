@@ -1514,7 +1514,8 @@ class PlatformStateAndQuickScanTests(CollectionDatabaseBase):
         (self.roms / "nes" / "B (USA).zip").unlink()
         reads = []
         original = rf.read_facts
-        with mock.patch("workbench_db.read_facts", side_effect=lambda path, stat=None: reads.append(path.name) or original(path, stat)):
+        with mock.patch("workbench_db.read_facts", side_effect=lambda path, stat=None, name=None:
+                        reads.append(path.name) or original(path, stat, name)):
             self.assertEqual(self.scan(), 1)
         self.assertEqual(reads, ["C (USA).zip"])
         names = [item.name for item in self.open().load_facts("nes")]
@@ -2004,7 +2005,8 @@ class OverviewWindowTests(OverviewWindowBase):
         window.show_overview()
         reads = []
         original = rf.read_facts
-        with mock.patch("rom_cleanup_workbench.read_facts", side_effect=lambda path, stat=None: reads.append(path.name) or original(path, stat)):
+        with mock.patch("rom_cleanup_workbench.read_facts", side_effect=lambda path, stat=None, name=None:
+                        reads.append(path.name) or original(path, stat, name)):
             window.overview_panel.tree.selection_set("nes")
             window.overview_panel.open(rescan=True, full=True)
             self.wait(window)
@@ -7804,13 +7806,13 @@ class MergePlatformsTests(OverviewWindowBase):
         nes = self.repository.folder / "Golden Copy" / "nes"
         self.assertFalse((self.repository.folder / "Golden Copy" / "famicom").exists())
         self.assertEqual(sorted(path.relative_to(nes).as_posix() for path in nes.rglob("*") if path.is_file()),
-                         ["Contra (Japan).nes", "Only (Japan).nes", "Zelda (USA).nes", "gamelist.xml",
-                          "images/Only (Japan)-image.png"])
+                         ["Contra (Japan).nes", "Media/Only (Japan)-image.png", "Only (Japan).nes", "Zelda (USA).nes",
+                          "gamelist.xml"])
         self.assertEqual((nes / "Contra (Japan).nes").read_bytes(), b"same")
         gamelist = (nes / "gamelist.xml").read_text(encoding="utf-8")
         self.assertIn("<desc>Run and gun</desc>", gamelist)  # from the copy in famicom, as merging did
         self.assertIn("<playtime>500</playtime>", gamelist)  # the larger one
-        self.assertIn("./images/Only (Japan)-image.png", gamelist)
+        self.assertIn("./Media/Only (Japan)-image.png", gamelist)
         workbench_db.unplan_merge(self.roms, "famicom")
         with workbench_db.Collection(self.roms) as collection:
             collection.save_move("famicom", "Zelda (USA).nes", *collection.file_stamps("famicom")["Zelda (USA).nes"],
@@ -8232,7 +8234,7 @@ class EnrichTests(OverviewWindowBase):
         self.assertIn("image", info["Contra (USA).nes"]["media"])
         workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
         golden = self.repository.folder / "Golden Copy" / "nes"
-        self.assertEqual((golden / "images" / "Contra (U) [!]-image.png").read_bytes(), b"png")
+        self.assertEqual((golden / "Media" / "Contra (U) [!]-image.png").read_bytes(), b"png")
         self.assertIn("<desc>Run and gun</desc>", (golden / "gamelist.xml").read_text(encoding="utf-8"))
         shutil.rmtree(self.donor)  # the other collection on a drive that is not there now
         workbench_db.open_platform(self.roms, self.roms / "nes", self.config, rescan=True)
@@ -8383,11 +8385,11 @@ class EquivalentMediaTests(OverviewWindowBase):
 
         workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
         golden = self.repository.folder / "Golden Copy" / "nes"
-        self.assertTrue((golden / "images" / "Bard's Tale  The (USA)-image.png").is_file())
+        self.assertTrue((golden / "Media" / "Bard's Tale  The (USA)-image.png").is_file())
         self.assertFalse((golden / "Bard's Tale  The (USA).nes").exists())
         gamelist = (golden / "gamelist.xml").read_text(encoding="utf-8")
         self.assertIn("<path>./Bard's Tale, The (USA).nes</path>", gamelist.replace("&apos;", "'"))
-        self.assertIn("./images/Bard's Tale  The (USA)-image.png", gamelist.replace("&apos;", "'"))
+        self.assertIn("./Media/Bard's Tale  The (USA)-image.png", gamelist.replace("&apos;", "'"))
 
     def test_enrich_counts_and_skips_by_the_name_comparison(self):
         import workbench_db
@@ -9478,11 +9480,11 @@ class ExportInformationTests(OverviewWindowBase):
         plan = self.export("batocera")
         self.assertIn("3 medium/media to copy, 0 there already; 1 gamelist.xml file(s) to write.", plan.message())
         self.assertEqual(self.exported(), [
-            "Batocera/roms/snes/C (USA).sfc", "Batocera/roms/snes/D (USA).sfc", "Batocera/roms/snes/gamelist.xml",
-            "Batocera/roms/snes/images/C (USA)-boxart.jpg", "Batocera/roms/snes/images/C (USA)-image.png",
-            "Batocera/roms/snes/videos/C (USA).mp4"])
+            "Batocera/roms/snes/C (USA).sfc", "Batocera/roms/snes/D (USA).sfc",
+            "Batocera/roms/snes/Media/C (USA)-boxart.jpg", "Batocera/roms/snes/Media/C (USA)-image.png",
+            "Batocera/roms/snes/Media/C (USA).mp4", "Batocera/roms/snes/gamelist.xml"])  # as in the golden copy
         text = (self.targets / "Batocera/roms/snes/gamelist.xml").read_text(encoding="utf-8")
-        self.assertIn("<image>./images/C (USA)-image.png</image>", text)
+        self.assertIn("<image>./Media/C (USA)-image.png</image>", text)
         self.assertIn("<desc>Text</desc>", text)
 
     def test_anbernic_linux_gets_one_png_per_game(self):
@@ -9946,8 +9948,8 @@ class KnownWritePathsTests(OverviewWindowBase):
 
 
 class CollectionSubfolderTests(OverviewWindowBase):
-    """Collection subfolders (famicom/# PT-BR #, famicom/top100): left out until j integrates them into their
-    platform; a numbering that counts through loses its numbers in the golden copy."""
+    """Collection subfolders (famicom/# PT-BR #, famicom/top100): part of their platform by themselves, until
+    j leaves one out; a numbering that counts through loses its numbers in the golden copy."""
 
     def setUp(self):
         super().setUp()
@@ -9988,7 +9990,7 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.write("famicom", "FAMICOM/Gradius (Japan).nes", b"gradius")
         self.write("famicom", "FAMICOM/Zanac (Japan).nes", b"zanac")
         self.assertEqual(self.rows()["famicom/FAMICOM"].merged_into, "famicom")
-        self.assertIsNone(self.rows()["famicom/top100"].merged_into)  # others stay out
+        self.assertEqual(self.rows()["famicom/top100"].merged_into, "famicom")  # the others as well
         self.assertEqual(self.rows()["famicom"].state, "not_scanned")  # the new part wants a scan
         workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)  # opening (or r) scans it
         self.assertIn("Gradius (Japan).nes", self.golden())
@@ -9997,44 +9999,75 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/FAMICOM"), "famicom")  # j: in again
         self.assertEqual(self.rows()["famicom/FAMICOM"].merged_into, "famicom")
 
-    def test_subfolders_are_found_and_left_out_at_first(self):
+    def test_subfolders_are_found_and_go_in_by_themselves(self):
         import workbench_db
 
         self.assertEqual(workbench_db.collection_subfolders(self.roms / "famicom"), ["# PT-BR #", "top100"])
         rows = self.rows()
-        self.assertEqual((rows["famicom/top100"].parent, rows["famicom/top100"].merged_into), ("famicom", None))
-        self.assertEqual(rows["famicom"].games, 1)
+        self.assertEqual((rows["famicom/top100"].parent, rows["famicom/top100"].merged_into), ("famicom", "famicom"))
+        self.assertEqual(rows["famicom"].state, "not_scanned")  # the new parts want a scan
         before = CollectionSnapshot(self.roms)
-        self.assertEqual(self.golden(), ["Contra (Japan).nes"])
-        assert_collection_unchanged(self, before)
-
-    def test_j_integrates_and_a_numbering_that_counts_through_goes(self):
-        import workbench_db
-
-        before = CollectionSnapshot(self.roms)
-        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/top100"), "famicom")
-        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/# PT-BR #"), "famicom")
-        rows = self.rows()
-        self.assertEqual((rows["famicom"].games, rows["famicom/top100"].merged_into), (5, "famicom"))
-        results = workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)
+        results = workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)  # opening scans them
+        self.assertEqual(self.rows()["famicom"].games, 5)
         contra = next(result for result in results if result.title == "Contra")
         self.assertEqual([entry.path.parent.name for entry in contra.marked], ["top100"])  # its own copy stays
         # top100 counts 001, 002, 003: the numbers go; "1943 - The Battle of Midway" keeps its number.
         self.assertEqual(self.golden(), ["1943 - The Battle of Midway (U) (PT-BR).nes", "Abadox (U) (PT-BR).nes",
                                          "Contra (Japan).nes", "Metroid (USA).nes", "Super Mario Bros. 3 (USA).nes"])
         assert_collection_unchanged(self, before)
-        self.assertIsNone(workbench_db.integrate_subfolder(self.roms, "famicom/top100"))  # j again: left out
+
+    def test_j_leaves_a_subfolder_out_and_takes_it_in_again(self):
+        import workbench_db
+
+        self.rows()  # the overview joins them
+        workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)
+        self.assertIsNone(workbench_db.integrate_subfolder(self.roms, "famicom/top100"))  # j: left out
+        self.assertIsNone(self.rows()["famicom/top100"].merged_into)  # and it stays out
         self.assertEqual(self.golden(), ["1943 - The Battle of Midway (U) (PT-BR).nes", "Abadox (U) (PT-BR).nes",
                                          "Contra (Japan).nes"])
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/top100"), "famicom")  # j: in again
+        self.assertIn("Metroid (USA).nes", self.golden())
 
     def test_subfolders_follow_their_platform_into_a_merge(self):
         import workbench_db
 
-        workbench_db.integrate_subfolder(self.roms, "famicom/top100")
         workbench_db.plan_merge(self.roms, "famicom", "nes")
         self.assertEqual(self.rows()["famicom/top100"].merged_into, "nes")
         workbench_db.unplan_merge(self.roms, "famicom")
         self.assertEqual(self.rows()["famicom/top100"].merged_into, "famicom")
+
+    def test_other_kinds_and_folders_by_initial_join_flat_side_folders_stay_out(self):
+        import workbench_db
+
+        gb = self.roms / "gb"
+        for folder in ("Featured Games", "complete works/A", "complete works/B", "backup", "logs", "Doom"):
+            (gb / folder).mkdir(parents=True)
+        self.write_zip("gb", "Alleyway (World).zip", {"Alleyway (World).gb": b"alleyway"})
+        self.write("gb", "Featured Games/001 Super Mario Land.gb", b"sml")  # plain .gb next to ZIPs
+        self.write("gb", "Featured Games/002 Tetris.gb", b"tetris")
+        self.write("gb", "Featured Games/003 Kirby.gb", b"kirby")
+        self.write_zip("gb", "complete works/A/Alleyway (World).zip", {"Alleyway (World).gb": b"alleyway"})  # again
+        self.write_zip("gb", "complete works/A/Asteroids (USA, Europe).zip", {"Asteroids (USA, Europe).gb": b"ast"})
+        self.write_zip("gb", "complete works/B/Balloon Kid (USA, Europe).zip", {"Balloon Kid (USA, Europe).gb": b"bk"})
+        self.write("gb", "backup/gamelist_20200331.xml", b"<gameList/>")
+        self.write("gb", "Doom/DOOM.EXE", b"exe")  # an installed game: a game folder, copied as it is
+        self.write("gb", "Doom/DOOM1.WAD", b"wad")
+        self.assertEqual(workbench_db.collection_subfolders(gb), ["complete works", "Featured Games"])
+        before = CollectionSnapshot(self.roms)
+        rows = self.rows()
+        self.assertEqual(rows["gb/complete works"].merged_into, "gb")
+        workbench_db.open_platform(self.roms, gb, self.config)
+        self.assertEqual(self.rows()["gb"].games, 6)  # Alleyway once, Asteroids, Balloon Kid, three featured
+        import workbench_golden
+
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        self.assertEqual(outcome.errors, [])
+        golden = self.repository.folder / "Golden Copy" / "gb"
+        self.assertEqual(sorted(path.relative_to(golden).as_posix() for path in golden.rglob("*")
+                                if path.is_file() and path.name != "gamelist.xml"),
+                         ["Alleyway (World).zip", "Asteroids (USA, Europe).zip", "Balloon Kid (USA, Europe).zip",
+                          "Doom/DOOM.EXE", "Doom/DOOM1.WAD", "Kirby.gb", "Super Mario Land.gb", "Tetris.gb"])
+        assert_collection_unchanged(self, before)
 
     def test_consecutive_numbers(self):
         import workbench_golden
@@ -10048,13 +10081,13 @@ class CollectionSubfolderTests(OverviewWindowBase):
         window.open_folder(self.roms)
         panel = window.overview_panel
         self.assertEqual(panel.tree.parent("famicom/top100"), "famicom")
-        self.assertEqual(panel.tree.item("famicom/top100", "text"), "top100  (not integrated)")
+        self.assertEqual(panel.tree.item("famicom/top100", "text"), "top100  → famicom")  # in by itself
         panel.tree.selection_set("famicom/top100")
         window._merge_key()
         self.finish(window)
-        self.assertEqual(window.status.get(), "famicom/top100 goes into famicom: its games are analysed with it and "
-                                              "reach the golden copy. j takes it back.")
-        self.assertEqual(window.overview_panel.tree.item("famicom/top100", "text"), "top100  → famicom")
+        self.assertEqual(window.status.get(), "famicom/top100 is left out: its games do not reach the golden copy. "
+                                              "j integrates it again.")
+        self.assertEqual(window.overview_panel.tree.item("famicom/top100", "text"), "top100  (not integrated)")
         window.overview_panel.tree.selection_set("famicom/top100")
         window._system_key()
         self.assertIn("is a collection subfolder", window.status.get())
@@ -10070,12 +10103,12 @@ class CollectionSubfolderTerminalTests(OverviewTerminalBase):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  (not integrated)")
+            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  → nes")  # in by itself
             table = app.screen.query_one("#overview-table")
             table.move_cursor(row=table.get_row_index("nes/top100"))
             await pilot.press("j")
             await self.settle(app, pilot)
-            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  → nes")
+            self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  (not integrated)")
 
 
 class GameRepositoryTests(unittest.TestCase):
@@ -10665,12 +10698,12 @@ class GoldenCopyTests(OverviewWindowBase):
         self.assertEqual(outcome.errors, [])
         self.assertEqual(self.files(), [
             "bios/scph1001.bin", "bios/sub/more.bin", "megadrive/Sonic (USA).gen", "megadrive/gamelist.xml",
-            "nes/Other (USA).nes", "nes/Title (USA).nes", "nes/gamelist.xml", "nes/images/Title (USA)-image.png",
-            "nes/images/Title (USA)-thumb.png", "snes/Game (USA).sfc", "snes/gamelist.xml"])
+            "nes/Media/Title (USA)-image.png", "nes/Media/Title (USA)-thumb.png", "nes/Other (USA).nes",
+            "nes/Title (USA).nes", "nes/gamelist.xml", "snes/Game (USA).sfc", "snes/gamelist.xml"])
         self.assertEqual((self.golden / "snes" / "Game (USA).sfc").read_bytes(), b"g")
         gamelist = (self.golden / "nes" / "gamelist.xml").read_text(encoding="utf-8")
         self.assertIn("<path>./Title (USA).nes</path>", gamelist)
-        self.assertIn("./images/Title (USA)-thumb.png", gamelist)
+        self.assertIn("./Media/Title (USA)-thumb.png", gamelist)
         self.assertNotIn("Title (Japan)", gamelist)
         self.assertIn("Golden copy updated", outcome.message(plan))
         assert_collection_unchanged(self, before)
@@ -10705,6 +10738,29 @@ class GoldenCopyTests(OverviewWindowBase):
         self.assertEqual((self.golden / "nes" / "Title (USA).nes").read_bytes(), b"my own")
         self.assertEqual((self.golden / "notes.txt").read_text(encoding="utf-8"), "mine")
         self.assertFalse(self.plan().deletions)
+
+    def test_all_media_of_a_platform_go_into_one_folder_media(self):
+        import workbench_db
+
+        for folder in ("wheel", "downloaded_images", "videos"):
+            (self.roms / "snes" / folder).mkdir()
+        self.write("snes", "wheel/Game (USA).png", b"wheel")
+        self.write("snes", "downloaded_images/Game (USA).png", b"box")  # the same name in another folder
+        self.write("snes", "videos/Game (USA).mp4", b"video")
+        (self.roms / "snes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./057 Game (USA).sfc</path><name>Game</name>"
+            "<wheel>./wheel/Game (USA).png</wheel><boxart>./downloaded_images/Game (USA).png</boxart>"
+            "<video>./videos/Game (USA).mp4</video></game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        self.build()
+        snes = self.golden / "snes"
+        self.assertEqual(sorted(path.name for path in snes.iterdir() if path.is_dir()), ["Media"])
+        self.assertEqual(sorted(path.name for path in (snes / "Media").iterdir()),
+                         ["Game (USA) [2].png", "Game (USA).mp4", "Game (USA).png"])
+        gamelist = (snes / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("./Media/Game (USA).mp4", gamelist)
+        self.assertEqual({(snes / "Media" / name).read_bytes() for name in ("Game (USA) [2].png", "Game (USA).png")},
+                         {b"wheel", b"box"})
 
     def test_without_space_nothing_is_written(self):
         import workbench_golden

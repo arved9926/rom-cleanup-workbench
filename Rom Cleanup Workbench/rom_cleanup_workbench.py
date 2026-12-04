@@ -1097,40 +1097,68 @@ def rom_files(directory: Path) -> list[Path]:
     return [path for path, _stat in rom_files_with_stat(directory)]
 
 
+# The subfolders of a folder sorted by initial: A, B ... Z, 0-9, #, A-C. A folder that holds only these
+# ("GB official game ROM complete works/A/...") is read as one: its files are those of the letters.
+_INDEX_FOLDER_RE = re.compile(r"^(?:[0-9a-z#]|0-9|[0-9a-z]\s*-\s*[0-9a-z]|123|misc|others?)$", re.IGNORECASE)
+
+
+def rom_name(directory: Path, path: Path) -> str:
+    """A file's name within its folder: "Game.zip", or "A/Game.zip" in a folder sorted by initial."""
+    return Path(path).relative_to(directory).as_posix()
+
+
 def rom_files_with_stat(directory: Path) -> list[tuple[Path, os.stat_result]]:
     """rom_files with each file's size and change time, from one reading of the folder.
 
     On Windows the folder listing already holds sizes, times and attributes, so this needs no call
-    per file; that keeps the overview fast on large and slow drives.
+    per file; that keeps the overview fast on large and slow drives. A folder without files of its own
+    whose subfolders are all initials (A to Z, 0-9, #) gives the files of those subfolders.
     """
-    found = []
+    found, folders = _listing(directory)
+    if not found and len(folders) >= 2 and all(_INDEX_FOLDER_RE.match(name) for name in folders):
+        for name in folders:
+            try:
+                found += _listing(Path(directory) / name)[0]
+            except OSError:
+                continue
+    found.sort(key=lambda item: rom_name(directory, item[0]).casefold())
+    return found
+
+
+def _listing(directory: Path) -> tuple[list[tuple[Path, os.stat_result]], list[str]]:
+    """The visible files of one folder with their stat, and its visible subfolders."""
+    found, folders = [], []
     with os.scandir(directory) as entries:
         for entry in entries:
             name = entry.name
             if name.startswith(".") or name.casefold().startswith(_NO_ROM_PREFIX):
                 continue
             try:
-                if not entry.is_file():
+                is_file = entry.is_file()
+                if not is_file and not entry.is_dir():
                     continue
                 stat = entry.stat()
             except OSError:
                 continue
             if getattr(stat, "st_file_attributes", 0) & _HIDDEN_ATTRIBUTE:
                 continue
-            found.append((Path(directory) / name, stat))
-    found.sort(key=lambda item: item[0].name.casefold())
-    return found
+            if is_file:
+                found.append((Path(directory) / name, stat))
+            else:
+                folders.append(name)
+    return found, folders
 
 
-def read_facts(path: Path, stat: os.stat_result | None = None) -> FileFacts:
+def read_facts(path: Path, stat: os.stat_result | None = None, name: str | None = None) -> FileFacts:
     """Reads one file: size, change time and, for a ZIP, its contents. stat: from the folder listing, which
-    keeps files apart that differ only in case (on Windows a call by name finds either of them)."""
+    keeps files apart that differ only in case (on Windows a call by name finds either of them). name: its
+    name within the folder (rom_name), if it lies in a subfolder by initial."""
     try:
         stat = stat or path.stat()
         size, mtime = stat.st_size, stat.st_mtime_ns
     except OSError:
         size, mtime = None, None
-    facts = FileFacts(path.name, size, mtime)
+    facts = FileFacts(name or path.name, size, mtime)
     if facts.is_zip:
         entry = Entry(path, "", [])
         read_zip(entry)
@@ -1148,14 +1176,14 @@ def scan_facts(directory: Path, progress=None, files: list[Path] | None = None) 
         progress(0, len(listed))
     facts = []
     for done, (path, stat) in enumerate(listed, 1):
-        facts.append(read_facts(path, stat))
+        facts.append(read_facts(path, stat, rom_name(directory, path)))
         if progress:
             progress(done, len(listed))
     return facts
 
 
 def _entry_from_facts(directory: Path, facts: FileFacts, config: Config) -> Entry:
-    game, tag_groups = parse_tag_groups(facts.name)
+    game, tag_groups = parse_tag_groups(PurePosixPath(facts.name).name)  # A/Alleyway.zip: the letter is no name
     tag_groups = [[config.canonical(tag) for tag in group] for group in tag_groups]
     entry = Entry(directory / facts.name, game, [tag for group in tag_groups for tag in group],
                   tag_groups=tag_groups)
@@ -1187,7 +1215,7 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
             entry = _entry_from_facts(directory, item, config)
             if directory in unnumbered:
                 entry.game = _FILE_NUMBER_RE.sub("", entry.game, count=1)
-            first = seen.setdefault(item.name.casefold(), (directory, item))
+            first = seen.setdefault(PurePosixPath(item.name).name.casefold(), (directory, item))
             if first[0] != directory and not _same_file(first[0] / first[1].name, first[1], entry.path, item):
                 # Same name, other content: in the golden copy it gets "[folder]" in its name (as merging
                 # did in 0.24), and the rules treat it so: "Gradius (Japan) [famicom].nes" ties with the other.

@@ -30,8 +30,8 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from rom_cleanup_workbench import (
-    Config, FileFacts, GroupResult, ZipMember, _is_hidden, decide, known_checksums, read_facts, rom_files, rom_files_with_stat,
-    scan_facts, settle_kept_by_hand,
+    Config, FileFacts, GroupResult, ZipMember, _is_hidden, decide, known_checksums, read_facts, rom_files,
+    rom_files_with_stat, rom_name, scan_facts, settle_kept_by_hand,
 )
 
 # The state of a platform in the overview.
@@ -1454,7 +1454,8 @@ def summary_key(collection: "Collection", folder: str, config: Config) -> str:
 
 def _stamps(directory: Path) -> dict[str, tuple[int | None, int | None]]:
     try:
-        return {path.name: (stat.st_size, stat.st_mtime_ns) for path, stat in rom_files_with_stat(directory)}
+        return {rom_name(directory, path): (stat.st_size, stat.st_mtime_ns)
+                for path, stat in rom_files_with_stat(directory)}
     except OSError:  # a folder that cannot be read counts as changed
         return {}
 
@@ -1473,11 +1474,12 @@ def quick_scan_facts(directory: Path, old: list[FileFacts], progress=None) -> tu
     facts, read = [], 0
     for done, (path, stat) in enumerate(files, 1):
         stamp = (stat.st_size, stat.st_mtime_ns)
-        item = known.get(path.name)
+        name = rom_name(directory, path)
+        item = known.get(name)
         if item is not None and (item.size, item.mtime_ns) == stamp and stamp != (None, None):
             facts.append(item)
         else:
-            facts.append(read_facts(path, stat))
+            facts.append(read_facts(path, stat, name))
             read += 1
         if progress:
             progress(done, len(files))
@@ -1934,7 +1936,7 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
         subfolders = [(directory, Path(root) / directory.name / name)
                       for directory, names in zip(folders, found) for name in names]
         for directory, subfolder in subfolders:
-            _join_same_name(collection, subfolder, directory.name)  # before the rows: they count it
+            _join_subfolder(collection, subfolder, directory.name)  # before the rows: they count it
         with ThreadPoolExecutor(max_workers=8) as pool:
             for (_directory, subfolder), listing in zip(subfolders, pool.map(
                     lambda pair: _stamps(pair[1]), subfolders)):
@@ -1949,12 +1951,12 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
         return rows
 
 
-def _join_same_name(collection: "Collection", directory: Path, platform: str) -> None:
-    """A subfolder named like its platform (mame/MAME, left over from moving one folder into the other)
-    is no collection of its own: it goes into its platform by itself, unless j took it out."""
+def _join_subfolder(collection: "Collection", directory: Path, platform: str) -> None:
+    """A collection subfolder (gb/Featured Games, mame/MAME) is part of its platform: it goes into it by
+    itself, its games analysed with the platform's and copied into its golden copy folder, unless j took it
+    out (apart)."""
     key = collection.key(directory)
-    if (directory.name.casefold() != Path(platform).name.casefold() or collection.merge_target(key)
-            or collection.is_apart(key)):
+    if collection.merge_target(key) or collection.is_apart(key):
         return
     collection.plan_merge(key, collection.merge_target(platform) or platform)
 
@@ -1994,11 +1996,22 @@ def join_systems(collection: "Collection", folders, family: str, has_games=None)
     return planned
 
 
+# Files of an installed game (DOS, ScummVM) or of an emulator, not ROMs: a subfolder with them is a game folder.
+PROGRAM_EXTENSIONS = frozenset({
+    ".exe", ".com", ".bat", ".cmd", ".dll", ".dat", ".cfg", ".conf", ".ovl", ".drv", ".sys", ".cnf", ".pc",
+    ".sh", ".py", ".lua", ".json", ".db", ".so",
+})
+
+
 def collection_subfolders(directory: Path) -> list[str]:
     """The subfolders of a platform folder that hold a collection of games of their own (famicom/# PT-BR #,
-    famicom/top100): not hidden, no media folder, no game folder (Game.pc, a multi-disc game), at least two
-    games, and only files of the kinds the platform holds (its own ROM types, ZIP or 7z)."""
-    from rom_cleanup_workbench import _HIDDEN_ATTRIBUTE, _NO_ROM_PREFIX, game_key, parse_filename, rom_files
+    famicom/top100, gb/Featured Games): not hidden, no media folder, no game folder (Game.pc, a multi-disc
+    game, an installed game with program files), at least two games, and ROMs only: no program or save files.
+    A folder sorted by initial (A to Z) counts with the files of its letters. The kinds of the platform's own
+    files do not matter: gb may hold ZIPs and its "Featured Games" plain .gb files."""
+    from rom_cleanup_workbench import (
+        _HIDDEN_ATTRIBUTE, _INDEX_FOLDER_RE, _NO_ROM_PREFIX, SAVE_FILE_EXTENSIONS, game_key, parse_filename, rom_files,
+    )
     from workbench_export import _MEDIA_FOLDERS
     from workbench_gamelist import category_of
 
@@ -2030,13 +2043,16 @@ def collection_subfolders(directory: Path) -> list[str]:
     found = []
     for name in sorted(names, key=str.casefold):
         child = directory / name
-        if category_of(name) or name.casefold() in _MEDIA_FOLDERS or Path(name).suffix:
-            continue
+        if (category_of(name) or name.casefold() in _MEDIA_FOLDERS or Path(name).suffix
+                or _INDEX_FOLDER_RE.match(name)):
+            continue  # a letter (A ... Z) is part of the folder sorted by initial, no collection of its own
         try:
             files = [path for path in rom_files(child) if path.suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS]
         except OSError:
             continue
-        if len(files) < 2 or any(path.suffix.casefold() not in kinds for path in files):
+        if len(files) < 2 or any(path.suffix.casefold() not in kinds and (
+                path.suffix.casefold() in PROGRAM_EXTENSIONS or path.suffix.casefold() in SAVE_FILE_EXTENSIONS
+                or not path.suffix) for path in files):
             continue
         if len({game_key(parse_filename(path.name)[0]) for path in files}) < 2:
             continue  # one game in several files: a game folder
