@@ -2558,9 +2558,18 @@ def sort_rows(rows: list, column: str, descending: bool) -> list:
 
 
 def toggle_no_games(root: Path, folder: str, config: Config) -> OverviewRow:
-    """Key n in the overview: switches "no games" for a folder; returns its new row."""
+    """Key n in the overview: switches "no games" for a folder; returns its new row. A folder without games
+    is no part of a planned merge: it leaves the one it went into, and the platform folders that went into it
+    come out as well (sms into a mastersystem without games). Its own subfolders keep their plan."""
     with Collection(root) as collection:
-        collection.set_no_games(folder, not collection.is_no_games(folder))
+        no_games = not collection.is_no_games(folder)
+        if no_games:
+            if collection.merge_target(folder):
+                collection.plan_merge(folder, None)
+            for member in collection.members(folder)[1:]:
+                if "/" not in member:
+                    collection.plan_merge(member, None)
+        collection.set_no_games(folder, no_games)
         return _overview_row(collection, Path(root) / folder, config)
 
 

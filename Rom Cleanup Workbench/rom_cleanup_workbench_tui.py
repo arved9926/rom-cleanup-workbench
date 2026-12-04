@@ -1038,7 +1038,13 @@ class OverviewScreen(Screen):
         platform = self.selected()
         if platform is None or self.scanning or self._subfolder(platform):
             return
-        self.rows[platform] = toggle_no_games(self.root_folder, platform, self.app.config_loader())
+        row = toggle_no_games(self.root_folder, platform, self.app.config_loader())
+        if row.state != "no_games" or self.rows[platform].merged_into or any(
+                other.merged_into == platform for other in self.rows.values()):
+            # A merge changed with it, or it may join one again (sms into mastersystem): the rows anew.
+            self.dismiss(("reload", platform))
+            return
+        self.rows[platform] = row
         self._fill()
 
     def action_scan(self) -> None:
@@ -2692,6 +2698,8 @@ class WorkbenchApp(App):
             self._open_folder_choice()
         elif choice == "enrich":
             self.push_screen(FolderScreen(self.collection_root.parent), self._donor_chosen)
+        elif isinstance(choice, tuple) and choice[0] == "reload":  # n changed a merge: every row anew
+            self._show_overview(select=choice[1])
         elif choice:
             platform, rescan, full = choice
             self.directory = self.collection_root / platform
