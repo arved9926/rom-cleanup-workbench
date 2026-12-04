@@ -1060,7 +1060,15 @@ class OverviewPanel:
         if self.rows[folder].parent:
             self.window.status.set(tr("subfolder.only_j", folder=folder))
             return
-        self.rows[folder] = toggle_no_games(self.window.collection_root, folder, self.window.config_loader())
+        row = toggle_no_games(self.window.collection_root, folder, self.window.config_loader())
+        if row.state != "no_games" or self.rows[folder].merged_into or any(
+                other.merged_into == folder for other in self.rows.values()):
+            # A merge changed with it, or it may join one again (sms into mastersystem): the rows anew.
+            self.window.show_overview()
+            if self.window.overview_panel is not None:
+                self.window.overview_panel.select(folder)
+            return
+        self.rows[folder] = row
         self._fill()
 
     def set_scanning(self, scanning: bool) -> None:

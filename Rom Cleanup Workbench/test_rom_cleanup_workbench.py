@@ -10897,3 +10897,56 @@ class LongWorkBannerTerminalTests(OverviewTerminalBase):
                         if not app.deleting and app._batch is None:
                             break
                     self.assertFalse(app.screen.query("#overview-banner"))
+
+
+class NoGamesInAMergeTests(OverviewWindowBase):
+    """n on a folder that goes into another (sms into mastersystem by itself): it leaves the merge and the
+    overview shows it once, as "no games"; n again puts it back."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("sms/Alex (USA).sms", "mastersystem/Wonder Boy (USA).sms"):
+            (self.roms / name).parent.mkdir(exist_ok=True)
+            (self.roms / name).write_bytes(name.encode())
+
+    def test_n_in_the_window_on_a_folder_that_goes_into_another(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        self.assertEqual(panel.rows["sms"].merged_into, "mastersystem")
+        for folder, state in (("sms", "no_games"), ("sms", "not_scanned")):
+            panel = window.overview_panel
+            panel.tree.selection_set(folder)
+            panel.tree.focus(folder)
+            window._no_games_key()
+            window.root.update()
+            panel = window.overview_panel
+            self.assertEqual(panel.rows[folder].state, state)
+            self.assertTrue(panel.tree.exists(folder))
+        self.assertEqual(panel.rows["sms"].merged_into, "mastersystem")  # back in by itself
+
+    def test_n_on_the_folder_that_receives_takes_the_others_out(self):
+        import workbench_db
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_db.toggle_no_games(self.roms, "mastersystem", self.config)
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual(rows["mastersystem"].state, "no_games")
+        self.assertIsNone(rows["sms"].merged_into)  # its games are not lost with a folder without games
+
+
+class NoGamesInAMergeTerminalTests(OverviewTerminalBase):
+
+    async def test_n_in_the_terminal_on_a_folder_that_goes_into_another(self):
+        for name in ("sms/Alex (USA).sms", "mastersystem/Wonder Boy (USA).sms"):
+            (self.roms / name).parent.mkdir(exist_ok=True)
+            (self.roms / name).write_bytes(name.encode())
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            table = app.screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("sms"))
+            await pilot.press("n")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            self.assertEqual(self.overview_rows(app)["sms"][-2], "no games")
