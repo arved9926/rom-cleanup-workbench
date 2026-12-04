@@ -824,7 +824,15 @@ class Collection:
 
         platform_id = self._platform_id(folder)
         rows = dict(self._db.execute("SELECT rom, kind FROM game_info WHERE platform_id = ?", (platform_id,)))
+        from workbench_gamelist import is_frontend_helper
+
         new = []
+        helpers = [rom for rom in rom_names if rows.get(rom) == "game" and is_frontend_helper(rom)]
+        if helpers:  # known as a game before helper files counted as no game (Scan_for_new_games.alg)
+            with self._db:
+                self._db.executemany("UPDATE game_info SET kind = 'no_game' WHERE platform_id = ? AND rom = ?",
+                                     [(platform_id, rom) for rom in helpers])
+            rows.update((rom, "no_game") for rom in helpers)
         for rom in rom_names:
             if rom in rows:
                 continue

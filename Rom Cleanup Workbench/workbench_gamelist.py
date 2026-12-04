@@ -24,7 +24,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 GAMELIST_NAME = "gamelist.xml"
 
@@ -519,10 +519,23 @@ BIOS_NAMES = frozenset({
 _BRACKETS = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]|\{([^{}]*)\}")
 
 
+# Helper files frontends put among the games (Batocera and Knulli: alg/Scan_for_new_games.alg, which looks for
+# new games when started): no game, but they stay in the golden copy, where the frontend expects them.
+_FRONTEND_HELPER = re.compile(r"^\+?\s*scan[\s_-]*for[\s_-]*new[\s_-]*games$", re.IGNORECASE)
+
+
+def is_frontend_helper(name: str) -> bool:
+    """A helper file of a frontend, such as Scan_for_new_games.alg."""
+    return bool(_FRONTEND_HELPER.match(Path(PurePosixPath(name).name).stem))
+
+
 def is_bios(name: str, extra_names=()) -> bool:
-    """A BIOS file: BIOS in a bracket ([BIOS] Neo Geo (World).zip) or a known BIOS name."""
+    """A file that is no game: BIOS in a bracket ([BIOS] Neo Geo (World).zip), a known BIOS name, or a helper
+    file of a frontend (Scan_for_new_games.alg)."""
     stem = Path(name).stem
     if stem.casefold() in BIOS_NAMES or stem.casefold() in {item.casefold() for item in extra_names}:
+        return True
+    if is_frontend_helper(name):
         return True
     for match in _BRACKETS.finditer(stem):
         content = next(group for group in match.groups() if group is not None)
