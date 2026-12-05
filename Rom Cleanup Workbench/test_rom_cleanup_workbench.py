@@ -2289,6 +2289,42 @@ class OverviewTerminalTests(OverviewTerminalBase):
         info = workbench_db.load_game_info(self.roms / "nes")
         self.assertEqual(info["Title (USA).nes"]["description"], "From the donor")
 
+    async def test_a_double_click_on_a_donor_enriched_before_asks_and_discard_works(self):
+        import workbench_db
+        import workbench_enrich
+
+        donor = self.roms.parent / "donor"
+        (donor / "nes").mkdir(parents=True)
+        (donor / "nes" / "Title (USA).nes").write_bytes(b"u")
+        (donor / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (USA).nes</path><name>Title</name><desc>From the donor</desc></game>"
+            "</gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        app = self.app(self.roms)
+        workbench_enrich.apply_enrich(workbench_enrich.enrich_plan(self.roms, donor, app.config_loader()))
+        self.assertEqual(workbench_enrich.enriched_from(self.roms, donor), (1, 0))
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("i")
+            await pilot.pause()
+            screen = app.screen
+            self.assertIsInstance(screen, self.tui.FolderScreen)
+            screen.reveal(donor)
+            await pilot.pause()
+            await pilot.pause()
+            tree = screen.query_one("#folder-tree")
+            self.assertEqual(tree.cursor_node.data["path"].name, "donor")
+            row = tree.cursor_node.line - tree.scroll_offset.y
+            await pilot.click(tree, offset=(20, row), times=2)
+            await self.settle(app, pilot)
+            self.assertTrue(app.question_open())
+            self.assertIn("Discard", [str(button.label) for button in app.screen.query("#question-buttons Button")])
+            discard = next(button for button in app.screen.query("#question-buttons Button")
+                           if str(button.label) == "Discard")
+            await pilot.click(discard)
+            await self.settle(app, pilot)
+        self.assertEqual(workbench_enrich.enriched_from(self.roms, donor), (0, 0))
+
     async def test_a_red_banner_shows_while_enrich_runs(self):
         import threading
 
