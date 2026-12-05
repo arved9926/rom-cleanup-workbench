@@ -1680,7 +1680,7 @@ class GoldenOverviewScreen(Screen):
     def _add_folder(self, table, columns, folder, selection, by_folder) -> None:
         from workbench_golden import megabytes
 
-        style = self._yellow() if folder.state == "outdated" else ""
+        style = self._yellow() if folder.state in ("outdated", "scraped") else ""
         size = megabytes(folder.size)
         cells = {}
         if selection is not None:

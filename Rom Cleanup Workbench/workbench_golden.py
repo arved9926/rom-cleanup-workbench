@@ -80,6 +80,8 @@ class GoldenPlan:
     needed: int = 0  # bytes to write
     free: int | None = None  # bytes free on the drive of the golden copy
     problem: str | None = None
+    adopted: list = field(default_factory=list)  # [Job]: a scraper's file there already, recorded as ours
+    taken_back: "TakeBack | None" = None  # what a scraper added to the golden copy, now in the database
 
     @property
     def files(self) -> int:
@@ -103,6 +105,10 @@ class GoldenPlan:
 
         lines = [tr("golden.question", golden=str(self.golden), files=len(self.jobs), size=megabytes(self.needed),
                     current=self.current, deleted=len(self.deletions))]
+        if self.taken_back is not None and self.taken_back.folders:
+            back = self.taken_back
+            lines.append(tr("golden.taken_back", folders=", ".join(back.folders), games=back.games,
+                            fields=back.fields, media=back.media))
         if self.free is not None:
             lines.append(tr("golden.space", needed=megabytes(self.needed), free=megabytes(self.free)))
         shown = [f"{folder} → {target}" if folder != target else folder for folder, target in self.platforms]
@@ -381,6 +387,119 @@ def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> None:
             jobs[f"{folder}/{relative}"] = Job(f"{folder}/{relative}", folder, source=Path(current) / file)
 
 
+SCRAPED_FOLDER = "Scraped"  # in the game repository: media a scraper put into the golden copy, kept for its builds
+
+
+@dataclass
+class TakeBack:
+    """What take_back_scraped found in the golden copy and put into the database."""
+
+    folders: list = field(default_factory=list)  # golden folders whose gamelist.xml a scraper changed
+    games: int = 0
+    fields: int = 0
+    media: int = 0
+    errors: list = field(default_factory=list)
+
+
+def scraped_folders(root: Path) -> list[str]:
+    """The golden folders whose gamelist.xml changed since the golden copy wrote it: a scraper such as ARRM or
+    Skraper added to it. One look at each gamelist.xml; reads nothing else."""
+    from workbench_db import Collection
+
+    golden = golden_folder(root)
+    if golden is None:
+        return []
+    with Collection(root) as collection:
+        files = collection.golden_files()
+    changed = []
+    for path, (_folder, source, size, mtime) in sorted(files.items()):
+        if source != GAMELIST:
+            continue
+        stamp = _stamp(golden / path)
+        if stamp is not None and stamp != (size, mtime):
+            changed.append(path.split("/", 1)[0])
+    return changed
+
+
+def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
+    """What a scraper added to the golden copy's gamelist.xml files goes into the database, as enriching (i)
+    from another collection does: only empty fields, never one changed by hand (e), media only of a category
+    the game has none of. Those media are kept in the game repository's Scraped folder, so that every later
+    build of the golden copy has them. The collection is only read; the golden copy is not changed here (the
+    next build writes its gamelist.xml anew, with what was taken back)."""
+    from workbench_db import Collection, repository_of
+    from workbench_enrich import DONOR, PERSONAL
+    from workbench_gamelist import COLUMNS
+
+    root = Path(root)
+    outcome = TakeBack()
+    golden, repository = golden_folder(root), repository_of(root)
+    if golden is None or repository is None:
+        return outcome
+    folders = scraped_folders(root) if folders is None else folders
+    if not folders:
+        return outcome
+    store = repository.folder / SCRAPED_FOLDER
+    with Collection(root) as collection:
+        files = collection.golden_files()
+        infos: dict[str, dict] = {}
+        for name in folders:
+            entries = _read_entries(golden / name / "gamelist.xml")
+            if not entries:
+                continue
+            outcome.folders.append(name)
+            with collection._db:  # one transaction per folder: on a network drive every commit costs time
+                for relative, (scraped, media) in sorted(entries.items()):
+                    listed = files.get(f"{name}/{relative}")
+                    if listed is None or listed[1] == GAMELIST:
+                        continue  # not a file of ours (or the scraper's own): nothing to join it to
+                    folder, source = listed[0], listed[1]
+                    if not source.startswith(folder + "/"):
+                        continue
+                    rom = source[len(folder) + 1:]
+                    if folder not in infos:
+                        infos[folder] = collection.game_info(folder)
+                    ours = infos[folder].get(rom) or {}
+                    if ours.get("kind") == "no_game":
+                        continue
+                    edited = ours.get("edited") or set()
+                    values = {}
+                    for column in COLUMNS:
+                        if column in PERSONAL or column in edited:
+                            continue
+                        mine = None if column == "name" and ours.get("created") else ours.get(column)
+                        value = scraped.get(column)
+                        if value not in (None, "") and mine in (None, ""):
+                            values[column] = value
+                    have = set((ours.get("media") or {}).keys())
+                    taken = []
+                    for category, paths in sorted(media.items()):
+                        if category in have:
+                            continue
+                        path = paths[0].removeprefix("./")
+                        if files.get(f"{name}/{path}") is not None:
+                            continue  # a medium the golden copy wrote itself: already known
+                        file = golden / name / path
+                        kept = store / name / path
+                        try:
+                            if not file.is_file():
+                                continue
+                            if _stamp(kept) != _stamp(file):
+                                kept.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(file, kept)
+                        except OSError as error:
+                            outcome.errors.append(f"{name}/{path}: {error}")
+                            continue
+                        taken.append((category, str(kept.absolute())))
+                    if values or taken:
+                        collection.enrich(folder, rom, values, None, taken, f"{GOLDEN_FOLDER}/{name}/{relative}",
+                                          origin=DONOR)
+                        outcome.games += 1
+                        outcome.fields += len(values)
+                        outcome.media += len(taken)
+    return outcome
+
+
 def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=None) -> GoldenPlan:
     """What updating the golden copy does; reads the collection, writes nothing there (only the database).
     progress(platform, number, count) counts the platforms. scan: platforms never scanned or changed since
@@ -403,6 +522,8 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
     if _inside(golden, root) or _inside(root, golden):
         plan.problem = tr("golden.inside", golden=str(golden), roms=str(root))
         return plan
+    if scan:  # what a scraper (ARRM, Skraper) added to the golden copy goes into the database first
+        plan.taken_back = take_back_scraped(root)
     rows = overview(root, config)
     if scan:  # what is not current (never scanned, changed since) is scanned first, as "scan all" would
         stale = [row.folder for row in rows if row.state in (NOT_SCANNED, CHANGED) and not row.parent
@@ -472,6 +593,10 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set) -> None:
         on_disk = _stamp(target)
         listed = own_files.get(path)
         if on_disk is not None and listed is None:
+            if job.text is None and _same_stamp(job.source, target):
+                plan.adopted.append(job)  # a scraper's medium, taken back: the very file, now one of ours
+                plan.current += 1
+                continue
             plan.skipped.append((path, "foreign"))  # not written by us: never replaced
             continue
         if listed is not None and listed[0] not in built and (plan.root / listed[0]).is_dir():
@@ -576,6 +701,9 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
                 collection.set_golden_file(job.path, job.folder, source, size, mtime)
             except OSError as error:
                 outcome.errors.append(f"{job.path}: {error}")
+        for job in plan.adopted:
+            size, mtime = _stamp(plan.golden / job.path) or (None, None)
+            collection.set_golden_file(job.path, job.folder, _source_key(plan.root, job.source), size, mtime)
         if not outcome.errors:
             built = datetime.now().isoformat(timespec="seconds")
             for folder, key in plan.keys.items():
@@ -824,7 +952,7 @@ class GoldenRow:
     size: int = 0
     media: int = 0
     gamelist: bool = False
-    state: str | None = None  # missing, current or outdated, as the overview's column shows it
+    state: str | None = None  # missing, current or outdated as the overview's column; scraped: a scraper added
 
     @property
     def folder(self) -> str:  # as the overview's rows: workbench_platforms.group_rows groups by it
@@ -832,8 +960,9 @@ class GoldenRow:
 
 
 def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
-    """Every folder of the golden copy, by name, from the database's list of its files; reads nothing else.
-    states: platform folder -> state of its golden copy (the overview's column)."""
+    """Every folder of the golden copy, by name, from the database's list of its files and one look at each
+    gamelist.xml (a scraper may have added to it: state "scraped"). states: platform folder -> state of its
+    golden copy (the overview's column)."""
     from workbench_db import Collection
 
     with Collection(root) as collection:
@@ -854,7 +983,8 @@ def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
             row.gamelist = True
         else:
             row.games += 1
+    scraped = {name.casefold() for name in scraped_folders(root)}
     for row in rows.values():
         row.sources.sort(key=str.casefold)
-        row.state = (states or {}).get(row.platform)
+        row.state = "scraped" if row.name.casefold() in scraped else (states or {}).get(row.platform)
     return sorted(rows.values(), key=lambda row: row.name.casefold())
