@@ -1471,6 +1471,88 @@ class PlatformFromDatabaseTests(PlatformFromDatabaseBase):
         self.assertEqual(self.open().platform("nes").files, 2)
 
 
+class SameNameInTheGamelistTests(PlatformFromDatabaseBase):
+    """Merkliste 24: files that the gamelist.xml gives the same name and whose ROMs are of the same size
+    are one game, even if their file names differ (a European and an American title)."""
+
+    def write_gamelist(self, platform, names):
+        games = "".join(f"<game><path>./{path}</path><name>{name}</name></game>" for path, name in names.items())
+        (self.roms / platform / "gamelist.xml").write_text(f"<gameList>{games}</gameList>", encoding="utf-8")
+
+    def test_same_name_and_size_is_one_game_the_region_decides(self):
+        self.write_zip("nes", "Adventure Island Classic (Europe).zip", {"a.nes": b"e" * 4096})
+        self.write_zip("nes", "Hudson's Adventure Island (USA).zip", {"a.nes": b"u" * 4096})
+        self.write_gamelist("nes", {"Adventure Island Classic (Europe).zip": "Adventure Island Classic",
+                                    "Hudson's Adventure Island (USA).zip": "Adventure Island Classic"})
+        results = self.open_platform()
+        self.assertEqual(len(results), 1)
+        self.assertEqual([e.path.name for e in results[0].keep], ["Hudson's Adventure Island (USA).zip"])
+        self.assertEqual([e.path.name for e in results[0].marked], ["Adventure Island Classic (Europe).zip"])
+
+    def test_same_name_but_another_size_stays_apart(self):
+        self.write_zip("nes", "Super Mario All-Stars (USA).zip", {"a.nes": b"m" * 8192})
+        self.write_zip("nes", "Super Smash T.V. (USA).zip", {"a.nes": b"s" * 4096})
+        self.write_gamelist("nes", {"Super Mario All-Stars (USA).zip": "Super Mario All-Stars",
+                                    "Super Smash T.V. (USA).zip": "Super Mario All-Stars"})
+        results = self.open_platform()
+        self.assertEqual(len(results), 2)
+        self.assertFalse(any(result.marked for result in results))
+
+    def test_files_skraper_marks_as_no_game_stay_apart(self):
+        self.write("nes", "NES Audio Tester (PD).nes", b"a" * 4096)
+        self.write("nes", "PICUnreal (PD).nes", b"p" * 4096)
+        self.write_gamelist("nes", {"NES Audio Tester (PD).nes": "ZZZ(notgame):#NONGAME",
+                                    "PICUnreal (PD).nes": "ZZZ(notgame):#NONGAME"})
+        self.assertEqual(len(self.open_platform()), 2)
+
+    def test_files_a_scraper_marks_as_no_game_go_except_a_bios(self):
+        self.write("nes", "Raster Demo (PD).nes", b"r" * 4096)
+        self.write("nes", "Famicom Disk System BIOS (J).nes", b"b" * 8192)
+        self.write("nes", "Contra (USA).nes", b"c" * 2048)
+        self.write_gamelist("nes", {"Raster Demo (PD).nes": "ZZZ(notgame):#NONGAME",
+                                    "Famicom Disk System BIOS (J).nes": "ZZZ(notgame):#NONGAME",
+                                    "Contra (USA).nes": "Contra"})
+        results = {result.title: result for result in self.open_platform()}
+        demo = results["Raster Demo"]
+        self.assertEqual(demo.keep, [])
+        self.assertEqual([note.kind for note in demo.marked[0].notes], ["not_a_game"])
+        self.assertEqual(demo.problems, [])
+        self.assertEqual(len(results["Famicom Disk System BIOS"].keep), 1)
+        self.assertEqual(len(results["Contra"].keep), 1)
+
+    def test_k_keeps_a_file_a_scraper_marks_as_no_game(self):
+        import workbench_db
+
+        self.write("nes", "SD Gundam (J).nes", b"g" * 4096)
+        self.write_gamelist("nes", {"SD Gundam (J).nes": "ZZZ(notgame):#NONGAME"})
+        entry = self.open_platform()[0].marked[0]
+        stat = entry.path.stat()
+        self.open().save_move("nes", entry.path.name, stat.st_size, stat.st_mtime_ns, "keep")
+        self.assertEqual([e.path.name for e in self.open_platform()[0].keep], ["SD Gundam (J).nes"])
+
+    def test_arcade_sets_of_the_same_name_stay_apart(self):
+        (self.roms / "mame").mkdir()
+        self.write_zip("mame", "sf2.zip", {"a.bin": b"w" * 4096})
+        self.write_zip("mame", "sf2j.zip", {"a.bin": b"j" * 4096})
+        self.write_gamelist("mame", {"sf2.zip": "Street Fighter II", "sf2j.zip": "Street Fighter II"})
+        results = self.open_platform("mame")
+        self.assertEqual(len(results), 2)
+
+    def test_a_new_name_counts_the_overview_anew(self):
+        import workbench_db
+
+        self.write_zip("nes", "Adventure Island Classic (Europe).zip", {"a.nes": b"e" * 4096})
+        self.write_zip("nes", "Hudson's Adventure Island (USA).zip", {"a.nes": b"u" * 4096})
+        self.write_gamelist("nes", {"Adventure Island Classic (Europe).zip": "Adventure Island Classic"})
+        self.open_platform()
+        collection = self.open()
+        before = workbench_db.summary_key(collection, "nes", self.config)
+        self.write_gamelist("nes", {"Adventure Island Classic (Europe).zip": "Adventure Island Classic",
+                                    "Hudson's Adventure Island (USA).zip": "Adventure Island Classic"})
+        self.assertEqual(len(self.open_platform(rescan=True)), 1)
+        self.assertNotEqual(workbench_db.summary_key(self.open(), "nes", self.config), before)
+
+
 class PlatformStateAndQuickScanTests(CollectionDatabaseBase):
     """Step 3: changed since the last scan; the quick scan reads only changes, the full scan everything."""
 
