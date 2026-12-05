@@ -580,14 +580,123 @@ def golden_states(root: Path, config, rows) -> dict[str, str]:
 
 # The view of the golden copy (g in the overview) --------------------------------------------------------
 
-def golden_view(root: Path, platform: str, state: str | None = None,
-                selection=None) -> tuple[str, str, list, Path | None]:
-    """What the golden copy holds for a platform of the overview (with the folders that go into it):
-    (title, subtitle, blocks of workbench_view, its folder in the golden copy or None). With a profile's
-    selection (workbench_profiles.select), the files it leaves out are grey, with the reason. Reads the
-    database's list of the golden copy's files and its gamelist.xml; changes nothing."""
+@dataclass
+class GoldenGame:
+    """A game file of a platform's golden copy, a row of its page: what its gamelist.xml says about it."""
+
+    folder: str  # its folder in the golden copy (nes)
+    file: str  # its path in that folder (Contra (USA).nes)
+    source_folder: str  # the folder of the collection it came from
+    source: str  # its path there (nes/057 Contra (USA).nes)
+    size: int = 0
+    info: dict = field(default_factory=dict)  # name, description, rating, ... as workbench_gamelist.FIELDS
+    media: dict = field(default_factory=dict)  # category -> [paths in its gamelist entry]
+    reason: str | None = None  # why the chosen profile leaves it out
+
+    @property
+    def name(self) -> str:
+        """The name its gamelist entry gives it, else its file name."""
+        return (self.info.get("name") or "").strip() or PurePosixPath(self.file).name
+
+    @property
+    def media_count(self) -> int:
+        return sum(len(paths) for paths in self.media.values())
+
+    @property
+    def described(self) -> bool:
+        return bool((self.info.get("description") or "").strip())
+
+    def facts(self, ascii: bool = False) -> dict[str, str]:
+        """Rating as stars, players and year as the list of a platform shows them."""
+        from workbench_view import stars
+
+        year = str(self.info.get("release_date") or "")[:4]
+        return {"rating": stars(self.info.get("rating"), ascii),
+                "players": " ".join(str(self.info.get("players") or "").split()),
+                "year": year if len(year) == 4 and year.isdigit() else ""}
+
+    def sort_key(self, column: str) -> tuple:
+        """The key for a click on a column's heading; games without a value come last (in both directions the
+        caller turns round only those with one)."""
+        import re
+
+        if column == "name":
+            return (0, self.name.casefold())
+        if column == "media":
+            return (0, self.media_count)
+        if column == "desc":
+            return (0, int(self.described))
+        if column == "size":
+            return (0, self.size)
+        if column == "rating":
+            rating = self.info.get("rating")
+            return (0, rating) if isinstance(rating, (int, float)) and rating > 0 else (1, 0)
+        if column == "players":
+            numbers = [int(number) for number in re.findall(r"\d+", str(self.info.get("players") or ""))]
+            return (0, max(numbers)) if numbers else (1, 0)
+        if column == "year":
+            year = self.facts()["year"]
+            return (0, int(year)) if year else (1, 0)
+        raise ValueError(column)
+
+
+GAME_COLUMNS = ("name", "media", "desc", "size", "rating", "players", "year")  # the page's columns, in order
+
+
+def sort_games(games: list, column: str, descending: bool = False) -> list:
+    """The games by a column (then by name); those without a value stay last in both directions."""
+    by_name = sorted(games, key=lambda game: (game.name.casefold(), game.file.casefold()))
+    if column == "name":
+        return list(reversed(by_name)) if descending else by_name
+    known = [game for game in by_name if game.sort_key(column)[0] == 0]
+    unknown = [game for game in by_name if game.sort_key(column)[0] != 0]
+    return sorted(known, key=lambda game: game.sort_key(column)[1], reverse=descending) + unknown
+
+
+@dataclass
+class GoldenPage:
+    """What the golden copy holds for a platform of the overview: a few fields per folder, its games."""
+
+    title: str
+    subtitle: str
+    blocks: list  # the fields of each folder (workbench_view blocks), or the note that it holds nothing
+    folder: Path | None  # its (first) folder in the golden copy, for o; None if there is none
+    games: list = field(default_factory=list)  # GoldenGame, by name
+
+
+def _read_entries(gamelist: Path) -> dict | None:
+    """The entries of a gamelist.xml of the golden copy: rom path -> (info, media); None without one."""
     import xml.etree.ElementTree as ET
 
+    from workbench_gamelist import FIELDS, MEDIA_TAGS, _value
+
+    try:
+        tree = ET.parse(gamelist)
+    except (OSError, ET.ParseError):
+        return None
+    entries = {}
+    for game in tree.getroot().iter("game"):
+        rom = (game.findtext("path") or "").strip().removeprefix("./")
+        info, media = {}, {}
+        for child in game:
+            text = (child.text or "").strip()
+            if not text:
+                continue
+            if child.tag in FIELDS:
+                value = _value(child.tag, text)
+                if value is not None:
+                    info[FIELDS[child.tag]] = value
+            elif child.tag in MEDIA_TAGS or text.startswith(f"./{MEDIA_FOLDER}/"):
+                media.setdefault(child.tag, []).append(text)
+        entries[rom] = (info, media)
+    return entries
+
+
+def golden_page(root: Path, platform: str, state: str | None = None, selection=None) -> GoldenPage:
+    """What the golden copy holds for a platform of the overview (with the folders that go into it): per folder
+    where it is, its game files, size, media and gamelist.xml; and every game file with what its gamelist.xml
+    says. With a profile's selection (workbench_profiles.select), the files it leaves out carry the reason.
+    Reads the database's list of the golden copy's files and its gamelist.xml; changes nothing."""
     from translations import tr
     from workbench_db import Collection
 
@@ -600,8 +709,9 @@ def golden_view(root: Path, platform: str, state: str | None = None,
         files = {path: values for path, values in collection.golden_files().items() if values[0] in members}
     names = sorted({path.split("/", 1)[0] for path in files}, key=str.casefold)
     if golden is None or not names:
-        return title, "", [("note", tr("golden.view.none", platform=platform))], None
+        return GoldenPage(title, "", [("note", tr("golden.view.none", platform=platform))], None)
     blocks: list = []
+    games: list = []
     left_out = {}  # (golden folder, file) -> why the profile does not take it
     for choice in (selection.choices if selection is not None else []):
         if choice.reason:
@@ -610,48 +720,59 @@ def golden_view(root: Path, platform: str, state: str | None = None,
     for name in names:
         folder = golden / name
         own = {path: values for path, values in files.items() if path.split("/", 1)[0] == name}
-        games = {path: values for path, values in own.items()
+        found = {path: values for path, values in own.items()
                  if not path.startswith(f"{name}/{MEDIA_FOLDER}/") and values[1] != GAMELIST}
         media = [path for path in own if path.startswith(f"{name}/{MEDIA_FOLDER}/")]
-        media_of: dict[str, int] = {}
-        entries = None
-        try:
-            tree = ET.parse(folder / "gamelist.xml")
-            entries = 0
-            for game in tree.getroot().iter("game"):
-                entries += 1
-                rom = (game.findtext("path") or "").removeprefix("./")
-                media_of[rom] = sum(1 for child in game if (child.text or "").startswith(f"./{MEDIA_FOLDER}/"))
-        except (OSError, ET.ParseError):
-            pass
+        entries = _read_entries(folder / "gamelist.xml")
         size = sum(values[2] or 0 for values in own.values())
         blocks.append(("heading", tr("golden.view.platform", folder=name)))
         blocks.append(("field", tr("golden.view.folder"), str(folder)))
-        blocks.append(("field", tr("golden.view.games"), str(len(games))))
+        blocks.append(("field", tr("golden.view.games"), str(len(found))))
         blocks.append(("field", tr("golden.view.size"), megabytes(size)))
         blocks.append(("field", tr("golden.view.media"), str(len(media))))
-        blocks.append(("field", "gamelist.xml", tr("golden.view.entries", count=entries) if entries is not None
-                       else tr("golden.view.gamelist_missing")))
+        blocks.append(("field", "gamelist.xml", tr("golden.view.entries", count=len(entries))
+                       if entries is not None else tr("golden.view.gamelist_missing")))
         if state:
             blocks.append(("field", tr("golden.view.state"), tr(f"overview.golden.{state}")))
-        blocks.append(("heading", tr("golden.view.games_heading", count=len(games))))
-        for path in sorted(games, key=str.casefold):
+        for path, (source_folder, source, file_size, _mtime) in found.items():
             relative = path.split("/", 1)[1]
-            source = games[path][1]
-            line = relative
-            if PurePosixPath(source).name != PurePosixPath(relative).name:  # 057 Robocop, [Featured Games]
-                line += "  " + tr("golden.view.renamed", source=source)
-            elif games[path][0] != platform:  # from a folder that goes into it, or a subfolder
-                line += "  " + tr("golden.view.from", source=games[path][0])
-            if media_of.get(relative):
-                line += "  · " + tr("golden.view.media_count", count=media_of[relative])
-            reason = left_out.get((name, relative))
-            if reason:
-                blocks.append(("note", f"{line}  — {tr(f'profile.reason.{reason}')}"))
-            else:
-                blocks.append(("line", line))
+            info, game_media = (entries or {}).get(relative, ({}, {}))
+            games.append(GoldenGame(name, relative, source_folder, source, file_size or 0, info, game_media,
+                                    left_out.get((name, relative))))
     subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)
-    return title, subtitle, blocks, golden / names[0]
+    return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"))
+
+
+def golden_game_blocks(game: GoldenGame, golden: Path | None = None) -> tuple[str, str, list]:
+    """(title, file, blocks) of the view of a game of the golden copy (Enter on its row): its file and where it
+    came from, what its gamelist.xml says, its media."""
+    from translations import tr
+    from workbench_state import format_kb
+    from workbench_view import FIELD_LABELS, _value
+
+    blocks: list = [("heading", tr("golden.game.section_file"))]
+    where = golden / game.folder / game.file if golden is not None else PurePosixPath(game.folder) / game.file
+    blocks.append(("field", tr("golden.game.file"), str(where)))
+    blocks.append(("field", tr("golden.game.source"), game.source))
+    blocks.append(("field", tr("golden.view.size"), format_kb(game.size)))
+    if game.reason:
+        blocks.append(("note", tr(f"profile.reason.{game.reason}")))
+    blocks.append(("heading", tr("game.section.info")))
+    shown = False
+    for column, label in FIELD_LABELS:
+        value = _value(column, game.info.get(column))
+        if value is not None:
+            blocks.append(("field", tr(label), value))
+            shown = True
+    if not shown:
+        blocks.append(("note", tr("golden.game.no_entry")))
+    blocks.append(("heading", tr("game.section.media")))
+    if not game.media:
+        blocks.append(("note", tr("game.no_media")))
+    for category in sorted(game.media):
+        for path in game.media[category]:
+            blocks.append(("field", category, path))
+    return game.name, game.file, blocks
 
 
 def open_in_file_manager(folder: Path) -> str | None:

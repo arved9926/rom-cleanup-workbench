@@ -1369,14 +1369,14 @@ class InfoScreen(Screen):
             head.append("   " + self._plain(self.subtitle), style="#888888")
         with Horizontal(id="keys-head"):
             yield Static(head, id="keys-title")
-            yield Static(tr({"game": "game.close_hint", "golden": "golden.view.close_hint"}.get(
+            yield Static(tr({"game": "game.close_hint", "golden_game": "golden.game.close_hint"}.get(
                 self.kind, "report.close_hint")), id="keys-hint", markup=False)
         with VerticalScroll(id="info-body"):
             yield Static(self.text(green), id="info-text")
 
     def accent(self) -> str:
         """The colour of the title and the headings: green; the golden copy's view in yellow."""
-        if self.kind == "golden":
+        if self.kind == "golden_game":
             return "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
         return _green(self.app)
 
@@ -1418,15 +1418,148 @@ class InfoScreen(Screen):
             self.dismiss("edit")
 
 
-class GoldenScreen(InfoScreen):
-    """g in the overview: the golden copy of a platform; g, q or Esc go back, o opens its folder."""
+class GoldenScreen(Screen):
+    """Enter on a folder of the golden copy: its folder's fields above, its games below in columns (name, media,
+    description, size, rating, players, year); a click on a heading sorts by it, a second one the other way round.
+    Enter shows a game; g, q or Esc go back to the folders, o opens the folder."""
 
     BINDINGS = [Binding("escape,q,Q,g,G", "close", show=False), Binding("o,O", "open_folder", show=False),
+                Binding("enter", "open", show=False, priority=True),
                 Binding("f1,question_mark", "show_keys", show=False)]
+    COLUMNS = ("name", "media", "desc", "size", "rating", "players", "year")
+    _FIRST_DOWN = ("media", "desc", "size", "rating", "players")  # the most or best first; name and year ascending
+    FOLDER = "*folder*"  # + the folder's name: its heading row, if a platform has several
 
-    def __init__(self, title: str, subtitle: str, blocks: list, folder):
-        super().__init__("golden", title, subtitle, blocks)
-        self.folder = folder
+    def __init__(self, page, golden):
+        super().__init__()
+        self.page = page
+        self.folder = page.folder
+        self.golden = golden
+        self.games = {f"{game.folder}/{game.file}": game for game in page.games}
+        self.sort_column, self.sort_descending = "name", False
+        self.order: list = []
+
+    def _yellow(self) -> str:
+        return "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
+
+    def compose(self) -> ComposeResult:
+        head = Text(self.page.title, style=f"bold {self._yellow()}")
+        if self.page.subtitle:
+            head.append("   " + self.page.subtitle, style="#888888")
+        with Horizontal(id="keys-head"):
+            yield Static(head, id="keys-title")
+            yield Static(tr("golden.view.close_hint"), id="keys-hint", markup=False)
+        yield Static(Text(self.summary_text(), style=self._yellow()), id="golden-games-summary")
+        yield DataTable(id="golden-games", cursor_type="row", zebra_stripes=False)
+        yield Static(tr("golden.games.hint"), id="golden-games-hint", markup=False)
+
+    def on_mount(self) -> None:
+        self.fill()
+        self.query_one("#golden-games", DataTable).focus()
+
+    def summary_text(self) -> str:
+        """The fields of each folder on a line of its own: "Ordner nes   Spieldateien: 2 · Größe: 3 KB ..."."""
+        lines: list[str] = []
+        for block in self.page.blocks:
+            if block[0] == "heading":
+                lines.append(block[1])
+            elif block[0] == "field" and block[1] != tr("golden.view.folder"):  # the path stands in the title
+                lines[-1] += ("   " if " · " not in lines[-1] and ":" not in lines[-1] else " · ") + \
+                    f"{block[1]}: {block[2]}"
+            elif block[0] == "note":
+                lines.append(block[1])
+        text = "\n".join(lines)
+        return text.replace("·", "-").replace("–", "-") if getattr(self.app, "ascii", False) else text
+
+    @staticmethod
+    def _title(column: str) -> str:
+        if column in ("media", "desc"):
+            return tr(f"golden.column.{column}")
+        return tr("window.column.title" if column == "name" else f"window.column.{column}")
+
+    def fill(self) -> None:
+        """The games in the order chosen; those of a platform with several folders below their folder."""
+        from workbench_golden import sort_games
+        from workbench_state import format_kb
+
+        table = self.query_one("#golden-games", DataTable)
+        chosen = self.selected()
+        table.clear(columns=True)
+        ascii_only = getattr(self.app, "ascii", False)
+        arrow = (" v" if self.sort_descending else " ^") if ascii_only else (" ▼" if self.sort_descending else " ▲")
+        right = ("media", "size", "rating", "year")
+        for column in self.COLUMNS:
+            label = self._title(column) + (arrow if column == self.sort_column else "")
+            table.add_column(Text(label, justify="right" if column in right else
+                                  "center" if column == "desc" else "left"), key=column)
+        games = sort_games(list(self.games.values()), self.sort_column, self.sort_descending)
+        folders = sorted({game.folder for game in games}, key=str.casefold)
+        several = len(folders) > 1
+        self.order = []
+        for folder in folders if several else [None]:
+            if several:
+                table.add_row(_padded(folder, style=f"bold {self._yellow()}"),
+                              *(_padded("") for _ in self.COLUMNS[1:]), key=self.FOLDER + folder)
+            for game in games:
+                if several and game.folder != folder:
+                    continue
+                style = "#888888" if game.reason else ""
+                facts = game.facts(ascii_only)
+                cells = {"name": ("  " if several else "") + game.name,
+                         "media": str(game.media_count) if game.media_count else "-",
+                         "desc": ("+" if ascii_only else "✓") if game.described else "",
+                         "size": format_kb(game.size), **facts}
+                key = f"{game.folder}/{game.file}"
+                table.add_row(*(_padded(cells[column], style=style, justify="right" if column in right else
+                                        "center" if column == "desc" else "left") for column in self.COLUMNS),
+                              key=key)
+                self.order.append(key)
+        target = f"{chosen.folder}/{chosen.file}" if chosen is not None else (self.order[0] if self.order else None)
+        if target is not None:
+            table.move_cursor(row=table.get_row_index(target))
+
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        """A click on a column heading sorts by it; a second click turns the order round."""
+        event.stop()
+        self.sort_by(event.column_key.value)
+
+    def sort_by(self, column: str) -> None:
+        if column == self.sort_column:
+            self.sort_descending = not self.sort_descending
+        else:
+            self.sort_column, self.sort_descending = column, column in self._FIRST_DOWN
+        self.fill()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """A click on the highlighted game opens it, as Enter does."""
+        event.stop()
+        self.action_open()
+
+    def selected(self):
+        try:
+            table = self.query_one("#golden-games", DataTable)
+        except Exception:  # noqa: BLE001 - not composed yet
+            return None
+        if not table.row_count:
+            return None
+        key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+        return self.games.get(key)
+
+    def action_open(self) -> None:
+        """Enter: the highlighted game, as the game view of a platform shows one."""
+        from workbench_golden import golden_game_blocks
+
+        game = self.selected()
+        if game is None:
+            return
+        title, subtitle, blocks = golden_game_blocks(game, self.golden)
+        self.app.push_screen(GoldenGameScreen(title, subtitle, blocks, self.folder))
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+    def action_show_keys(self) -> None:
+        self.app.push_screen(KeysScreen("game", True))
 
     def action_open_folder(self) -> None:
         from workbench_golden import open_in_file_manager
@@ -1436,6 +1569,21 @@ class GoldenScreen(InfoScreen):
         error = open_in_file_manager(self.folder)
         self.app.notify(tr("golden.view.open_failed", folder=self.folder, error=error) if error
                         else tr("golden.view.opened", folder=self.folder), timeout=4)
+
+
+class GoldenGameScreen(InfoScreen):
+    """Enter on a game of the golden copy: its file, where it came from, its gamelist entry and media; Enter, g, q
+    or Esc go back to the games, o opens the folder."""
+
+    BINDINGS = [Binding("escape,q,Q,g,G,enter", "close", show=False), Binding("o,O", "open_folder", show=False),
+                Binding("f1,question_mark", "show_keys", show=False)]
+
+    def __init__(self, title: str, subtitle: str, blocks: list, folder):
+        super().__init__("golden_game", title, subtitle, blocks)
+        self.folder = folder
+
+    def action_open_folder(self) -> None:
+        GoldenScreen.action_open_folder(self)
 
 
 class GoldenOverviewScreen(Screen):
@@ -1652,15 +1800,14 @@ class GoldenOverviewScreen(Screen):
         self.dismiss(None)
 
     def action_open(self) -> None:
-        """Enter: the files of the highlighted folder, under their names in the golden copy; with a profile the
-        files it leaves out are grey."""
-        from workbench_golden import golden_view
+        """Enter: the games of the highlighted folder in columns; with a profile those it leaves out are grey."""
+        from workbench_golden import golden_page
 
         row = self.selected()
         if row is None:
             return
-        title, subtitle, blocks, folder = golden_view(self.root_folder, row.platform, row.state, self.selection)
-        self.app.push_screen(GoldenScreen(title, subtitle, blocks, folder))
+        page = golden_page(self.root_folder, row.platform, row.state, self.selection)
+        self.app.push_screen(GoldenScreen(page, self.golden))
 
     def action_open_folder(self) -> None:
         from workbench_golden import open_in_file_manager
@@ -2231,6 +2378,9 @@ class WorkbenchApp(App):
     #overview-folder { width: 1fr; text-align: right; }  /* as in the platform view */
     #overview-table { height: 1fr; }
     #golden-table { height: 1fr; margin: 0 1; }
+    #golden-games { height: 1fr; margin: 0 1; }
+    #golden-games-summary { height: auto; margin: 0 1 1 2; }
+    #golden-games-hint { height: auto; margin: 1 1 0 2; color: #aaaaaa; }
     /* a grid, so that what does not fit wraps to a further line (columns and height: _wrap_buttons) */
     #overview-buttons { layout: grid; grid-size: 12; grid-columns: auto; grid-gutter: 0 2; height: 1;
                         margin-top: 1; }

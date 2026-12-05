@@ -710,6 +710,133 @@ class GoldenPanel:
             self.window.open_golden_view(row.platform, row.state)
 
 
+class GoldenGamesPanel:
+    """Enter on a folder of the golden copy: its folder's fields above, its games below in columns (name, media,
+    description, size, rating, players, year); a click on a heading sorts by it, a second one the other way round.
+    Enter or a double click shows a game; g or Esc go back to the folders, o opens the folder."""
+
+    kind = "golden"
+    _COLUMNS = ("media", "desc", "size", "rating", "players", "year")
+    _FIRST_DOWN = ("media", "desc", "size", "rating", "players")  # the most or best first; name and year ascending
+
+    def __init__(self, window: "ReviewWindow", page, golden: Path | None):
+        self.window = window
+        self.page = page
+        self.folder = page.folder  # for o
+        self.golden = golden
+        self.games = {f"{game.folder}/{game.file}": game for game in page.games}
+        self.sort_column, self.sort_descending = "name", False
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
+        heading = ttk.Frame(frame)
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        ttk.Label(heading, text=page.title, font=window.bold_font, foreground=_CHANGED_TEXT).pack(side="left")
+        if page.subtitle:
+            ttk.Label(heading, text=page.subtitle, foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
+        ttk.Label(heading, text=tr("golden.view.close_hint"), foreground=_LIGHT_GRAY).pack(side="right")
+        self.summary = ttk.Label(frame, text=self.summary_text(), foreground=_CHANGED_TEXT, justify="left")
+        self.summary.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
+        font = tkfont.nametofont("TkDefaultFont")
+        names = [game.name for game in page.games] or [""]
+        tree.column("#0", width=min(max(font.measure(name) for name in names) + 48, 520), minwidth=160, stretch=True)
+        tree.heading("#0", anchor="w", command=lambda: self.sort_by("name"))
+        sample = {"media": "999", "desc": "✓", "size": "999.999 KB", "rating": "★★★★½", "players": "1-4",
+                  "year": "1999"}
+        for column in self._COLUMNS:
+            anchor = "center" if column == "desc" else "w" if column == "players" else "e"
+            tree.heading(column, anchor=anchor, command=lambda column=column: self.sort_by(column))
+            width = max(font.measure(self._title(column) + " ▼"), font.measure(sample[column])) + 28
+            tree.column(column, width=width, anchor=anchor, stretch=False)
+        tree.tag_configure("folder", font=window.bold_font, foreground=_CHANGED_TEXT)
+        tree.tag_configure("out", foreground=_LINE_COLOR)  # the chosen profile leaves it out
+        tree.grid(row=2, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=2, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+        ttk.Label(frame, text=tr("golden.games.hint"), foreground=_LIGHT_GRAY).grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        tree.bind("<Return>", lambda _event: self.open() or "break")
+        tree.bind("<Double-Button-1>", self._double_click)
+        self.show()
+
+    def summary_text(self) -> str:
+        """The fields of each folder on a line of its own: "Ordner nes   Spieldateien: 2 · Größe: 3 KB ..."."""
+        lines: list[str] = []
+        for block in self.page.blocks:
+            if block[0] == "heading":
+                lines.append(block[1] + "  ")
+            elif block[0] == "field" and block[1] != tr("golden.view.folder"):  # the path stands in the title
+                part = f"{block[1]}: {block[2]}"
+                lines[-1] += ("  " if lines[-1].endswith("  ") else " · ") + part
+            elif block[0] == "note":
+                lines.append(block[1])
+        return "\n".join(line.strip() for line in lines)
+
+    @staticmethod
+    def _title(column: str) -> str:
+        if column in ("media", "desc"):
+            return tr(f"golden.column.{column}")
+        return tr("window.column.title" if column == "name" else f"window.column.{column}")
+
+    def show(self) -> None:
+        """The games in the order chosen; a game of a platform with several folders below its folder."""
+        from workbench_golden import sort_games
+
+        tree = self.tree
+        chosen = tree.selection()
+        tree.delete(*tree.get_children())
+        games = sort_games(list(self.games.values()), self.sort_column, self.sort_descending)
+        folders = sorted({game.folder for game in games}, key=str.casefold)
+        parents = {}
+        for folder in folders if len(folders) > 1 else []:
+            parents[folder] = tree.insert("", "end", "*folder*" + folder, text=folder, tags=("folder",), open=True)
+        self.order = []
+        for game in games:
+            facts = game.facts()
+            item = f"{game.folder}/{game.file}"
+            tree.insert(parents.get(game.folder, ""), "end", item, text=game.name, tags=("out",) if game.reason else (),
+                        values=(_count(game.media_count) if game.media_count else "–", "✓" if game.described else "",
+                                format_kb(game.size) + _CELL_GAP, facts["rating"] + _CELL_GAP, facts["players"],
+                                facts["year"] + _CELL_GAP))
+            self.order.append(item)
+        arrow = " ▼" if self.sort_descending else " ▲"
+        for column in ("name", *self._COLUMNS):
+            text = self._title(column) + (arrow if column == self.sort_column else "")
+            tree.heading("#0" if column == "name" else column, text=text + (_CELL_GAP if column in (
+                "media", "size", "rating", "year") else ""))
+        chosen = [item for item in chosen if tree.exists(item)] or self.order[:1]
+        if chosen:
+            tree.selection_set(chosen[0])
+            tree.focus(chosen[0])
+            tree.see(chosen[0])
+
+    def sort_by(self, column: str) -> None:
+        """A click on a heading: sorts by it (name and year ascending, the others most or best first); a second
+        click turns the order round."""
+        if column == self.sort_column:
+            self.sort_descending = not self.sort_descending
+        else:
+            self.sort_column, self.sort_descending = column, column in self._FIRST_DOWN
+        self.show()
+
+    def selected(self):
+        selection = self.tree.selection()
+        return self.games.get(selection[0]) if selection else None
+
+    def _double_click(self, event) -> str | None:
+        if self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
+            self.open()
+            return "break"
+        return None
+
+    def open(self) -> None:
+        game = self.selected()
+        if game is not None:
+            self.window.open_golden_game(game)
+
+
 class ProfileForm:
     """A profile's form in place of the golden copy's rows: name, device, platforms, console years, genres and
     a size; Save (Ctrl+S) or Cancel (Esc)."""
@@ -824,17 +951,19 @@ class InfoPanel:
 
     def __init__(self, window: "ReviewWindow", kind: str, title: str, subtitle: str, blocks: list):
         self.window = window
-        self.kind = kind  # "game", "report" or "golden" (the golden copy of a platform, g in the overview)
-        self.folder = None  # golden: its folder in the golden copy, for o
+        self.kind = kind  # "game", "report" or "golden_game" (a game of the golden copy, Enter on its page)
+        self.folder = None  # golden_game: its platform's folder in the golden copy, for o
+        self.back = None  # golden_game: the golden copy's page of its platform, shown again when it closes
         self.blocks = blocks
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         heading = ttk.Frame(frame)
         heading.pack(fill="x", pady=(0, 8))
-        accent = _CHANGED_TEXT if kind == "golden" else _KEEP_TEXT  # the golden copy in yellow, set apart
+        accent = _CHANGED_TEXT if kind in ("golden", "golden_game") else _KEEP_TEXT  # the golden copy in yellow
         ttk.Label(heading, text=title, font=window.bold_font, foreground=accent).pack(side="left")
         if subtitle:
             ttk.Label(heading, text=subtitle, foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
-        ttk.Label(heading, text=tr({"game": "game.close_hint", "golden": "golden.view.close_hint"}.get(
+        ttk.Label(heading, text=tr({"game": "game.close_hint", "golden": "golden.view.close_hint",
+                                    "golden_game": "golden.game.close_hint"}.get(
                   kind, "report.close_hint")),
                   foreground=_LIGHT_GRAY).pack(side="right")
         body = ttk.Frame(frame)
@@ -2277,8 +2406,8 @@ class ReviewWindow:
 
     def _g_key(self) -> None:
         """g: in the overview the golden copy (and back); in a platform the gamelist report."""
-        if self.info_panel is not None and self.info_panel.kind == "golden":
-            self.close_info()  # back to the golden copy's rows
+        if self.info_panel is not None and self.info_panel.kind in ("golden", "golden_game"):
+            self.close_info()  # back to the games, or to the golden copy's rows
         elif self.golden_panel is not None:
             self.close_golden()
         elif self._overview_keys_work():
@@ -2436,17 +2565,32 @@ class ReviewWindow:
             self.overview_panel.tree.focus_set()
 
     def open_golden_view(self, platform: str, state: str | None = None) -> None:
-        """Enter on a row of the golden copy: its game files under their names there, where they came from, their
-        media; g or Esc lead back to the rows."""
-        from workbench_golden import golden_view
+        """Enter on a row of the golden copy: its folder's fields and its games in columns that sort; g or Esc lead
+        back to the rows."""
+        from workbench_golden import golden_folder, golden_page
 
         selection = self.golden_panel.selection if self.golden_panel is not None else None
-        title, subtitle, blocks, golden = self._wait_for(
-            lambda: golden_view(self.collection_root, platform, state, selection))
-        info = self.info_panel = InfoPanel(self, "golden", title, subtitle, blocks)
-        info.folder = golden
+        root = self.collection_root
+        page = self._wait_for(lambda: golden_page(root, platform, state, selection))
+        panel = self.info_panel = GoldenGamesPanel(self, page, golden_folder(root))
         if self.golden_panel is not None:
             self.golden_panel.frame.pack_forget()
+        panel.frame.pack(fill="both", expand=True)
+        self._refresh_locks()
+        panel.tree.focus_set()
+
+    def open_golden_game(self, game) -> None:
+        """Enter on a game of the golden copy's page: its file, where it came from, what its gamelist.xml says and
+        its media, as the game view of a platform; Enter, g or Esc lead back to the games."""
+        from workbench_golden import golden_game_blocks
+
+        page = self.info_panel
+        if page is None or page.kind != "golden":
+            return
+        title, subtitle, blocks = golden_game_blocks(game, page.golden)
+        info = self.info_panel = InfoPanel(self, "golden_game", title, subtitle, blocks)
+        info.folder, info.back = page.folder, page
+        page.frame.pack_forget()
         info.frame.pack(fill="both", expand=True)
         self._refresh_locks()
 
@@ -2455,7 +2599,7 @@ class ReviewWindow:
         from workbench_golden import open_in_file_manager
 
         info = self.info_panel
-        if info is not None and info.kind == "golden":
+        if info is not None and info.kind in ("golden", "golden_game"):
             folder = info.folder
         elif self.golden_panel is not None and info is None:
             row = self.golden_panel.selected()
@@ -2600,8 +2744,10 @@ class ReviewWindow:
         """Enter in the list opens the game view, and in the game view closes it again."""
         if self._questions or self.edit_panel is not None or self.keys_panel is not None:
             return
-        if self.info_panel is not None and self.info_panel.kind == "game":
+        if self.info_panel is not None and self.info_panel.kind in ("game", "golden_game"):
             self.close_info()
+        elif self.info_panel is not None and self.info_panel.kind == "golden":
+            self.info_panel.open()  # the golden copy's page: the game highlighted
         elif self.info_panel is None:
             self.toggle_game_view()
 
@@ -2695,9 +2841,15 @@ class ReviewWindow:
     def close_info(self) -> None:
         if self.info_panel is None:
             return
+        back = self.info_panel.back if self.info_panel.kind == "golden_game" else None
         golden = self.info_panel.kind == "golden"
         self.info_panel.frame.destroy()
-        self.info_panel = None
+        self.info_panel = back
+        if back is not None:  # a game of the golden copy: back to its platform's games
+            back.frame.pack(fill="both", expand=True)
+            self._refresh_locks()
+            back.tree.focus_set()
+            return
         if golden and self.golden_panel is not None:  # back to the golden copy's rows it lay on
             self.golden_panel.frame.pack(fill="both", expand=True)
             self._refresh_locks()
