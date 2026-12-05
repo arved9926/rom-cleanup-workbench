@@ -279,13 +279,16 @@ def _heirs(root: Path, results) -> dict[tuple[str, str], list[tuple[str, str]]]:
 
 
 def _information_jobs(root: Path, collection, folder: str, name: str, names: dict, jobs: dict,
-                      gamelists: dict, heirs: dict | None = None, missing: list | None = None) -> None:
-    """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form."""
+                      gamelists: dict, heirs: dict | None = None, missing: list | None = None,
+                      stamps: "_Stamps | None" = None) -> None:
+    """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form.
+    stamps: the folders' listings, so that a medium is looked up without a question per file."""
     from collections import Counter
 
     from workbench_export import _source_of
     from workbench_gamelist import is_side_file, title_of
 
+    stamps = stamps if stamps is not None else _Stamps()
     info = collection.game_info(folder)
     # ROMs are matched without case (a gamelist.xml may write Qix for QIX), except where two names differ
     # only in case (possible on Linux): those keep their own information and media.
@@ -335,7 +338,8 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
             if other != folder and marked == own:
                 _fill_from_twin(entry, twin)
         for category, paths in sorted(media.items()):
-            found = next(((owner, path) for owner, path in paths if _source_of(root, owner, path).is_file()), None)
+            found = next(((owner, path) for owner, path in paths
+                          if stamps.stamp(_source_of(root, owner, path)) is not None), None)
             if found is None:
                 if missing is not None and paths:  # a medium of another collection, say, on a drive not there now
                     missing.append((folder, rom, category, paths[0][1]))
@@ -564,6 +568,7 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
     taken: dict[str, tuple] = {}
     gamelists: dict[str, list] = {}
     built: set[str] = set()
+    stamps = _Stamps()  # one listing per folder for the whole planning (media sources, then the compare)
     # The folder of the standard name first: its files keep their names where two share a golden folder.
     # A folder that goes into another (planned merge) is built with that one, as one platform.
     left_out = {row.folder for row in rows if row.parent and not row.merged_into}  # what they had there goes
@@ -596,7 +601,7 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         for folder in members:
             names = _platform_jobs(root, folder, results, name, taken, jobs)
             with Collection(root) as collection:
-                _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs, plan.missing)
+                _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs, plan.missing, stamps)
             plan.platforms.append((folder, name))
             built.add(folder)
         with Collection(root) as collection:
@@ -605,7 +610,7 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         path = f"{name}/gamelist.xml"
         jobs[path] = Job(path, entries[0][0], text=build_gamelist(_one_entry_per_file(
             [entry for _folder, entry in entries]), None, name))
-    _compare(plan, jobs, own_files, built | left_out, comparing)
+    _compare(plan, jobs, own_files, built | left_out, comparing, stamps)
     plan.free = _free_space(golden)
     if plan.free is not None and plan.needed > plan.free:
         plan.problem = tr("golden.no_space", needed=megabytes(plan.needed), free=megabytes(plan.free))
@@ -648,10 +653,11 @@ class _Stamps:
         return first is not None and second is not None and first[0] == second[0] and             abs(first[1] - second[1]) <= 2_000_000_000
 
 
-def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress=None) -> None:
+def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress=None,
+             stamps: "_Stamps | None" = None) -> None:
     """Sorts the wanted files into new or changed (jobs), current, and ours no longer wanted (deletions).
-    progress(done, total) counts the files."""
-    stamps = _Stamps()
+    progress(done, total) counts the files; stamps: the folders' listings the planning read already."""
+    stamps = stamps if stamps is not None else _Stamps()
     folders: dict[str, bool] = {}
 
     def is_folder(folder: str) -> bool:
@@ -687,7 +693,8 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
                 plan.current += 1
                 continue
         plan.jobs.append(job)
-        plan.needed += job.size()
+        known = stamps.stamp(job.source) if job.text is None and job.source is not None else None
+        plan.needed += known[0] if known is not None else job.size()  # from the listing: no question per file
     for path, (folder, _source, _size, _mtime) in sorted(own_files.items()):
         if path in jobs:
             continue

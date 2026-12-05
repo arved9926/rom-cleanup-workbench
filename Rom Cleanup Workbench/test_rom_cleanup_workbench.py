@@ -2204,7 +2204,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
                 await self.settle(app, pilot)
                 row = app.screen.query_one("#overview-buttons")
                 shown = [widget for widget in row.children if widget.display]
-                self.assertEqual(len(shown), 10)  # eight buttons and two switches; Cancel only while scanning
+                self.assertEqual(len(shown), 11)  # nine buttons and two switches; Cancel only while scanning
                 for widget in shown:
                     region = widget.region
                     self.assertGreaterEqual(region.x, row.region.x, (width, widget.id))
@@ -8173,6 +8173,117 @@ class EnrichTests(OverviewWindowBase):
         self.assertNotIn("blkhearj.zip", matches)  # only the PROM in common
         self.assertEqual(matches["clone.zip"], ("parent.zip", 1))  # every file in common
 
+    def test_the_longer_description_wins_and_discarding_brings_ours_back(self):
+        """Merkliste 21: our short note gives way to the donor's full text; discard and re-import keep it right."""
+        import workbench_db
+        import workbench_enrich
+
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (USA).nes</path><name>Contra</name><developer>Konami</developer>"
+            "<desc>Short</desc></game><game><path>./Mario (World).nes</path><desc>A long text of ours</desc>"
+            "</game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        plan = self.plan()
+        matches = {match.rom: match for match in plan.platforms[0].matches}
+        self.assertEqual(matches["Contra (USA).nes"].values["description"], "Run and gun")
+        self.assertEqual(matches["Contra (USA).nes"].replaces, {"description": "Short"})
+        self.assertIn("1 description(s) of ours are replaced by a longer one", plan.message())
+        workbench_enrich.apply_enrich(plan)
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertEqual(info["Contra (USA).nes"]["description"], "Run and gun")
+        self.assertEqual(info["Contra (USA).nes"]["donor"]["description"], "donor/nes/Contra (U) [!].nes")
+        self.assertEqual(info["Contra (USA).nes"]["developer"], "Konami")  # not empty: stays
+        # the gamelist.xml read again, unchanged: the longer text stays
+        workbench_db.scan_all(self.roms, full=True)
+        self.assertEqual(workbench_db.load_game_info(self.roms / "nes")["Contra (USA).nes"]["description"],
+                         "Run and gun")
+        self.assertEqual(workbench_enrich.discard_enrichment(self.roms, self.donor)[0], 3)
+        info = workbench_db.load_game_info(self.roms / "nes")
+        self.assertEqual(info["Contra (USA).nes"]["description"], "Short")
+        self.assertEqual(info["Contra (USA).nes"]["donor"], {})
+        self.assertEqual(info["Contra (USA).nes"]["before"], {})
+
+    def test_the_collection_enriches_its_arcade_folders_among_themselves(self):
+        """Merkliste 21: arcade/joust.zip has a short note, mame/joust.zip the full history and a picture."""
+        import workbench_db
+        import workbench_enrich
+
+        for folder, members in (("arcade", {"a.rom": b"joust-a", "b.rom": b"joust-b"}),
+                                ("mame", {"a.rom": b"joust-a", "b.rom": b"joust-b", "c.rom": b"newer"}),
+                                ("fbneo", {"x.rom": b"another set"})):
+            (self.roms / folder).mkdir()
+            with zipfile.ZipFile(self.roms / folder / "joust.zip", "w") as archive:
+                for member, data in members.items():
+                    archive.writestr(member, data)
+        (self.roms / "mame" / "images").mkdir()
+        (self.roms / "mame" / "images" / "joust-image.png").write_bytes(b"png")
+        (self.roms / "arcade" / "gamelist.xml").write_text(
+            "<gameList><game><path>./joust.zip</path><name>Joust</name><desc>Short</desc></game></gameList>",
+            encoding="utf-8")
+        (self.roms / "mame" / "gamelist.xml").write_text(
+            "<gameList><game><path>./joust.zip</path><name>Joust (Green label)</name><desc>The full history</desc>"
+            "<developer>Williams</developer><image>./images/joust-image.png</image></game></gameList>",
+            encoding="utf-8")
+        (self.roms / "fbneo" / "gamelist.xml").write_text(
+            "<gameList><game><path>./joust.zip</path><desc>An even longer text, but another set</desc></game>"
+            "</gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        plan = workbench_enrich.enrich_plan(self.roms, self.roms, self.config)
+        self.assertIn("arcade folders", plan.message())
+        [platform] = plan.platforms  # arcade from mame; fbneo's set has other files; nes is no arcade
+        self.assertEqual((platform.name, platform.donor_name), ("arcade", "mame"))
+        [match] = platform.matches
+        self.assertEqual(match.values, {"description": "The full history", "developer": "Williams"})
+        self.assertEqual([item[0] for item in match.media], ["image"])
+        workbench_enrich.apply_enrich(plan)
+        info = workbench_db.load_game_info(self.roms / "arcade")["joust.zip"]
+        self.assertEqual((info["name"], info["description"]), ("Joust", "The full history"))
+        self.assertEqual(info["donor"]["description"], f"{self.roms.name}/mame/joust.zip")
+        self.assertEqual(workbench_enrich.enriched_from(self.roms, self.roms), (1, 1))
+        self.assertEqual(workbench_enrich.discard_enrichment(self.roms, self.roms), (1, 1))
+        info = workbench_db.load_game_info(self.roms / "arcade")["joust.zip"]
+        self.assertEqual((info["description"], info.get("developer")), ("Short", None))
+
+    def test_which_folders_are_arcade_folders(self):
+        from workbench_enrich import is_arcade_folder
+
+        for folder in ("arcade", "mame", "MAME", "mame/MAME", "fbneo", "cps2", "neogeo/# METAL SLUG #", "VARCADE"):
+            self.assertTrue(is_arcade_folder(folder), folder)
+        for folder in ("nes", "snes", "psx", "megadrive"):
+            self.assertFalse(is_arcade_folder(folder), folder)
+
+    def test_a_file_two_games_share_is_no_match_by_content(self):
+        """Merkliste 13: Dead or Alive 2 and Crazy Taxi 2 have the same audio track; it took the other's name.
+        Two donor entries of different games with one content are no match either; copies of one game are."""
+        import workbench_db
+
+        dreamcast = self.roms / "dreamcast"
+        dreamcast.mkdir()
+        (dreamcast / "Dead or Alive 2 (USA).A1.bin").write_bytes(b"track")
+        (dreamcast / "Crazy Taxi 2.A1.bin").write_bytes(b"track")
+        (dreamcast / "Soul Calibur (USA).bin").write_bytes(b"soul")
+        (dreamcast / "Rayman 2 (USA).bin").write_bytes(b"ray")
+        donor = self.donor / "dreamcast"
+        donor.mkdir()
+        (donor / "Crazy Taxi 2.A1.bin").write_bytes(b"track")
+        (donor / "Soul Calibur.bin").write_bytes(b"soul")
+        (donor / "Soul Calibur [!].bin").write_bytes(b"soul")
+        (donor / "Rayman 2.bin").write_bytes(b"ray")
+        (donor / "Other Game.bin").write_bytes(b"ray")
+        (donor / "gamelist.xml").write_text(
+            "<gameList><game><path>./Crazy Taxi 2.A1.bin</path><name>Crazy Taxi 2</name></game>"
+            "<game><path>./Soul Calibur.bin</path><name>Soul Calibur</name></game>"
+            "<game><path>./Soul Calibur [!].bin</path><name>Soul Calibur</name></game>"
+            "<game><path>./Rayman 2.bin</path><name>Rayman 2</name></game>"
+            "<game><path>./Other Game.bin</path><name>Other Game</name></game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        platform = next(item for item in self.plan().platforms if item.directory.name == "dreamcast")
+        matches = {match.rom: (match.donor_rom, match.step) for match in platform.matches}
+        self.assertNotIn("Dead or Alive 2 (USA).A1.bin", matches)  # the shared track
+        self.assertEqual(matches["Crazy Taxi 2.A1.bin"], ("Crazy Taxi 2.A1.bin", 2))  # by its own name
+        self.assertEqual(matches["Soul Calibur (USA).bin"][1], 1)  # two copies of one game
+        self.assertNotEqual(matches.get("Rayman 2 (USA).bin", (None, None))[1], 1)  # two games, one content
+
     def test_the_dry_run_matches_in_three_steps_and_changes_nothing(self):
         plan = self.plan()
         [platform] = plan.platforms
@@ -8381,13 +8492,14 @@ class EnrichTests(OverviewWindowBase):
                                               "1 media file(s). Fields edited by hand stay.")
         self.assertIsNone(workbench_db.load_game_info(self.roms / "nes")["Contra (USA).nes"]["description"])
 
-    def test_the_collection_itself_is_no_donor(self):
+    def test_choosing_the_collection_itself_enriches_its_arcade_folders_among_themselves(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         window._enrich_key()
-        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+        with mock.patch.object(window, "enrich_from") as enrich,                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.folder_chosen(self.roms)
-        self.assertEqual(info.call_args.args[1], "Choose another roms folder than this collection.")
+        enrich.assert_called_once_with(self.roms)  # no refusal any more (Merkliste 21)
+        info.assert_not_called()
 
 
 class EquivalentMediaTests(OverviewWindowBase):
@@ -11313,6 +11425,19 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertEqual(fields["From"], "nes/Title (USA).nes")
         self.assertEqual(fields["image"], "./Media/Title (USA)-image.png")
 
+    def test_buttons_in_the_window_switch_between_the_two_overviews(self):
+        """Merkliste 18."""
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        view = next(button for button in panel.buttons if button.cget("text") == "View golden copy (g)")
+        view.invoke()
+        self.assertIsNotNone(window.golden_panel)
+        self.assertEqual(window.golden_panel.back_button.cget("text"), "Back to the collection (g)")
+        window.golden_panel.back_button.invoke()
+        self.assertIsNone(window.golden_panel)
+        self.assertTrue(panel.frame.winfo_manager())
+
     def test_g_in_the_window_shows_the_golden_copy_enter_a_folder_and_o_opens_it(self):
         import workbench_golden
 
@@ -11567,6 +11692,24 @@ class ProfilePageTests(GoldenViewTests):
         self.assertEqual(panel.tree.set("snes", "taken"), "1 of 1")
         self.assertIn("Profile Only snes", panel.summary.cget("text"))
 
+    def test_the_form_ticks_the_metadata_a_game_must_have(self):
+        import workbench_profiles
+
+        window = self.page()
+        window.new_profile()
+        form = window.profile_form
+        self.assertEqual(list(form.metadata), list(workbench_profiles.PROFILE_METADATA))
+        form.name.set("Rated")
+        form.metadata["rating"].set(True)
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showerror") as error:
+            window.save_profile()
+        error.assert_not_called()
+        self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].metadata, ["rating"])
+        window.edit_profile()
+        self.assertTrue(window.profile_form.metadata["rating"].get())
+        self.assertFalse(window.profile_form.metadata["video"].get())
+        window.close_profile_form()
+
     def test_a_wrong_value_keeps_the_form_open(self):
         window = self.page()
         window.new_profile()
@@ -11642,6 +11785,27 @@ class ProfilePageTests(GoldenViewTests):
 
 
 class GoldenViewTerminalTests(OverviewTerminalBase):
+
+    async def test_buttons_switch_between_the_two_overviews(self):
+        """Merkliste 18: "View golden copy (g)" in the overview, "Back to the collection (g)" on the golden copy."""
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            button = app.screen.query_one("#overview-golden-view")
+            self.assertEqual(str(button.label), "View golden copy (g)")
+            button.press()
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenOverviewScreen)
+            back = app.screen.query_one("#golden-back")
+            self.assertEqual(str(back.label), "Back to the collection (g)")
+            back.press()
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
 
     async def test_g_shows_the_golden_copy_and_esc_goes_back(self):
         import workbench_db
@@ -11798,6 +11962,25 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             self.assertEqual(workbench_profiles.load_profiles(self.roms), [])
             self.assertIsNone(page.profile)
 
+    async def test_the_form_ticks_the_metadata_a_game_must_have(self):
+        import workbench_profiles
+        from textual.widgets import Checkbox, Input
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.golden_page(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            app.screen.query_one("#profile-name", Input).value = "Described"
+            app.screen.query_one("#profile-metadata-description", Checkbox).value = True
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].metadata, ["description"])
+            await pilot.press("e")
+            await pilot.pause()
+            self.assertTrue(app.screen.query_one("#profile-metadata-description", Checkbox).value)
+            self.assertFalse(app.screen.query_one("#profile-metadata-players", Checkbox).value)
+
     async def test_b_exports_the_chosen_profile(self):
         import workbench_profiles
 
@@ -11934,6 +12117,30 @@ class TargetProfileTests(OverviewWindowBase):
         self.assertEqual(reasons["Contra (USA).nes"], "size")
         taken, _selection = self.taken(max_bytes=6200)
         self.assertEqual(taken, ["nes/Zelda (USA).nes", "psx/Tekken (USA).cue"])  # nothing else fits
+
+    def test_only_games_with_the_ticked_metadata(self):
+        import workbench_profiles
+
+        # Merkliste 17: a rating above 0 has Contra, Zelda and Tekken; Unrated has 0, F-Zero none at all
+        taken, selection = self.taken(metadata=["rating"])
+        self.assertEqual(taken, ["nes/Contra (USA).nes", "nes/Zelda (USA).nes", "psx/Tekken (USA).cue"])
+        reasons = {choice.rom: choice.reason for choice in selection.choices}
+        self.assertEqual((reasons["Unrated (USA).nes"], reasons["F-Zero (USA).sfc"]), ("metadata", "metadata"))
+        self.assertEqual(self.taken(metadata=["rating", "description"])[0], [])  # every ticked one
+        profile = workbench_profiles.profile_from_form("Rated", "batocera", [], "", "", "", [],
+                                                       ["players", "rating", "unknown"])
+        self.assertEqual(profile.metadata, ["rating", "players"])
+        workbench_profiles.save_profile(self.roms, profile)
+        self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].metadata, ["rating", "players"])
+
+    def test_a_medium_or_a_text_counts_as_metadata(self):
+        from workbench_db import has_metadata
+
+        self.assertTrue(has_metadata("image", {}, ["screenshot"]))
+        self.assertFalse(has_metadata("video", {}, ["image"]))
+        self.assertTrue(has_metadata("rating", {"rating": "0.6"}, []))
+        self.assertFalse(has_metadata("rating", {"rating": "none"}, []))
+        self.assertFalse(has_metadata("description", {"description": "  "}, []))
 
     def test_the_export_of_a_profile_takes_only_its_games_and_removes_what_it_no_longer_takes(self):
         import workbench_export

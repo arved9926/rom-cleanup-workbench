@@ -122,6 +122,7 @@ class Match:
     genreid: str | None = None
     # (category, source file, path in our platform folder, found only by the rules' name comparison)
     media: list = field(default_factory=list)
+    replaces: dict = field(default_factory=dict)  # column -> our shorter value the donor's longer one replaces
 
     def gives(self) -> bool:
         return bool(self.values or self.genreid is not None or self.media)
@@ -135,6 +136,16 @@ class PlatformPlan:
     entries: int = 0  # donor entries read
     unmatched: int = 0  # donor entries no ROM of ours matched
     problem: str | None = None
+    key: str | None = None  # the folder as the database names it, where it is a subfolder (mame/MAME)
+    donor_key: str | None = None
+
+    @property
+    def name(self) -> str:
+        return self.key or self.directory.name
+
+    @property
+    def donor_name(self) -> str:
+        return self.donor_key or self.donor.name
 
     def steps(self) -> dict[int, int]:
         return {step: sum(1 for match in self.matches if match.step == step) for step in STEPS}
@@ -146,6 +157,10 @@ class EnrichPlan:
     donor: Path
     platforms: list = field(default_factory=list)
     unpaired: list = field(default_factory=list)
+
+    def longer(self) -> int:
+        """Descriptions of ours a longer one of the donor replaces."""
+        return sum(len(match.replaces) for platform in self.platforms for match in platform.matches)
 
     def fields(self) -> int:
         return sum(len(match.values) + (match.genreid is not None)
@@ -164,21 +179,25 @@ class EnrichPlan:
     def message(self) -> str:
         """The dry run: per platform what would be filled, the matches by name to look at, what is left out."""
         lines = [tr("enrich.question", donor=self.donor, games=self.games(), fields=self.fields(), media=self.media())]
+        if Path(self.donor) == Path(self.root):
+            lines.append(tr("enrich.within"))
+        if self.longer():
+            lines.append(tr("enrich.longer", count=self.longer()))
         if self.media_by_name():
             lines.append(tr("enrich.media_by_name", count=self.media_by_name()))
         empty = []
         for platform in self.platforms:
             if platform.problem:
-                lines.append(tr("enrich.platform_skipped", platform=platform.directory.name, reason=platform.problem))
+                lines.append(tr("enrich.platform_skipped", platform=platform.name, reason=platform.problem))
                 continue
             if not platform.matches:
-                empty.append(platform.directory.name)  # one line for all of these, at the end
+                empty.append(platform.name)  # one line for all of these, at the end
                 continue
             steps = platform.steps()
-            lines.append(tr("enrich.platform", platform=platform.directory.name, donor=platform.donor.name,
+            lines.append(tr("enrich.platform", platform=platform.name, donor=platform.donor_name,
                             games=len(platform.matches), content=steps[1], file_name=steps[2], name=steps[3],
                             unmatched=platform.unmatched))
-        by_name = [(platform.directory.name, match) for platform in self.platforms for match in platform.matches
+        by_name = [(platform.name, match) for platform in self.platforms for match in platform.matches
                    if match.step == 3]
         if by_name:
             shown = [f"{platform}: {match.rom} ← {match.donor_rom}" for platform, match in by_name[:40]]
@@ -284,11 +303,19 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
         with Collection(root) as collection:
             collection.update_checksums(directory.name, computed)
 
+    # A plain file whose content two of our games share (the same audio track in Crazy Taxi 2 and Dead or Alive
+    # 2) says nothing about which game it belongs to: it is matched by name only.
+    games_of: dict[str, set] = {}
+    for item in ours:
+        if not item.is_zip and item.sha256:
+            games_of.setdefault(item.sha256, set()).add(_game_and_regions(item.name, config)[0])
+    shared = {digest for digest, games in games_of.items() if len(games) > 1}
+
     used = set()
     for item in ours:
         match, step = None, None
         contents = [member.sha256 for member in item.members or [] if member.size in content_sizes]
-        if not item.is_zip and item.size in content_sizes and item.sha256:
+        if not item.is_zip and item.size in content_sizes and item.sha256 and item.sha256 not in shared:
             contents.append(item.sha256)
         match = _same_content(contents, len(item.members or []) if item.is_zip else 1, by_content)
         step = 1 if match is not None else None
@@ -320,6 +347,8 @@ def _same_content(contents: list, total: int, by_content: dict):
     """The donor entry with our file's content: for a ZIP the one that holds more than half of its files, and
     more of them than any other. Games of one arcade board share chips (the same PROMs in Pac-Man, Ms. Pac-Man
     and Pengo): one file in common makes no match."""
+    from workbench_gamelist import title_of
+
     scores: dict[int, list] = {}
     for digest in set(contents):
         for entry in by_content.get(digest, []):
@@ -328,9 +357,18 @@ def _same_content(contents: list, total: int, by_content: dict):
         return None
     ranked = sorted(scores.values(), key=lambda pair: -pair[1])
     best, count = ranked[0]
-    if count * 2 <= max(total, 1) or (len(ranked) > 1 and ranked[1][1] == count and total > 1):
+    if count * 2 <= max(total, 1):
+        return None
+    tied = [entry for entry, number in ranked if number == count]
+    # Several donor entries with the same content: no match for a ZIP; for a plain file only if they are
+    # copies of one game (the same name before the brackets), not different games sharing a file.
+    if len(tied) > 1 and (total > 1 or len({title_of(entry.rom).casefold() for entry in tied}) > 1):
         return None
     return best
+
+
+# Fields where the donor's longer text replaces ours (a short arcade-history note by the full history).
+LONGER_WINS = ("description",)
 
 
 def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory: Path, columns,
@@ -348,6 +386,9 @@ def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory:
             mine = None  # an empty entry's name is only the file name
         if value not in (None, "") and mine in (None, ""):
             match.values[column] = value
+        elif column in LONGER_WINS and value not in (None, "") and len(str(value).strip()) > len(str(mine).strip()):
+            match.values[column] = value  # the longer description wins (Merkliste 21); discarding brings ours back
+            match.replaces[column] = mine
     has_genreid = any(item[0] == "genreid" for item in ours.get("extra") or [])
     donor_genreid = next((item[1] for item in entry.extra if item[0] == "genreid" and item[1]), None)
     if donor_genreid and not has_genreid and "genreid" not in edited:
@@ -373,6 +414,8 @@ def enrich_plan(root: Path, donor: Path, config, progress=None) -> EnrichPlan:
     "reading") and then our files whose content is compared for the first time ("comparing").
     """
     root, donor = Path(root), Path(donor)
+    if donor.resolve() == root.resolve():
+        return _plan_within(root, config, progress)
     pairs, unpaired = pair_platforms(root, donor)
     plan = EnrichPlan(root, donor, unpaired=unpaired)
     for directory, folder in pairs:
@@ -409,7 +452,7 @@ def apply_enrich(plan: EnrichPlan, progress=None) -> EnrichOutcome:
         for platform in plan.platforms:
             if platform.problem or not platform.matches:
                 continue
-            source = f"{plan.donor.name}/{platform.donor.name}"
+            source = f"{plan.donor.name}/{platform.donor_name}"
             with collection._db:  # one transaction per platform
                 _apply_platform(collection, platform, source, outcome, progress, total, done)
             done += len(platform.matches)
@@ -423,8 +466,8 @@ def _apply_platform(collection, platform, source: str, outcome, progress, total:
     for match in platform.matches:
         copied = [(category, str(Path(file).absolute())) for category, file, _target, _by_name in match.media]
         if match.values or match.genreid is not None or copied:
-            collection.enrich(platform.directory.name, match.rom, match.values, match.genreid, copied,
-                              f"{source}/{match.donor_rom}", origin=DONOR)
+            collection.enrich(platform.name, match.rom, match.values, match.genreid, copied,
+                              f"{source}/{match.donor_rom}", origin=DONOR, replaces=match.replaces)
             outcome.games += 1
             outcome.fields += len(match.values) + (match.genreid is not None)
             outcome.media += len(copied)
@@ -448,3 +491,92 @@ def discard_enrichment(root: Path, donor: Path) -> tuple[int, int]:
 
     with Collection(root) as collection:
         return collection.discard_enrichment(Path(donor).name, str(Path(donor).absolute()))
+
+
+# Arcade boards whose games keep one short name in every emulator (joust.zip in arcade, mame and fbneo).
+ARCADE_BOARDS = frozenset({"cps1", "cps2", "cps3", "neogeo", "naomi", "naomi2", "atomiswave", "model2", "model3"})
+
+
+def is_arcade_folder(folder: str) -> bool:
+    """A folder of arcade games (mame, fbneo, arcade, cps1 ..., also mame/MAME)."""
+    from workbench_platforms import ARCADE, manufacturer, system_of
+
+    for name in reversed(PurePosixPath(folder).parts):
+        if manufacturer(name) == ARCADE or (system_of(name) or name.strip().casefold()) in ARCADE_BOARDS:
+            return True
+    return False
+
+
+def _plan_within(root: Path, config, report=None) -> EnrichPlan:
+    """Enriching the collection from itself (Merkliste 21): its arcade folders among themselves. A game takes
+    from the same file in another arcade folder, the same short name and the same content (more than half of
+    its ZIP's files), what that one knows: empty fields, missing media, the longer description. Information
+    that folder got from another collection counts too. Reads only the database, no files."""
+    from types import SimpleNamespace
+
+    from rom_cleanup_workbench import save_file_stem
+    from workbench_db import Collection
+    from workbench_gamelist import COLUMNS
+
+    plan = EnrichPlan(root, root)
+    with Collection(root) as collection:
+        folders = [folder for (folder,) in collection._db.execute("SELECT folder FROM platforms ORDER BY folder")
+                   if is_arcade_folder(folder)]
+        facts, infos = {}, {}
+        for folder in folders:
+            loaded = collection.load_facts(folder)
+            if loaded is not None:
+                facts[folder], infos[folder] = loaded, collection.game_info(folder)
+    folders = [folder for folder in folders if folder in facts]
+
+    def contents(item) -> set:
+        if item.members:
+            return {member.sha256 for member in item.members if member.sha256}
+        return {item.sha256} if item.sha256 else set()
+
+    by_name: dict[str, list] = {}  # file name -> (folder, item) in every arcade folder
+    for folder in folders:
+        for item in facts[folder]:
+            by_name.setdefault(item.name.casefold(), []).append((folder, item))
+    for number, folder in enumerate(folders, 1):
+        if report:
+            report(folder, number, len(folders), "reading")
+        info = infos[folder]
+        chosen: dict[str, list] = {}  # donor folder -> its matches
+        for item in facts[folder]:
+            ours = info.get(item.name) or {}
+            if save_file_stem(Path(item.name)) is not None or ours.get("kind") == "no_game":
+                continue
+            mine = contents(item)
+            if not mine:
+                continue
+            best = None
+            for other, twin in by_name.get(item.name.casefold(), []):
+                if other == folder:
+                    continue
+                theirs = infos[other].get(twin.name) or {}
+                if theirs.get("kind") == "no_game" or len(mine & contents(twin)) * 2 <= len(mine):
+                    continue
+                values = {column: theirs.get(column) for column in COLUMNS
+                          if theirs.get(column) not in (None, "") and not (column == "name" and theirs.get("created"))}
+                media = [(category, path if Path(path).is_absolute() else str(root / other / path))
+                         for category, paths in (theirs.get("media") or {}).items() for path in paths]
+                entry = SimpleNamespace(rom=twin.name, values=values, extra=theirs.get("extra") or [], media=media)
+                found = _fill(item.name, entry, 1, ours, root / other, root / folder, COLUMNS)
+                if found.gives() and (best is None or _richer(found, best[1])):
+                    best = (other, found)
+            if best is not None:
+                chosen.setdefault(best[0], []).append(best[1])
+        for other, matches in sorted(chosen.items()):
+            platform = PlatformPlan(root / folder, root / other, matches=matches, entries=len(facts[other]),
+                                    key=folder, donor_key=other)
+            plan.platforms.append(platform)
+    return plan
+
+
+def _richer(match: Match, other: Match) -> bool:
+    """Which twin gives more: the longer description first, then the more fields and media."""
+    def weight(item: Match) -> tuple:
+        return (len(str(item.values.get("description") or "")), len(item.values) + len(item.media))
+    return weight(match) > weight(other)
+

@@ -766,6 +766,7 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
+            yield Button(tr("golden.view_button"), id="overview-golden-view", compact=True)
             yield Button(tr("golden.button"), id="overview-golden", compact=True)
             yield Button(tr("export.button"), id="overview-export", compact=True)
             for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
@@ -1004,7 +1005,8 @@ class OverviewScreen(Screen):
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
                    "overview-merge": self.action_merge, "overview-enrich": self.action_enrich,
                    "overview-rename": self.action_rename,
-                   "overview-golden": self.action_cleanup_all, "overview-export": self.action_export}
+                   "overview-golden": self.action_cleanup_all, "overview-export": self.action_export,
+                   "overview-golden-view": self.action_golden_view}
         actions[event.button.id]()
 
     def _full(self) -> bool:
@@ -1599,6 +1601,11 @@ class GoldenOverviewScreen(Screen):
     COLUMNS = ("folder", "sources", "taken", "games", "size", "media", "complete", "gamelist", "state")
     TOTAL = "*total*"
 
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "golden-back":  # Merkliste 18: back to the collection's overview, as g
+            event.stop()
+            self.action_close()
+
     def __init__(self, root, rows, golden):
         from workbench_profiles import load_profiles
 
@@ -1623,6 +1630,8 @@ class GoldenOverviewScreen(Screen):
             yield Static(head, id="keys-title")
             yield Static(tr("golden.overview.hint"), id="keys-hint", markup=False)
         yield DataTable(id="golden-table", cursor_type="row", zebra_stripes=False)
+        with Horizontal(id="golden-buttons"):
+            yield Button(tr("golden.back_button"), id="golden-back", compact=True)
         yield Static("", id="golden-summary")
         yield Static(tr("profile.hint"), id="golden-profile-hint", markup=False)
         rows = list(self.rows.values())
@@ -1867,6 +1876,14 @@ class ProfileScreen(Screen):
             with Horizontal(classes="edit-row"):
                 yield Static(tr("profile.field.size"), classes="profile-label", markup=False)
                 yield Input(f"{size:g}" if size else "", id="profile-size", classes="profile-short", compact=True)
+            with Horizontal(classes="edit-row"):
+                from textual.widgets import Checkbox
+                from workbench_profiles import PROFILE_METADATA
+
+                yield Static(tr("profile.field.metadata"), classes="profile-label", markup=False)
+                for name in PROFILE_METADATA:
+                    yield Checkbox(tr(f"profile.metadata.{name}"), profile is not None and name in profile.metadata,
+                                   id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
             with Horizontal(id="profile-lists"):
                 with Vertical():
                     yield Static(tr("profile.field.platforms"), classes="profile-list-label", markup=False)
@@ -1895,14 +1912,15 @@ class ProfileScreen(Screen):
 
     def action_save(self) -> None:
         from textual.widgets import SelectionList
-        from workbench_profiles import profile_from_form, save_profile
+        from workbench_profiles import PROFILE_METADATA, profile_from_form, save_profile
 
         try:
             profile = profile_from_form(
                 self.query_one("#profile-name", Input).value, self.query_one("#profile-backend", Select).value,
                 self.query_one("#profile-platforms", SelectionList).selected,
                 self.query_one("#profile-year-from", Input).value, self.query_one("#profile-year-to", Input).value,
-                self.query_one("#profile-size", Input).value, self.query_one("#profile-genres", SelectionList).selected)
+                self.query_one("#profile-size", Input).value, self.query_one("#profile-genres", SelectionList).selected,
+                [name for name in PROFILE_METADATA if self.query_one(f"#profile-metadata-{name}").value])
             save_profile(self.root_folder, profile, old_name=self.profile.name if self.profile is not None else None)
         except (OSError, ValueError) as error:
             self.app.show_message("error", tr("profile.label").rstrip(": "), str(error))
@@ -2267,6 +2285,7 @@ class WorkbenchApp(App):
     #profile-body { height: 1fr; padding: 0 1; }
     .profile-label { width: 50; color: #aaaaaa; }
     .profile-short { width: 10; margin-right: 2; background: #222222; }
+    .profile-metadata { width: auto; margin-right: 2; }
     #profile-lists { height: 1fr; margin-top: 1; }
     #profile-lists > Vertical { width: 1fr; margin-right: 2; }
     .profile-list-label { height: auto; color: #aaaaaa; }
@@ -2388,7 +2407,8 @@ class WorkbenchApp(App):
     #overview-buttons { layout: grid; grid-size: 12; grid-columns: auto; grid-gutter: 0 2; height: 1;
                         margin-top: 1; }
     /* compact buttons have no frame: a lighter surface of their own shows where each begins and ends */
-    #overview-buttons > Button, #edit-buttons > Button { background: #3a3a3a; color: #ffffff; padding: 0 1;
+    #golden-buttons { height: 1; margin-top: 1; }
+    #overview-buttons > Button, #edit-buttons > Button, #golden-buttons > Button { background: #3a3a3a; color: #ffffff; padding: 0 1;
                                                          width: auto; min-width: 6; }
     #overview-buttons > Button:hover, #edit-buttons > Button:hover { background: #4a4a4a; }
     #overview-buttons > Button:focus, #edit-buttons > Button:focus { background: #0a4a8a; text-style: bold; }
@@ -3457,9 +3477,6 @@ class WorkbenchApp(App):
         if not isinstance(screen, OverviewScreen) or root is None or self.deleting:
             return
         title = tr("enrich.title")
-        if donor.resolve() == root.resolve():
-            self.show_message("info", title, tr("enrich.same_folder"))
-            return
         try:
             config = self.config_loader()
         except (OSError, ValueError) as error:
