@@ -524,11 +524,13 @@ def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
     return outcome
 
 
-def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=None) -> GoldenPlan:
+def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=None,
+                comparing=None) -> GoldenPlan:
     """What updating the golden copy does; reads the collection, writes nothing there (only the database).
     progress(platform, number, count) counts the platforms. scan: platforms never scanned or changed since
     their scan are scanned first (quickly: only what changed), rather than left as their golden copy is;
-    scanning(platform, number, count, done, total) reports that."""
+    scanning(platform, number, count, done, total) reports that. comparing(done, total) counts the files
+    compared with the golden copy at the end."""
     from translations import tr
     from workbench_db import (
         CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, golden_target, open_platform, overview, scan_all,
@@ -603,27 +605,75 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         path = f"{name}/gamelist.xml"
         jobs[path] = Job(path, entries[0][0], text=build_gamelist(_one_entry_per_file(
             [entry for _folder, entry in entries]), None, name))
-    _compare(plan, jobs, own_files, built | left_out)
+    _compare(plan, jobs, own_files, built | left_out, comparing)
     plan.free = _free_space(golden)
     if plan.free is not None and plan.needed > plan.free:
         plan.problem = tr("golden.no_space", needed=megabytes(plan.needed), free=megabytes(plan.free))
     return plan
 
 
-def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set) -> None:
-    """Sorts the wanted files into new or changed (jobs), current, and ours no longer wanted (deletions)."""
-    for path, job in sorted(jobs.items()):
+class _Stamps:
+    """Size and time of files, read a whole folder at a time: on a network drive one question per folder
+    instead of one per file (Merkliste 19: 2 ms a file on the NAS, a folder some 35 times faster)."""
+
+    def __init__(self):
+        self._folders: dict[str, dict | None] = {}
+        self._fold = os.path.normcase("A") == "a"  # Windows: names without case, as the file system
+
+    def _key(self, name: str) -> str:
+        return name.casefold() if self._fold else name
+
+    def stamp(self, path: Path) -> tuple[int, int] | None:
+        folder = str(path.parent)
+        if folder not in self._folders:
+            found: dict | None = {}
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_file():
+                                status = entry.stat()  # Windows: from the folder's listing, no extra question
+                                found[self._key(entry.name)] = (status.st_size, status.st_mtime_ns)
+                        except OSError:
+                            continue
+            except OSError:
+                found = None  # no such folder (yet)
+            self._folders[folder] = found
+        known = self._folders[folder]
+        return None if known is None else known.get(self._key(path.name))
+
+    def same(self, source: Path, target: Path) -> bool:
+        """As _same_stamp, from the folders' listings."""
+        first, second = self.stamp(source), self.stamp(target)
+        return first is not None and second is not None and first[0] == second[0] and             abs(first[1] - second[1]) <= 2_000_000_000
+
+
+def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress=None) -> None:
+    """Sorts the wanted files into new or changed (jobs), current, and ours no longer wanted (deletions).
+    progress(done, total) counts the files."""
+    stamps = _Stamps()
+    folders: dict[str, bool] = {}
+
+    def is_folder(folder: str) -> bool:
+        if folder not in folders:
+            folders[folder] = (plan.root / folder).is_dir()
+        return folders[folder]
+
+    total = len(jobs)
+    for done, (path, job) in enumerate(sorted(jobs.items()), 1):
+        if progress and (done % 500 == 0 or done == total):
+            progress(done, total)
         target = plan.golden / path
-        on_disk = _stamp(target)
+        on_disk = stamps.stamp(target)
         listed = own_files.get(path)
         if on_disk is not None and listed is None:
-            if job.text is None and _same_stamp(job.source, target):
+            if job.text is None and stamps.same(job.source, target):
                 plan.adopted.append(job)  # a scraper's medium, taken back: the very file, now one of ours
                 plan.current += 1
                 continue
             plan.skipped.append((path, "foreign"))  # not written by us: never replaced
             continue
-        if listed is not None and listed[0] not in built and (plan.root / listed[0]).is_dir():
+        if listed is not None and listed[0] not in built and is_folder(listed[0]):
             continue  # it belongs to a platform left alone (changed, not scanned): it stays as it is
         if on_disk is not None and listed is not None and on_disk == (listed[2], listed[3]):
             if job.text is not None:
@@ -633,7 +683,7 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set) -> None:
                         continue
                 except (OSError, UnicodeDecodeError):
                     pass
-            elif listed[1] == _source_key(plan.root, job.source) and _same_stamp(job.source, target):
+            elif listed[1] == _source_key(plan.root, job.source) and stamps.same(job.source, target):
                 plan.current += 1
                 continue
         plan.jobs.append(job)
@@ -641,7 +691,7 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set) -> None:
     for path, (folder, _source, _size, _mtime) in sorted(own_files.items()):
         if path in jobs:
             continue
-        if folder in built or not (plan.root / folder).is_dir():
+        if folder in built or not is_folder(folder):
             plan.deletions.append(path)
 
 
