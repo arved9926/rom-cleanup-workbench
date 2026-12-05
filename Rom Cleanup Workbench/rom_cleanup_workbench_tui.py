@@ -1596,7 +1596,7 @@ class GoldenOverviewScreen(Screen):
                 Binding("o,O", "open_folder", show=False), Binding("p,P", "next_profile", show=False),
                 Binding("plus,insert", "new_profile", show=False), Binding("e,E", "edit_profile", show=False),
                 Binding("delete", "delete_profile", show=False), Binding("b,B", "export", show=False)]
-    COLUMNS = ("folder", "sources", "taken", "games", "size", "media", "gamelist", "state")
+    COLUMNS = ("folder", "sources", "taken", "games", "size", "media", "complete", "gamelist", "state")
     TOTAL = "*total*"
 
     def __init__(self, root, rows, golden):
@@ -1638,7 +1638,7 @@ class GoldenOverviewScreen(Screen):
     def fill(self) -> None:
         """The rows by manufacturer, with what the chosen profile takes from each folder, or the whole golden
         copy."""
-        from workbench_golden import megabytes
+        from workbench_golden import complete_of, megabytes
         from workbench_platforms import group_rows
 
         table = self.query_one("#golden-table", DataTable)
@@ -1663,7 +1663,8 @@ class GoldenOverviewScreen(Screen):
                                         justify="right", style="bold"),
                        "games": _padded(str(sum(folder.games for folder in members)), justify="right", style="bold"),
                        "size": _padded(megabytes(sum(n[2] for n in numbers)), justify="right", style="bold"),
-                       "media": _padded(str(sum(folder.media for folder in members)), justify="right", style="bold")}
+                       "media": _padded(str(sum(folder.media for folder in members)), justify="right", style="bold"),
+                       "complete": _padded(_percent(complete_of(members)), justify="right", style="bold")}
             table.add_row(*(heading.get(column, _padded("")) for column in columns), key=self.MAKER + label)
             for folder in members:
                 self._add_folder(table, columns, folder, selection, by_folder)
@@ -1694,12 +1695,13 @@ class GoldenOverviewScreen(Screen):
                      games=_padded(str(folder.games), justify="right", style=style),
                      size=_padded(size, justify="right", style=style),
                      media=_padded(str(folder.media), justify="right", style=style),
+                     complete=_padded(_percent(folder.complete), justify="right", style=style),
                      gamelist=_padded(tr("golden.overview.yes") if folder.gamelist else "-", style=style),
                      state=_padded(tr(f"overview.golden.{folder.state}") if folder.state else "", style=style))
         table.add_row(*(cells[column] for column in columns), key=folder.name)
 
     def _totals(self, table, columns, selection) -> None:
-        from workbench_golden import megabytes
+        from workbench_golden import complete_of, megabytes
 
         rows = list(self.rows.values())
         total_size = selection.size() if selection is not None else sum(folder.size for folder in rows)
@@ -1708,7 +1710,8 @@ class GoldenOverviewScreen(Screen):
                                    style="bold"),
                   "games": _padded(str(sum(folder.games for folder in rows)), justify="right", style="bold"),
                   "size": _padded(megabytes(total_size), justify="right", style="bold"),
-                  "media": _padded(str(sum(folder.media for folder in rows)), justify="right", style="bold")}
+                  "media": _padded(str(sum(folder.media for folder in rows)), justify="right", style="bold"),
+                  "complete": _padded(_percent(complete_of(rows)), justify="right", style="bold")}
         table.add_row(*(totals.get(column, _padded("")) for column in columns), key=self.TOTAL)
 
     def _summary(self, selection) -> None:

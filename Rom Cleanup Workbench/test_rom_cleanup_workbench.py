@@ -11355,6 +11355,83 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertIsNone(window.golden_panel)
         self.assertTrue(window.overview_panel.frame.winfo_manager())
 
+class SideFileTests(GoldenViewTests):
+    """Merkliste 12: save games and settings of an emulator stay with the games, but are no games. Merkliste 15:
+    a name made from a file follows the file's new name. Merkliste 16: how complete the metadata are."""
+
+    def test_a_save_game_and_a_setting_are_no_games_and_the_newest_save_is_taken(self):
+        import os
+
+        import workbench_db
+        import workbench_golden
+
+        self.write("nes", "Title (USA).srm", b"old save")
+        self.write("famicom", "Title (USA).srm", b"new save")  # the same save, from the folder joined in
+        os.utime(self.roms / "nes" / "Title (USA).srm", ns=(1_000_000_000, 1_000_000_000))
+        os.utime(self.roms / "famicom" / "Title (USA).srm", ns=(2_000_000_000, 2_000_000_000))
+        (self.roms / "nes" / "mame2010" / "cfg").mkdir(parents=True)
+        self.write("nes", "mame2010/cfg/Title (USA).cfg", b"cfg")
+        workbench_db.overview(self.roms, self.config)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertFalse(outcome.errors)
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        self.assertEqual((golden / "Title (USA).srm").read_bytes(), b"new save")
+        self.assertFalse([path.name for path in golden.iterdir() if "[" in path.name])  # no second copy
+        self.assertTrue((golden / "mame2010" / "cfg" / "Title (USA).cfg").exists())
+        gamelist = (golden / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertNotIn(".srm", gamelist)
+        self.assertNotIn(".cfg", gamelist)
+        page = workbench_golden.golden_page(self.roms, "nes")
+        self.assertEqual([game.file for game in page.games], ["Only (Japan).nes", "Title (USA).nes"])
+        fields = {block[1]: block[2] for block in page.blocks if block[0] == "field"}
+        self.assertEqual(fields["Other files (saves, settings, BIOS)"], "2")
+
+    def test_a_save_game_known_as_a_game_before_becomes_no_game_at_the_next_scan(self):
+        from workbench_db import Collection
+
+        with Collection(self.roms) as collection:
+            collection._db.execute("INSERT INTO game_info (platform_id, rom, kind, name, created) "
+                                   "VALUES (?, 'Old (USA).sav', 'game', 'Old (USA)', 1)",
+                                   (collection._platform_id("nes"),))
+            collection._db.commit()
+            self.assertEqual(collection.ensure_entries("nes", ["Old (USA).sav", "New (USA).state2"]),
+                             {"Old (USA).sav", "New (USA).state2"})
+
+    def test_a_name_made_from_the_file_loses_the_number_the_file_loses(self):
+        """Merkliste 15: 0010 Super King Kong 1 is copied as Super King Kong 1 and named so."""
+        import workbench_golden
+
+        gamelist = (self.repository.folder / "Golden Copy" / "snes" / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<path>./Game (USA).sfc</path>", gamelist)
+        self.assertIn("<name>Game</name>", gamelist)
+        self.assertNotIn("057", gamelist)
+        self.assertEqual([game.name for game in workbench_golden.golden_page(self.roms, "snes").games], ["Game"])
+
+    def test_the_golden_copy_shows_how_complete_its_metadata_are(self):
+        """Merkliste 16: weighted as in the overview: Title has a picture (3 of 14 points), Only nothing."""
+        import workbench_golden
+
+        rows = {row.name: row for row in workbench_golden.golden_overview(self.roms)}
+        self.assertEqual((rows["nes"].games, rows["nes"].points, rows["nes"].complete), (2, 3, 10))
+        self.assertEqual(rows["snes"].complete, 0)
+        self.assertEqual(workbench_golden.complete_of([rows["nes"], rows["snes"]]), 7)  # 3 of 3 x 14
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._g_key()
+        panel = window.golden_panel
+        self.assertEqual(panel.tree.set("nes")["complete"], "10 %")
+        self.assertEqual(panel.tree.set("*total*")["complete"], "7 %")
+        self.assertEqual(panel.tree.heading("complete")["text"], "complete")
+
+    def test_which_files_are_side_files(self):
+        from workbench_gamelist import is_side_file
+
+        for name in ("Title.srm", "720.cfg", "mame2010/nvram/720.nv", "Title.state", "Title.state3", "x.mcr"):
+            self.assertTrue(is_side_file(name), name)
+        for name in ("Title.nes", "Title.zip", "Title (USA).chd", "statement.nes"):
+            self.assertFalse(is_side_file(name), name)
+
+
 class ScraperTakeBackTests(GoldenViewTests):
     """Merkliste 14: a scraper (ARRM) adds to the golden copy; F12 takes it into the database instead of
     writing over it, only into empty fields, and keeps its media in the repository."""
