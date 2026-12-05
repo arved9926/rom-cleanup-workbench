@@ -11381,7 +11381,7 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertEqual(page.title, "Golden copy: nes")
         self.assertEqual(page.folder, self.repository.folder / "Golden Copy" / "nes")
         fields = {block[1]: block[2] for block in page.blocks if block[0] == "field"}
-        self.assertEqual((fields["Game files"], fields["Media in Media"], fields["gamelist.xml"], fields["State"]),
+        self.assertEqual((fields["Games"], fields["Media in Media"], fields["gamelist.xml"], fields["State"]),
                          ("2", "1", "2 entries", "current"))
         self.assertEqual([(game.name, game.file, game.source_folder, game.media_count) for game in page.games],
                          [("Only", "Only (Japan).nes", "famicom", 0),
@@ -11509,7 +11509,36 @@ class SideFileTests(GoldenViewTests):
         page = workbench_golden.golden_page(self.roms, "nes")
         self.assertEqual([game.file for game in page.games], ["Only (Japan).nes", "Title (USA).nes"])
         fields = {block[1]: block[2] for block in page.blocks if block[0] == "field"}
-        self.assertEqual(fields["Other files (saves, settings, BIOS)"], "2")
+        self.assertEqual(fields["Other files (tracks, data, saves, settings, BIOS)"], "2")
+
+    def test_only_what_the_gamelist_names_counts_as_a_game(self):
+        """Merkliste 23: data of an emulator and the tracks of a game are copied, but are no games of their
+        own; a folder without a gamelist.xml (themes, ports) holds none (_games_among)."""
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "nes" / "Minecraft30").mkdir()
+        self.write("nes", "Minecraft30/terrain.png", b"png")
+        self.write("nes", "Minecraft30/level.dat", b"dat")
+        workbench_db.overview(self.roms, self.config)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertFalse(outcome.errors)
+        golden = self.repository.folder / "Golden Copy"
+        self.assertTrue((golden / "nes" / "Minecraft30" / "terrain.png").exists())  # still copied
+        rows = {row.name: row for row in workbench_golden.golden_overview(self.roms)}
+        self.assertEqual(rows["nes"].games, 2)  # Only (Japan).nes and Title (USA).nes
+        page = workbench_golden.golden_page(self.roms, "nes")
+        self.assertEqual([game.file for game in page.games], ["Only (Japan).nes", "Title (USA).nes"])
+        fields = {block[1]: block[2] for block in page.blocks if block[0] == "field"}
+        self.assertEqual((fields["Games"], fields["Other files (tracks, data, saves, settings, BIOS)"]), ("2", "2"))
+
+    def test_without_a_readable_gamelist_every_file_counts_as_before(self):
+        import workbench_golden
+
+        self.assertEqual(workbench_golden._games_among(["a.nes", "a.srm", "sub/b.nes"], True, None),
+                         ["a.nes", "sub/b.nes"])
+        self.assertEqual(workbench_golden._games_among(["a.nes", "b.bin"], True, {"a.nes"}), ["a.nes"])
+        self.assertEqual(workbench_golden._games_among(["a.nes"], False, None), [])
 
     def test_a_save_game_known_as_a_game_before_becomes_no_game_at_the_next_scan(self):
         from workbench_db import Collection
