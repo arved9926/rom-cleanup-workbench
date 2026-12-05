@@ -1498,6 +1498,25 @@ class SameNameInTheGamelistTests(PlatformFromDatabaseBase):
         self.assertEqual(len(results), 2)
         self.assertFalse(any(result.marked for result in results))
 
+    def test_same_name_and_size_but_another_number_stays_apart(self):
+        self.write("nes", "084 Angry Birds.nes", b"a" * 4096)
+        self.write("nes", "085 Angry Bird 2.nes", b"b" * 4096)
+        self.write("nes", "029 Rockman 1.nes", b"r" * 8192)
+        self.write("nes", "Mega Man (USA).nes", b"m" * 8192)
+        self.write_gamelist("nes", {"084 Angry Birds.nes": "Angry Birds 2", "085 Angry Bird 2.nes": "Angry Birds 2",
+                                    "029 Rockman 1.nes": "Mega Man", "Mega Man (USA).nes": "Mega Man"})
+        titles = sorted(len(result.keep) + len(result.marked) for result in self.open_platform())
+        self.assertEqual(titles, [1, 1, 2])  # the two Angry Birds apart, Rockman 1 and Mega Man one game
+
+    def test_same_name_and_size_without_any_region_stays_apart(self):
+        self.write_zip("nes", "Destiny of an Emperor - Rise of Lu Bu V2.zip", {"a.nes": b"l" * 4096})
+        self.write_zip("nes", "Destiny of an Emperor - Yuan Shaos Revenge.zip", {"a.nes": b"y" * 4096})
+        self.write_gamelist("nes", {"Destiny of an Emperor - Rise of Lu Bu V2.zip": "Destiny of an Emperor",
+                                    "Destiny of an Emperor - Yuan Shaos Revenge.zip": "Destiny of an Emperor"})
+        results = self.open_platform()
+        self.assertEqual(len(results), 2)
+        self.assertFalse(any(result.marked for result in results))
+
     def test_files_skraper_marks_as_no_game_stay_apart(self):
         self.write("nes", "NES Audio Tester (PD).nes", b"a" * 4096)
         self.write("nes", "PICUnreal (PD).nes", b"p" * 4096)
@@ -1551,6 +1570,33 @@ class SameNameInTheGamelistTests(PlatformFromDatabaseBase):
                                     "Hudson's Adventure Island (USA).zip": "Adventure Island Classic"})
         self.assertEqual(len(self.open_platform(rescan=True)), 1)
         self.assertNotEqual(workbench_db.summary_key(self.open(), "nes", self.config), before)
+
+
+class DistinctGoldenNamesTests(unittest.TestCase):
+    """Merkliste 26: games of a golden folder that share a name are named after their files."""
+
+    def names(self, entries):
+        from workbench_golden import _distinct_names
+
+        return [entry["name"] for entry in _distinct_names(entries)]
+
+    def test_games_of_the_same_name_take_their_file_names(self):
+        entries = [{"rom": "./Destiny of an Emperor (USA).zip", "name": "Destiny of an Emperor"},
+                   {"rom": "./Destiny of an Emperor - Rise of Lu Bu V2.zip", "name": "Destiny of an Emperor"},
+                   {"rom": "./San Guo Zhi (Ch).nes", "name": "Destiny of an Emperor"},
+                   {"rom": "./Angry Bird 3.nes", "name": "Angry Birds 2"},
+                   {"rom": "./Angry Birds 2.nes", "name": "Angry Birds 2"}]
+        self.assertEqual(self.names(entries), ["Destiny of an Emperor", "Destiny of an Emperor - Rise of Lu Bu V2",
+                                               "San Guo Zhi", "Angry Bird 3", "Angry Birds 2"])
+
+    def test_a_single_name_a_hand_edit_and_discs_stay(self):
+        entries = [{"rom": "./Hudson's Adventure Island (USA).zip", "name": "Adventure Island Classic"},
+                   {"rom": "./Twin A.zip", "name": "Twin", "edited": {"name"}},
+                   {"rom": "./Twin B.zip", "name": "Twin", "edited": {"name"}},
+                   {"rom": "./000592.chd", "name": "Twisted Metal 2"},
+                   {"rom": "./000593.chd", "name": "Twisted Metal 2"}]
+        self.assertEqual(self.names(entries), ["Adventure Island Classic", "Twin", "Twin",
+                                               "Twisted Metal 2", "Twisted Metal 2"])
 
 
 class PlatformStateAndQuickScanTests(CollectionDatabaseBase):
