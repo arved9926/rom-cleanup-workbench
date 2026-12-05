@@ -672,7 +672,7 @@ class GoldenPanel:
                                 _count(sum(row.games for row in members)), megabytes(sum(n[2] for n in numbers)),
                                 _count(sum(row.media for row in members)), "", ""))
             for row, (games_taken, games, size) in zip(members, numbers):
-                tags = ("outdated",) if row.state == "outdated" else ()
+                tags = ("outdated",) if row.state in ("outdated", "scraped") else ()
                 if selection is not None and not games_taken:
                     tags = ("out",)
                 tree.insert(group, "end", row.name, text=row.name, tags=tags,

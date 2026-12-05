@@ -11319,6 +11319,68 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertIsNone(window.golden_panel)
         self.assertTrue(window.overview_panel.frame.winfo_manager())
 
+class ScraperTakeBackTests(GoldenViewTests):
+    """Merkliste 14: a scraper (ARRM) adds to the golden copy; F12 takes it into the database instead of
+    writing over it, only into empty fields, and keeps its media in the repository."""
+
+    def scrape(self):
+        """What ARRM does: rewrites the golden copy's gamelist.xml with more in it and adds a medium."""
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        (golden / "Media" / "Title (USA)-marquee.png").write_bytes(b"marquee")
+        (golden / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (USA).nes</path><name>Other Name</name><desc>Found online.</desc>"
+            "<rating>0.7</rating><image>./Media/Title (USA)-image.png</image>"
+            "<marquee>./Media/Title (USA)-marquee.png</marquee></game>"
+            "<game><path>./Only (Japan).nes</path><name>Only Game</name><favorite>true</favorite></game>"
+            "</gameList>", encoding="utf-8")
+        return golden
+
+    def entries(self, golden):
+        import xml.etree.ElementTree as ET
+
+        return {game.findtext("path"): game for game in ET.parse(golden / "gamelist.xml").getroot().iter("game")}
+
+    def test_f12_takes_back_what_a_scraper_added_and_keeps_it(self):
+        import workbench_golden
+
+        before = CollectionSnapshot(self.roms)
+        golden = self.scrape()
+        self.assertEqual(workbench_golden.scraped_folders(self.roms), ["nes"])
+        states = {row.name: row.state for row in workbench_golden.golden_overview(self.roms, {"nes": "current"})}
+        self.assertEqual(states["nes"], "scraped")
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        back = plan.taken_back
+        self.assertEqual((back.folders, back.games, back.fields, back.media), (["nes"], 2, 3, 1))
+        self.assertIn("Scraped from the golden copy: nes", plan.message())
+        self.assertEqual(workbench_golden.run_golden(plan).errors, [])
+        entries = self.entries(golden)
+        title = entries["./Title (USA).nes"]
+        self.assertEqual((title.findtext("name"), title.findtext("desc"), title.findtext("rating")),
+                         ("Title", "Found online.", "0.7"))  # its own name stays: only empty fields are filled
+        self.assertEqual(title.findtext("marquee"), "./Media/Title (USA)-marquee.png")
+        only = entries["./Only (Japan).nes"]
+        self.assertEqual((only.findtext("name"), only.findtext("favorite")), ("Only Game", None))  # not personal
+        kept = self.repository.folder / "Scraped" / "nes" / "Media" / "Title (USA)-marquee.png"
+        self.assertEqual(kept.read_bytes(), b"marquee")
+        self.assertEqual(workbench_golden.scraped_folders(self.roms), [])  # the gamelist.xml is ours again
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertEqual((plan.taken_back.folders, plan.skipped), ([], []))  # the marquee is one of ours now
+        assert_collection_unchanged(self, before)
+
+    def test_a_new_build_from_nothing_still_has_the_scraped_media(self):
+        import shutil
+
+        import workbench_golden
+
+        golden = self.scrape()
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        shutil.rmtree(golden.parent)  # the golden copy deleted: built anew from the collection and the database
+        self.assertEqual(workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config,
+                                                                                  scan=True)).errors, [])
+        self.assertEqual((golden / "Media" / "Title (USA)-marquee.png").read_bytes(), b"marquee")
+        self.assertEqual(self.entries(golden)["./Title (USA).nes"].findtext("desc"), "Found online.")
+
+
 class ProfilePageTests(GoldenViewTests):
     """Merkliste 8: target profiles are chosen, made, changed, deleted and exported on the golden copy's page."""
 
