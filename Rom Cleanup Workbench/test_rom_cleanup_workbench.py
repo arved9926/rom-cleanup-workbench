@@ -8110,6 +8110,33 @@ class EnrichTests(OverviewWindowBase):
         self.assertNotIn("comparing", reports)  # nothing of ours is read twice
         self.assertEqual({match.rom: match.step for match in plan.platforms[0].matches}["Contra (USA).nes"], 1)
 
+    def test_a_chip_shared_by_games_of_one_board_is_no_match(self):
+        """Merkliste 13: Pac-Man, Ms. Pac-Man and Pengo share PROMs; one file in common took a stranger's name."""
+        import workbench_db
+
+        mame = self.roms / "mame"
+        mame.mkdir()
+        for name, members in (("blkhearj.zip", {"blk.rom": b"black heart", "shared.prom": b"prom"}),
+                              ("clone.zip", {"a.rom": b"aaaa", "b.rom": b"bbbb", "shared.prom": b"prom"})):
+            with zipfile.ZipFile(mame / name, "w") as archive:
+                for member, data in members.items():
+                    archive.writestr(member, data)
+        donor = self.donor / "mame"
+        donor.mkdir()
+        for name, members in (("acrobatm.zip", {"acro.rom": b"acrobat ms", "shared.prom": b"prom"}),
+                              ("parent.zip", {"a.rom": b"aaaa", "b.rom": b"bbbb", "shared.prom": b"prom"})):
+            with zipfile.ZipFile(donor / name, "w") as archive:
+                for member, data in members.items():
+                    archive.writestr(member, data)
+        (donor / "gamelist.xml").write_text(
+            "<gameList><game><path>./acrobatm.zip</path><name>Acrobat Mission</name></game>"
+            "<game><path>./parent.zip</path><name>Parent</name></game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        platform = next(item for item in self.plan().platforms if item.directory.name == "mame")
+        matches = {match.rom: (match.donor_rom, match.step) for match in platform.matches}
+        self.assertNotIn("blkhearj.zip", matches)  # only the PROM in common
+        self.assertEqual(matches["clone.zip"], ("parent.zip", 1))  # every file in common
+
     def test_the_dry_run_matches_in_three_steps_and_changes_nothing(self):
         plan = self.plan()
         [platform] = plan.platforms
@@ -10000,6 +10027,44 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertIsNone(self.rows()["famicom/FAMICOM"].merged_into)  # and it stays out
         self.assertEqual(workbench_db.integrate_subfolder(self.roms, "famicom/FAMICOM"), "famicom")  # j: in again
         self.assertEqual(self.rows()["famicom/FAMICOM"].merged_into, "famicom")
+    def test_the_real_name_wins_over_an_empty_entry_of_the_same_file(self):
+        """Merkliste 13: mame/MAME/acrobatm.zip (an empty entry) was kept and the golden copy wrote "acrobatm"
+        although mame/acrobatm.zip, the very same file, is "Acrobat Mission" in its gamelist.xml."""
+        import xml.etree.ElementTree as ET
+
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "famicom" / "FAMICOM").mkdir()
+        self.write("famicom", "Gradius (Japan).nes", b"gradius")
+        self.write("famicom", "FAMICOM/Gradius (Japan).nes", b"gradius")  # the very same file
+        self.write("famicom", "FAMICOM/Zanac (Japan).nes", b"zanac")
+        (self.roms / "famicom" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Gradius (Japan).nes</path><name>Gradius</name><developer>Konami</developer>"
+            "</game></gameList>", encoding="utf-8")
+        self.assertEqual(self.rows()["famicom/FAMICOM"].merged_into, "famicom")
+        workbench_db.open_platform(self.roms, self.roms / "famicom", self.config)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(outcome.errors, [])
+        entries = []
+        for gamelist in (self.repository.folder / "Golden Copy").glob("*/gamelist.xml"):
+            for game in ET.parse(gamelist).getroot().iter("game"):
+                if game.findtext("path") == "./Gradius (Japan).nes":
+                    entries.append((game.findtext("name"), game.findtext("developer")))
+        self.assertEqual(entries, [("Gradius", "Konami")])  # once, with what the gamelist.xml says
+
+    def test_a_marked_twin_gives_its_real_name_to_the_empty_entry_kept(self):
+        import workbench_golden
+
+        kept = {"kind": "game", "name": "acrobatm", "created": True, "rating": None}
+        twin = {"kind": "game", "name": "Acrobat Mission", "created": False, "developer": "UPL", "rating": 0.6}
+        workbench_golden._fill_from_twin(kept, twin)
+        self.assertEqual((kept["name"], kept["developer"], kept["rating"], kept["created"]),
+                         ("Acrobat Mission", "UPL", 0.6, 0))
+        real = {"kind": "game", "name": "Own Name", "created": False}
+        workbench_golden._fill_from_twin(real, twin)
+        self.assertEqual(real["name"], "Own Name")  # a real entry keeps its own
+
     def test_subfolders_are_found_and_left_out_at_first(self):
         import workbench_db
 

@@ -231,7 +231,7 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
     sizes |= {member.size for item in ours if item.members for member in item.members}
 
     # Step 1: the donor's ROM contents, read only where a size matches one of ours.
-    by_content: dict[str, object] = {}
+    by_content: dict[str, list] = {}  # checksum -> the donor entries holding such a file
     content_sizes: set[int] = set()  # sizes of the donor contents read: only ours of these sizes are hashed
     for number, entry in enumerate(entries, 1):
         if report:
@@ -247,12 +247,12 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
                     for member in archive.infolist():
                         if member.file_size in sizes and not member.is_dir():
                             digest = hashlib.sha256(archive.read(member)).hexdigest()
-                            by_content.setdefault(digest, entry)
+                            _add_content(by_content, digest, entry)
                             content_sizes.add(member.file_size)
             elif path.stat().st_size in sizes:
                 digest = _sha256(path)
                 if digest:
-                    by_content.setdefault(digest, entry)
+                    _add_content(by_content, digest, entry)
                     content_sizes.add(path.stat().st_size)
         except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
             continue
@@ -290,7 +290,7 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
         contents = [member.sha256 for member in item.members or [] if member.size in content_sizes]
         if not item.is_zip and item.size in content_sizes and item.sha256:
             contents.append(item.sha256)
-        match = next((by_content[digest] for digest in contents if digest and digest in by_content), None)
+        match = _same_content(contents, len(item.members or []) if item.is_zip else 1, by_content)
         step = 1 if match is not None else None
         if match is None:
             match = by_name.get(item.name.casefold())
@@ -308,6 +308,29 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
             plan.matches.append(found)
     plan.unmatched = sum(1 for entry in entries if id(entry) not in used)
     return plan
+
+
+def _add_content(by_content: dict, digest: str, entry) -> None:
+    entries = by_content.setdefault(digest, [])
+    if not any(other is entry for other in entries):
+        entries.append(entry)
+
+
+def _same_content(contents: list, total: int, by_content: dict):
+    """The donor entry with our file's content: for a ZIP the one that holds more than half of its files, and
+    more of them than any other. Games of one arcade board share chips (the same PROMs in Pac-Man, Ms. Pac-Man
+    and Pengo): one file in common makes no match."""
+    scores: dict[int, list] = {}
+    for digest in set(contents):
+        for entry in by_content.get(digest, []):
+            scores.setdefault(id(entry), [entry, 0])[1] += 1
+    if not scores:
+        return None
+    ranked = sorted(scores.values(), key=lambda pair: -pair[1])
+    best, count = ranked[0]
+    if count * 2 <= max(total, 1) or (len(ranked) > 1 and ranked[1][1] == count and total > 1):
+        return None
+    return best
 
 
 def _fill(rom: str, entry, step: int, ours: dict | None, donor: Path, directory: Path, columns,
