@@ -560,8 +560,8 @@ class GoldenPanel:
     each folder. Enter shows a folder's files, o opens it, p chooses the next profile, + new, e edit, Del delete,
     b export; g or Esc go back to the overview."""
 
-    _COLUMNS = ("sources", "taken", "games", "size", "media", "gamelist", "state")
-    _NUMERIC = ("games", "size", "media")
+    _COLUMNS = ("sources", "taken", "games", "size", "media", "complete", "gamelist", "state")
+    _NUMERIC = ("games", "size", "media", "complete")
 
     def __init__(self, window: "ReviewWindow", rows, golden: Path, profiles):
         from workbench_export import backend_label
@@ -600,7 +600,8 @@ class GoldenPanel:
                      + [font.measure(row.name) + 20 for row in rows]  # indented below their manufacturer
                      + [window.bold_font.measure(label) for label, _members in group_rows(rows)])
         tree.column("#0", width=widest + 40, stretch=False)
-        sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "state": tr("overview.golden.outdated"),
+        sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "complete": "100 %",
+                  "state": tr("overview.golden.outdated"),
                   "taken": tr("profile.taken_value", taken="99,999", total="99,999")}
         for column in self._COLUMNS:
             numeric = column in self._NUMERIC
@@ -644,7 +645,7 @@ class GoldenPanel:
         """The rows by manufacturer as in the overview (a heading with the group's sums, its folders below it by
         the year the console came out), with what the chosen profile takes from each folder (selection), or the
         whole golden copy."""
-        from workbench_golden import megabytes
+        from workbench_golden import complete_of, megabytes
         from workbench_platforms import group_rows
 
         self.selection = selection
@@ -670,14 +671,14 @@ class GoldenPanel:
             tree.insert("", "end", group, text=label, tags=("maker",), open=True,
                         values=("", taken_text(sum(n[0] for n in numbers), sum(n[1] for n in numbers)),
                                 _count(sum(row.games for row in members)), megabytes(sum(n[2] for n in numbers)),
-                                _count(sum(row.media for row in members)), "", ""))
+                                _count(sum(row.media for row in members)), _percent(complete_of(members)), "", ""))
             for row, (games_taken, games, size) in zip(members, numbers):
                 tags = ("outdated",) if row.state in ("outdated", "scraped") else ()
                 if selection is not None and not games_taken:
                     tags = ("out",)
                 tree.insert(group, "end", row.name, text=row.name, tags=tags,
                             values=(", ".join(row.sources), taken_text(games_taken, games), _count(row.games),
-                                    megabytes(size), _count(row.media),
+                                    megabytes(size), _count(row.media), _percent(row.complete),
                                     tr("golden.overview.yes") if row.gamelist else "–",
                                     tr(f"overview.golden.{row.state}") if row.state else ""))
                 self.order.append(row.name)
@@ -686,7 +687,8 @@ class GoldenPanel:
         taken_total = len(selection.taken()) if selection is not None else ""
         tree.insert("", "end", "*total*", text=tr("overview.total"), tags=("total",),
                     values=("", _count(taken_total) if selection is not None else "", _count(sum(row.games for row in rows)),
-                            megabytes(total_size), _count(sum(row.media for row in rows)), "", ""))
+                            megabytes(total_size), _count(sum(row.media for row in rows)),
+                            _percent(complete_of(rows)), "", ""))
         if selection is not None:
             profile = selection.profile
             limit = tr("profile.limit", max=megabytes(profile.max_bytes)) if profile.max_bytes else ""

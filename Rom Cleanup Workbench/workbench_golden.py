@@ -199,11 +199,20 @@ def consecutive_numbers(names) -> bool:
             and numbers[-1] - numbers[0] + 1 == len(numbers))
 
 
+def _mtime(path: Path) -> int:
+    """When a file was last changed (0 if it cannot be read)."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, jobs: dict) -> dict:
     """The kept game files of one folder under name, with the planned renames. results may be those of a
     planned merge (several folders): only folder's own files are taken here."""
     from rom_cleanup_workbench import _FILE_NUMBER_RE, marked_paths, rename_plan
     from workbench_db import _same_content
+    from workbench_gamelist import is_side_file
 
     directory = root / folder
     marked = {_key(path) for path in marked_paths(results)}
@@ -224,6 +233,16 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         if owner is not None:
             if _same_content(directory / relative, owner[1]):
                 names[relative] = destination  # the other folder brings the very same file
+                continue
+            if owner[0] != folder and is_side_file(destination):
+                # a save game or setting of the same game from another folder: the newest one is taken,
+                # never a second copy beside it (the emulator would read only one of them)
+                names[relative] = destination
+                if _mtime(directory / relative) > _mtime(owner[1]):
+                    path = f"{name}/{destination}"
+                    taken[path.casefold()] = (folder, directory / relative)
+                    jobs[next(key for key in jobs if key.casefold() == path.casefold())] = Job(
+                        path, folder, source=directory / relative)
                 continue
             # Another folder's file of that name gets [folder]; one of this folder that differs only in
             # case (QIX and Qix, possible on Linux) gets [2]: Windows and SD cards cannot hold both.
@@ -262,9 +281,10 @@ def _heirs(root: Path, results) -> dict[tuple[str, str], list[tuple[str, str]]]:
 def _information_jobs(root: Path, collection, folder: str, name: str, names: dict, jobs: dict,
                       gamelists: dict, heirs: dict | None = None, missing: list | None = None) -> None:
     """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form."""
-    from workbench_export import _source_of
-
     from collections import Counter
+
+    from workbench_export import _source_of
+    from workbench_gamelist import is_side_file, title_of
 
     info = collection.game_info(folder)
     # ROMs are matched without case (a gamelist.xml may write Qix for QIX), except where two names differ
@@ -296,12 +316,16 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
             if known is not None:
                 items[own] = dict(known, rom=f"./{own}", media={})
     for own, item in items.items():
-        if item["kind"] not in ("game", "folder"):
-            continue
+        if item["kind"] not in ("game", "folder") or is_side_file(own):
+            continue  # a save game or setting (Title.srm, 720.cfg) is copied, but is no game of its own
         rom = renamed.get(own)
         if rom is None:
             continue  # not kept (marked), or its file is gone
         entry = dict(item, rom=rom, media={})
+        original = item["rom"].removeprefix("./")
+        if (item.get("created") and "name" not in (item.get("edited") or set())
+                and entry.get("name") == title_of(original) and rom != original):
+            entry["name"] = title_of(rom)  # a name made from the file follows its new name: 0010 Title -> Title
         media = {category: [(folder, path) for path in paths]
                  for category, paths in (item.get("media") or {}).items()}
         for other, marked in (heirs or {}).get((folder, own), []):
@@ -746,8 +770,9 @@ class GoldenGame:
 
     @property
     def name(self) -> str:
-        """The name its gamelist entry gives it, else its file name."""
-        return (self.info.get("name") or "").strip() or PurePosixPath(self.file).name
+        """The name its gamelist entry gives it, else its file with the folder it lies in (two discs of the
+        same name in different subfolders stay apart)."""
+        return (self.info.get("name") or "").strip() or self.file
 
     @property
     def media_count(self) -> int:
@@ -850,6 +875,7 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
     Reads the database's list of the golden copy's files and its gamelist.xml; changes nothing."""
     from translations import tr
     from workbench_db import Collection
+    from workbench_gamelist import is_bios, is_side_file
 
     root = Path(root)
     golden = golden_folder(root)
@@ -873,6 +899,8 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
         own = {path: values for path, values in files.items() if path.split("/", 1)[0] == name}
         found = {path: values for path, values in own.items()
                  if not path.startswith(f"{name}/{MEDIA_FOLDER}/") and values[1] != GAMELIST}
+        others = {path for path in found if is_side_file(path) or is_bios(PurePosixPath(path).name)}
+        found = {path: values for path, values in found.items() if path not in others}
         media = [path for path in own if path.startswith(f"{name}/{MEDIA_FOLDER}/")]
         entries = _read_entries(folder / "gamelist.xml")
         size = sum(values[2] or 0 for values in own.values())
@@ -880,6 +908,8 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
         blocks.append(("field", tr("golden.view.folder"), str(folder)))
         blocks.append(("field", tr("golden.view.games"), str(len(found))))
         blocks.append(("field", tr("golden.view.size"), megabytes(size)))
+        if others:  # save games, settings, BIOS: copied with the games, but none of them
+            blocks.append(("field", tr("golden.view.other_files"), str(len(others))))
         blocks.append(("field", tr("golden.view.media"), str(len(media))))
         blocks.append(("field", "gamelist.xml", tr("golden.view.entries", count=len(entries))
                        if entries is not None else tr("golden.view.gamelist_missing")))
@@ -953,10 +983,48 @@ class GoldenRow:
     media: int = 0
     gamelist: bool = False
     state: str | None = None  # missing, current or outdated as the overview's column; scraped: a scraper added
+    points: int | None = None  # the metadata points of its games, from its gamelist.xml (None: none read)
 
     @property
     def folder(self) -> str:  # as the overview's rows: workbench_platforms.group_rows groups by it
         return self.name
+
+    @property
+    def complete(self) -> int | None:
+        """Metadata complete, weighted as in the overview of the collection (workbench_db.METADATA_WEIGHTS)."""
+        from workbench_db import METADATA_TOTAL, percent
+
+        return percent(self.points, self.games * METADATA_TOTAL if self.points is not None else None)
+
+
+def complete_of(rows) -> int | None:
+    """Metadata complete of several folders together (a manufacturer, the total line)."""
+    from workbench_db import METADATA_TOTAL, percent
+
+    counted = [row for row in rows if row.points is not None and row.games]
+    return percent(sum(row.points for row in counted), sum(row.games for row in counted) * METADATA_TOTAL)
+
+
+_POINTS: dict = {}  # gamelist.xml -> (its size and time, rom -> points), so that g reads each one once
+
+
+def _points_by_rom(gamelist: Path) -> dict | None:
+    """rom -> the metadata points of its entry in a gamelist.xml of the golden copy; None without one."""
+    from workbench_db import metadata_score
+
+    try:
+        stat = gamelist.stat()
+    except OSError:
+        return None
+    stamp = (stat.st_size, stat.st_mtime_ns)
+    known = _POINTS.get(str(gamelist))
+    if known is not None and known[0] == stamp:
+        return known[1]
+    entries = _read_entries(gamelist)
+    points = None if entries is None else {
+        rom.casefold(): metadata_score(info, media.keys()) for rom, (info, media) in entries.items()}
+    _POINTS[str(gamelist)] = (stamp, points)
+    return points
 
 
 def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
@@ -964,11 +1032,13 @@ def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
     gamelist.xml (a scraper may have added to it: state "scraped"). states: platform folder -> state of its
     golden copy (the overview's column)."""
     from workbench_db import Collection
+    from workbench_gamelist import is_bios, is_side_file
 
     with Collection(root) as collection:
         files = collection.golden_files()
         targets = collection.merges()
     rows: dict[str, GoldenRow] = {}
+    games: dict[str, list[str]] = {}  # golden folder -> its game files, as its gamelist.xml names them
     for path, (folder, source, size, _mtime) in files.items():
         name, _, rest = path.partition("/")
         head = targets.get(folder) or folder
@@ -981,9 +1051,15 @@ def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
             row.media += 1
         elif source == GAMELIST:
             row.gamelist = True
-        else:
-            row.games += 1
+        elif not is_side_file(rest) and not is_bios(PurePosixPath(rest).name):
+            row.games += 1  # save games, settings and BIOS files are copied, but are no games
+            games.setdefault(name.casefold(), []).append(rest)
     scraped = {name.casefold() for name in scraped_folders(root)}
+    golden = golden_folder(root)
+    for key, row in rows.items():
+        points = _points_by_rom(golden / row.name / "gamelist.xml") if golden is not None else None
+        if points is not None:
+            row.points = sum(points.get(rom.casefold(), 0) for rom in games.get(key, []))
     for row in rows.values():
         row.sources.sort(key=str.casefold)
         row.state = "scraped" if row.name.casefold() in scraped else (states or {}).get(row.platform)

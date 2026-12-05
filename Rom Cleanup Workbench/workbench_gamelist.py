@@ -529,6 +529,19 @@ def is_frontend_helper(name: str) -> bool:
     return bool(_FRONTEND_HELPER.match(Path(PurePosixPath(name).name).stem))
 
 
+# Files an emulator writes next to the games: save games, save states, settings, the memory of an arcade board.
+SIDE_FILE_EXTENSIONS = frozenset({".srm", ".sav", ".eep", ".mpk", ".fla", ".sra", ".rtc", ".dsv", ".mcr",
+                                  ".cfg", ".nv", ".hi", ".state", ".auto"})
+_STATE_RE = re.compile(r"\.state\d+$", re.IGNORECASE)  # Title.state1 ... Title.state9
+
+
+def is_side_file(name: str) -> bool:
+    """A save game, save state or setting of an emulator (Title.srm, 720.cfg, 720.nv, Title.state2): it stays
+    with the games, but is no game of its own."""
+    suffix = PurePosixPath(name).suffix.casefold()
+    return suffix in SIDE_FILE_EXTENSIONS or bool(_STATE_RE.search(name))
+
+
 def is_bios(name: str, extra_names=()) -> bool:
     """A file that is no game: BIOS in a bracket ([BIOS] Neo Geo (World).zip), a known BIOS name, or a helper
     file of a frontend (Scan_for_new_games.alg)."""
