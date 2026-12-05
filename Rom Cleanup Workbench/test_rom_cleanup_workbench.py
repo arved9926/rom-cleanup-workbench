@@ -11161,22 +11161,56 @@ class GoldenViewTests(OverviewWindowBase):
         workbench_db.overview(self.roms, self.config)
         workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
 
-    def test_the_blocks_name_folder_files_origin_renames_and_media(self):
+    def test_the_page_names_folder_files_origin_renames_and_media(self):
         import workbench_golden
 
-        title, subtitle, blocks, folder = workbench_golden.golden_view(self.roms, "nes", "current")
-        self.assertEqual(title, "Golden copy: nes")
-        self.assertEqual(folder, self.repository.folder / "Golden Copy" / "nes")
-        fields = {block[1]: block[2] for block in blocks if block[0] == "field"}
+        page = workbench_golden.golden_page(self.roms, "nes", "current")
+        self.assertEqual(page.title, "Golden copy: nes")
+        self.assertEqual(page.folder, self.repository.folder / "Golden Copy" / "nes")
+        fields = {block[1]: block[2] for block in page.blocks if block[0] == "field"}
         self.assertEqual((fields["Game files"], fields["Media in Media"], fields["gamelist.xml"], fields["State"]),
                          ("2", "1", "2 entries", "current"))
-        lines = [block[1] for block in blocks if block[0] == "line"]
-        self.assertEqual(lines, ["Only (Japan).nes  (from famicom)", "Title (USA).nes  · 1 media"])
-        _title, _subtitle, blocks, _folder = workbench_golden.golden_view(self.roms, "snes")
-        self.assertIn("Game (USA).sfc  ← snes/057 Game (USA).sfc", [block[1] for block in blocks])
-        _title, _subtitle, blocks, folder = workbench_golden.golden_view(self.roms, "gb")
-        self.assertIsNone(folder)
-        self.assertIn("holds nothing of gb yet", blocks[0][1])
+        self.assertEqual([(game.name, game.file, game.source_folder, game.media_count) for game in page.games],
+                         [("Only", "Only (Japan).nes", "famicom", 0),
+                          ("Title", "Title (USA).nes", "nes", 1)])
+        page = workbench_golden.golden_page(self.roms, "snes")
+        self.assertEqual([(game.file, game.source) for game in page.games],
+                         [("Game (USA).sfc", "snes/057 Game (USA).sfc")])
+        page = workbench_golden.golden_page(self.roms, "gb")
+        self.assertIsNone(page.folder)
+        self.assertIn("holds nothing of gb yet", page.blocks[0][1])
+
+    def test_games_sort_by_each_column_those_without_a_value_last(self):
+        import workbench_golden
+
+        def game(name, size, **info):
+            return workbench_golden.GoldenGame("nes", name + ".nes", "nes", "nes/" + name + ".nes", size,
+                                               dict(info, name=name))
+
+        games = [game("Bravo", 30, rating=0.4, players="1-4", release_date="1990-01-01", description="x"),
+                 game("alpha", 10, rating=0.9, players="2", release_date="1985-05-05"),
+                 game("Charlie", 20)]
+        names = lambda column, down=False: [item.name for item in workbench_golden.sort_games(games, column, down)]
+        self.assertEqual(names("name"), ["alpha", "Bravo", "Charlie"])
+        self.assertEqual(names("name", True), ["Charlie", "Bravo", "alpha"])
+        self.assertEqual(names("size", True), ["Bravo", "Charlie", "alpha"])
+        self.assertEqual(names("rating", True), ["alpha", "Bravo", "Charlie"])
+        self.assertEqual(names("rating"), ["Bravo", "alpha", "Charlie"])  # without a rating still last
+        self.assertEqual(names("players", True), ["Bravo", "alpha", "Charlie"])
+        self.assertEqual(names("year"), ["alpha", "Bravo", "Charlie"])
+        self.assertEqual(names("desc", True), ["Bravo", "alpha", "Charlie"])
+        self.assertEqual(games[1].facts(), {"rating": "★★★★½", "players": "2", "year": "1985"})
+
+    def test_a_game_of_the_golden_copy_shows_its_file_origin_entry_and_media(self):
+        import workbench_golden
+
+        game = workbench_golden.golden_page(self.roms, "nes").games[1]
+        title, subtitle, blocks = workbench_golden.golden_game_blocks(game, self.repository.folder / "Golden Copy")
+        self.assertEqual((title, subtitle), ("Title", "Title (USA).nes"))
+        fields = {block[1]: block[2] for block in blocks if block[0] == "field"}
+        self.assertEqual(fields["File"], str(self.repository.folder / "Golden Copy" / "nes" / "Title (USA).nes"))
+        self.assertEqual(fields["From"], "nes/Title (USA).nes")
+        self.assertEqual(fields["image"], "./Media/Title (USA)-image.png")
 
     def test_g_in_the_window_shows_the_golden_copy_enter_a_folder_and_o_opens_it(self):
         import workbench_golden
@@ -11191,9 +11225,25 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertEqual((golden.rows["nes"].games, golden.rows["nes"].media), (2, 1))
         self.assertFalse(panel.frame.winfo_manager())  # the overview waits behind it
         golden.tree.selection_set("nes")
-        golden.open()  # Enter: the files of nes
-        self.assertEqual(window.info_panel.kind, "golden")
+        golden.open()  # Enter: the games of nes, in columns
+        page = window.info_panel
+        self.assertEqual(page.kind, "golden")
+        self.assertEqual([page.tree.item(item, "text") for item in page.tree.get_children()],
+                         ["Only", "Title"])
+        self.assertEqual(page.tree.set("nes/Title (USA).nes", "media"), "1")
+        page.sort_by("media")  # the most media first
+        self.assertEqual(page.tree.get_children()[0], "nes/Title (USA).nes")
+        self.assertIn("▼", page.tree.heading("media", "text"))
+        page.sort_by("media")  # a second click: the other way round
+        self.assertEqual(page.tree.get_children()[0], "nes/Only (Japan).nes")
+        page.tree.selection_set("nes/Title (USA).nes")
+        window._enter_key()  # the game
+        self.assertEqual(window.info_panel.kind, "golden_game")
         self.assertEqual(str(window.info_panel.text.tag_cget("heading", "foreground")), "#e3b341")  # yellow
+        self.assertIn("./Media/Title (USA)-image.png", window.info_panel.plain_text())
+        window._enter_key()  # back to the games
+        self.assertIs(window.info_panel, page)
+        self.assertTrue(page.frame.winfo_manager())
         with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:
             window._open_golden_folder()
         opened.assert_called_once_with(self.repository.folder / "Golden Copy" / "nes")
@@ -11301,8 +11351,11 @@ class ProfilePageTests(GoldenViewTests):
         window.choose_profile(0)
         window.golden_panel.tree.selection_set("nes")
         window.golden_panel.open()
-        text = window.info_panel.text.get("1.0", "end")
-        self.assertIn("Title (USA).nes  · 1 media  — not in the profile: platform", text)
+        page = window.info_panel
+        self.assertEqual(list(page.tree.item("nes/Title (USA).nes", "tags")), ["out"])  # grey
+        page.tree.selection_set("nes/Title (USA).nes")
+        page.open()  # the game says why
+        self.assertIn("not in the profile: platform", window.info_panel.plain_text())
 
 
 class GoldenViewTerminalTests(OverviewTerminalBase):
@@ -11324,10 +11377,23 @@ class GoldenViewTerminalTests(OverviewTerminalBase):
             self.assertEqual(sorted(app.screen.rows), ["nes", "snes"])
             golden_table = app.screen.query_one("#golden-table")
             golden_table.move_cursor(row=golden_table.get_row_index("nes"))
-            await pilot.press("enter")  # the files of nes
+            await pilot.press("enter")  # the games of nes, in columns
             await pilot.pause()
             self.assertIsInstance(app.screen, self.tui.GoldenScreen)
+            games = app.screen.query_one("#golden-games")
+            self.assertIn("nes/Title (USA).nes", app.screen.order)
+            names = list(app.screen.order)
+            app.screen.sort_by("name")  # a second click on Name: the other way round
+            await pilot.pause()
+            self.assertEqual(app.screen.order, names[::-1])
+            games.move_cursor(row=games.get_row_index("nes/Title (USA).nes"))
+            await pilot.press("enter")  # the game
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenGameScreen)
             self.assertIn("Title (USA).nes", str(app.screen.query_one("#info-text").render()))
+            await pilot.press("enter")  # back to the games
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenScreen)
             with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:
                 await pilot.press("o")
                 await pilot.pause()
