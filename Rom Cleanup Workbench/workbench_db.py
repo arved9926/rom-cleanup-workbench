@@ -806,6 +806,29 @@ class Collection:
         """ROMs of the list with information: from the gamelist.xml, or an empty entry with media found."""
         return len(self.info_roms(folder))
 
+    def game_names(self, folder: str) -> dict[str, str]:
+        """rom -> its name in the gamelist.xml (also from a donor, a scraper or edited by hand); not the
+        names made from a file name, those say nothing the file name does not, and not Skraper's mark
+        for files that are no game ("ZZZ(notgame):#NONGAME"), which many different files share."""
+        platform_id = self._platform_id(folder, create=False)
+        if platform_id is None:
+            return {}
+        return {rom: name for rom, name in self._db.execute(
+            "SELECT rom, name FROM game_info WHERE platform_id = ? AND kind = 'game' AND created = 0 "
+            "AND name IS NOT NULL AND name != '' AND name NOT LIKE 'ZZZ(notgame)%'", (platform_id,))}
+
+    def scraper_no_games(self, folder: str) -> set[str]:
+        """The roms a scraper named "ZZZ(notgame)..." (Skraper: no game), except BIOS files, which games need:
+        a known BIOS (is_bios), "bios" in the file name or in the scraper's name ("ZZZ(notgame):Konami Viper Bios")."""
+        from workbench_gamelist import is_bios
+
+        platform_id = self._platform_id(folder, create=False)
+        if platform_id is None:
+            return set()
+        return {rom for rom, name, kind in self._db.execute(
+            "SELECT rom, name, kind FROM game_info WHERE platform_id = ? AND name LIKE 'ZZZ(notgame)%'", (platform_id,))
+            if kind == "game" and not is_bios(rom) and "bios" not in rom.casefold() and "bios" not in name.casefold()}
+
     def metadata_points(self, folder: str) -> dict[str, int]:
         """rom -> its metadata points (see METADATA_WEIGHTS), for the ROMs of the list that have any."""
         platform_id = self._platform_id(folder, create=False)
@@ -1432,7 +1455,9 @@ def originals_of(folder: Path) -> Path | None:
 # 4: {} counts as a bracket like () and [] (2026-11-24).
 # 5: only what may get lost unintentionally is a problem (2026-11-25).
 # 6: plain files of the same version with the same content: one stays (2026-11-29).
-RULES_VERSION = 6
+# 7: files with the same name in the gamelist.xml and an unpacked ROM of the same size are one game, and files a
+#    scraper marked as no game go (2026-12-05).
+RULES_VERSION = 7
 
 
 def config_key(config: Config) -> str:
@@ -1492,8 +1517,14 @@ def summary_of(results: list[GroupResult], points=None) -> tuple[int, int, int, 
 
 
 def summary_key(collection: "Collection", folder: str, config: Config) -> str:
-    """config_key and the metadata of the ROMs: an edit, an import or enriching counts anew."""
+    """config_key and the metadata and names of the ROMs: an edit, an import or enriching counts anew."""
     points = "\n".join(f"{rom}\t{score}" for rom, score in sorted(collection.metadata_points(folder).items()))
+    names = collection.game_names(folder)
+    if names:  # names join games (decide_parts)
+        points += "\n#" + "\n".join(f"{rom}\t{name}" for rom, name in sorted(names.items()))
+    no_games = collection.scraper_no_games(folder)
+    if no_games:  # marked to go (decide_parts)
+        points += "\n!" + "\n".join(sorted(no_games))
     return config_key(config) + hashlib.sha256(points.encode("utf-8")).hexdigest()[:8]
 
 
@@ -1686,8 +1717,16 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
 
     unnumbered = {directory for directory, facts in parts  # an integrated "top 100": its numbers are no names
                   if "/" in collection.key(directory) and consecutive_numbers(item.name for item in facts)}
-    results = decide_parts(parts, config, unnumbered)
     folders = [collection.key(directory) for directory, _facts in parts]
+    from workbench_enrich import is_arcade_folder
+
+    titles, not_games = None, set()  # arcade sets of the same name are clones and parents, no regions of one game
+    if not is_arcade_folder(folders[0]):
+        titles = {}
+        for folder in reversed(folders):
+            titles.update(collection.game_names(folder))
+            not_games |= collection.scraper_no_games(folder)
+    results = decide_parts(parts, config, unnumbered, titles, not_games)
     info = members_info(collection, folders)
     prefer_known_twin(results, info)
     apply_played(results, info, config.prefer_played)

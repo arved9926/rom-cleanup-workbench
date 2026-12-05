@@ -750,8 +750,8 @@ def _sort_key(entry: Entry, config: Config):
 
 
 def _goes_as_requested(entry: Entry) -> bool:
-    """Marked by a delete keyword or a save file without its ROM: meant to go, whatever it holds."""
-    return _has_note(entry.notes, "extra_info", "save_orphan")
+    """Marked by a delete keyword, as no game or a save file without its ROM: meant to go, whatever it holds."""
+    return _has_note(entry.notes, "extra_info", "not_a_game", "save_orphan")
 
 
 def _may_be_lost(entry: Entry) -> bool:
@@ -872,8 +872,10 @@ def save_file_stem(path: Path) -> str | None:
     return name[:match.start()] if match else None
 
 
-def analyze_group(entries: list[Entry], config: Config) -> GroupResult:
-    """Decides for all files of a game: keep or delete."""
+def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupResult:
+    """Decides for all files of a game: keep or delete.
+
+    not_games: entries a scraper marked as no game in the gamelist.xml: they go like those of a delete keyword."""
     # Single ZIPs are read too, otherwise a defect would go unnoticed.
     for entry in entries:
         if entry.is_zip:
@@ -894,6 +896,9 @@ def analyze_group(entries: list[Entry], config: Config) -> GroupResult:
         reason = config.delete_reason(entry.tags, entry.tag_groups)
         if reason:
             entry.notes.append(Note("extra_info", reason=reason))
+            marked.append(entry)
+        elif any(entry is other for other in not_games):
+            entry.notes.append(Note("not_a_game"))
             marked.append(entry)
         elif entry.zip_defective:
             entry.notes.append(entry.zip_error)
@@ -1004,7 +1009,7 @@ def analyze_group(entries: list[Entry], config: Config) -> GroupResult:
         if not entry.is_zip or entry.zip_error or not entry.members:
             continue
         # Marked by a delete keyword: deleted as requested, its content is meant to go.
-        if _has_note(entry.notes, "extra_info"):
+        if _has_note(entry.notes, "extra_info", "not_a_game"):
             continue
         if _has_note(entry.notes, "identical"):
             continue
@@ -1030,7 +1035,7 @@ def analyze_group(entries: list[Entry], config: Config) -> GroupResult:
     # Every other marked plain file: is its content kept? Information only, no problem:
     # a regional version usually differs. Files marked by a delete keyword go as requested.
     for entry in marked:
-        if entry.is_zip or entry in replaced_plain or _has_note(entry.notes, "extra_info", "identical"):
+        if entry.is_zip or entry in replaced_plain or _has_note(entry.notes, "extra_info", "not_a_game", "identical"):
             continue
         covering = _plain_covered_by(entry, keep)
         if covering:
@@ -1203,12 +1208,20 @@ def decide(directory: Path, facts: list[FileFacts], config: Config) -> list[Grou
     return decide_parts([(directory, facts)], config)
 
 
-def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnumbered=()) -> list[GroupResult]:
+def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnumbered=(),
+                 titles: dict[str, str] | None = None, not_games=frozenset()) -> list[GroupResult]:
     """Applies the rules to the facts of several folders at once, as one platform: a planned merge
     (famicom into nes) finds the duplicates across the folders. Each entry keeps the path of its folder.
     unnumbered: folders numbered through (a "top 100" collection subfolder): the number in front of a name
-    is no part of it there, it neither wins a tie nor reaches the golden copy."""
+    is no part of it there, it neither wins a tie nor reaches the golden copy.
+    titles: file name -> its name in the gamelist.xml. Files whose names there are the same and whose
+    unpacked ROMs have the same size are one game, even if their file names differ: "Adventure Island
+    Classic (Europe)" and "Hudson's Adventure Island (USA)".
+    not_games: file names a scraper marked as no game ("ZZZ(notgame)"); they are marked to go."""
     groups: dict[str, list[Entry]] = {}
+    marked_no_game: list[Entry] = []
+    same_title: dict[str, str] = {}  # (title, size) -> the first group key with it
+    joined: dict[str, str] = {}  # group key -> a group key it is one game with (union-find)
     seen: dict[str, tuple[Path, FileFacts]] = {}  # name -> the first folder's file of that name
     for directory, facts in parts:
         for item in facts:
@@ -1221,9 +1234,42 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
                 # did in 0.24), and the rules treat it so: "Gradius (Japan) [famicom].nes" ties with the other.
                 entry.tags.append(directory.name)
                 entry.tag_groups.append([directory.name])
-            groups.setdefault(game_key(entry.game), []).append(entry)
-    results = [analyze_group(entries, config) for entries in groups.values()]
+            key = game_key(entry.game)
+            groups.setdefault(key, []).append(entry)
+            if item.name in not_games:
+                marked_no_game.append(entry)
+            title = (titles or {}).get(item.name)
+            size = unpacked_size(item)
+            if title and size:
+                first_key = same_title.setdefault(f"{game_key(title_without_tags(title))}	{size}", key)
+                first_root, root = _joined_root(joined, first_key), _joined_root(joined, key)
+                if first_root != root:
+                    joined[root] = first_root
+    for key in list(groups):
+        target = _joined_root(joined, key)
+        if target != key and key in groups:
+            groups.setdefault(target, []).extend(groups.pop(key))
+    results = [analyze_group(entries, config, marked_no_game) for entries in groups.values()]
     return sorted(results, key=lambda result: result.title.casefold())
+
+
+def _joined_root(joined: dict[str, str], key: str) -> str:
+    while key in joined:
+        key = joined[key]
+    return key
+
+
+def title_without_tags(title: str) -> str:
+    """A name of the gamelist.xml without brackets: "Adventure Island (USA)" -> "Adventure Island"."""
+    first = _TAG_RE.search(title)
+    return (title[:first.start()] if first else title).strip()
+
+
+def unpacked_size(facts: FileFacts) -> int | None:
+    """The size of the ROM itself: of a ZIP the size of its contents; None for an unreadable ZIP."""
+    if facts.is_zip:
+        return sum(member.size for member in facts.members) if facts.members and not facts.zip_error_kind else None
+    return facts.size
 
 
 def _same_file(first: Path, first_facts: FileFacts, second: Path, second_facts: FileFacts) -> bool:
