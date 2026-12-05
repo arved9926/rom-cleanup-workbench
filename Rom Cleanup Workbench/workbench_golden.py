@@ -31,6 +31,7 @@ space needed; there must be room for them.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -385,6 +386,40 @@ def _one_entry_per_file(entries: list[dict]) -> list[dict]:
     return result
 
 
+def _distinct_names(entries: list[dict], folder: str = "") -> list[dict]:
+    """Several games of a golden folder with the same name: each whose file says otherwise is named after its
+    file. A scraper or another collection named four different Angry Birds "Angry Birds 2" and four hacks
+    "Destiny of an Emperor"; then "Angry Bird 3" and "Destiny of an Emperor - Rise of Lu Bu V2" tell them apart.
+    A name edited by hand stays, and so does one the file name agrees with apart from punctuation ("Shinobi III :
+    Return of the Ninja Master" for Shinobi III - Return of the Ninja Master.zip); a file name of only digits
+    (000592.chd, a disc) says nothing. Not in arcade folders: there a file name is a short name (matrim.zip)."""
+    from rom_cleanup_workbench import game_key
+
+    from workbench_enrich import is_arcade_folder
+    from workbench_gamelist import title_of
+
+    if folder and is_arcade_folder(folder):
+        return entries
+
+    def plain(text: str) -> str:
+        return re.sub(r"[^\w]", "", game_key(text))
+
+    by_name: dict[str, list[dict]] = {}
+    for entry in entries:
+        if entry.get("kind", "game") == "game" and entry.get("name"):
+            by_name.setdefault(game_key(entry["name"]), []).append(entry)
+    for alike in by_name.values():
+        if len(alike) < 2:
+            continue
+        for entry in alike:
+            title = title_of(PurePosixPath(entry["rom"]).name)
+            if ("name" in (entry.get("edited") or set()) or not any(char.isalpha() for char in title)
+                    or plain(title) == plain(entry["name"])):
+                continue
+            entry["name"] = title
+    return entries
+
+
 def _fill_from_twin(entry: dict, twin: dict) -> None:
     """A marked copy of the game hands over what the kept file's entry lacks; favorite, play count and play
     time take the larger value (as merging two platforms did in 0.24)."""
@@ -608,8 +643,8 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
             plan.keys[row.folder] = collection.members_golden_key(row.folder, effective)
     for name, entries in sorted(gamelists.items()):
         path = f"{name}/gamelist.xml"
-        jobs[path] = Job(path, entries[0][0], text=build_gamelist(_one_entry_per_file(
-            [entry for _folder, entry in entries]), None, name))
+        jobs[path] = Job(path, entries[0][0], text=build_gamelist(_distinct_names(_one_entry_per_file(
+            [entry for _folder, entry in entries]), name), None, name))
     _compare(plan, jobs, own_files, built | left_out, comparing, stamps)
     plan.free = _free_space(golden)
     if plan.free is not None and plan.needed > plan.free:

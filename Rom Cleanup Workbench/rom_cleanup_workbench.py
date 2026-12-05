@@ -1220,7 +1220,7 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
     not_games: file names a scraper marked as no game ("ZZZ(notgame)"); they are marked to go."""
     groups: dict[str, list[Entry]] = {}
     marked_no_game: list[Entry] = []
-    same_title: dict[str, str] = {}  # (title, size) -> the first group key with it
+    same_title: dict[str, list[tuple[str, bool]]] = {}  # (title, size, numbers) -> (group key, has a region)
     joined: dict[str, str] = {}  # group key -> a group key it is one game with (union-find)
     seen: dict[str, tuple[Path, FileFacts]] = {}  # name -> the first folder's file of that name
     for directory, facts in parts:
@@ -1241,10 +1241,17 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
             title = (titles or {}).get(item.name)
             size = unpacked_size(item)
             if title and size:
-                first_key = same_title.setdefault(f"{game_key(title_without_tags(title))}	{size}", key)
-                first_root, root = _joined_root(joined, first_key), _joined_root(joined, key)
-                if first_root != root:
-                    joined[root] = first_root
+                same_title.setdefault(f"{game_key(title_without_tags(title))}	{size}	{sequel_numbers(entry.game)}",
+                                      []).append((key, any(config.is_region(tag) for tag in entry.tags)))
+    for alike in same_title.values():
+        # Regions of one game: at least one of them names a region. Files without any ("Destiny of an Emperor -
+        # Rise of Lu Bu V2", "... - Yuan Shaos Revenge") are hacks or editions of their own, however a scraper names them.
+        if len(alike) < 2 or not any(has_region for _key, has_region in alike):
+            continue
+        for key, _has_region in alike[1:]:
+            first_root, root = _joined_root(joined, alike[0][0]), _joined_root(joined, key)
+            if first_root != root:
+                joined[root] = first_root
     for key in list(groups):
         target = _joined_root(joined, key)
         if target != key and key in groups:
@@ -1257,6 +1264,17 @@ def _joined_root(joined: dict[str, str], key: str) -> str:
     while key in joined:
         key = joined[key]
     return key
+
+
+def sequel_numbers(game: str) -> str:
+    """The numbers in a file's game name, without 1 and without a list number in front: "Angry Bird 2" -> "2",
+    "Rockman 1", "Mega Man" and "048.Splatterhouse" -> "", a name of only digits ("000578") -> "". Files whose
+    numbers differ are no regions of one game even if a gamelist names them alike: a scraper gives "Angry Birds"
+    and "Angry Bird 2" the same name."""
+    title = re.sub(r"^\d+[.\s_-]*(?=\D)", "", game.strip())
+    if title.isdigit():
+        return ""
+    return ",".join(sorted({number.lstrip("0") for number in re.findall(r"\d+", game_key(title))} - {"1", ""}))
 
 
 def title_without_tags(title: str) -> str:
