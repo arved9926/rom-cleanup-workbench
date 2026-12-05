@@ -932,7 +932,6 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
     Reads the database's list of the golden copy's files and its gamelist.xml; changes nothing."""
     from translations import tr
     from workbench_db import Collection
-    from workbench_gamelist import is_bios, is_side_file
 
     root = Path(root)
     golden = golden_folder(root)
@@ -956,10 +955,14 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
         own = {path: values for path, values in files.items() if path.split("/", 1)[0] == name}
         found = {path: values for path, values in own.items()
                  if not path.startswith(f"{name}/{MEDIA_FOLDER}/") and values[1] != GAMELIST}
-        others = {path for path in found if is_side_file(path) or is_bios(PurePosixPath(path).name)}
-        found = {path: values for path, values in found.items() if path not in others}
         media = [path for path in own if path.startswith(f"{name}/{MEDIA_FOLDER}/")]
-        entries = _read_entries(folder / "gamelist.xml")
+        has_gamelist = any(values[1] == GAMELIST for values in own.values())
+        entries = _read_entries(folder / "gamelist.xml") if has_gamelist else None
+        named = None if entries is None else {rom.casefold() for rom in entries}
+        games_here = {f"{name}/{path}" for path in _games_among([path.split("/", 1)[1] for path in found],
+                                                                  has_gamelist, named)}
+        others = {path for path in found if path not in games_here}
+        found = {path: values for path, values in found.items() if path in games_here}
         size = sum(values[2] or 0 for values in own.values())
         blocks.append(("heading", tr("golden.view.platform", folder=name)))
         blocks.append(("field", tr("golden.view.folder"), str(folder)))
@@ -1084,18 +1087,33 @@ def _points_by_rom(gamelist: Path) -> dict | None:
     return points
 
 
+def _games_among(files, has_gamelist: bool, named) -> list:
+    """Which of a golden folder's files (its paths in the folder; no media, no gamelist.xml) are games
+    (Merkliste 23): the ones its gamelist.xml names, one per game. Track files of a game, data and settings of
+    an emulator, save games and BIOS files are copied with them, but are no games; a folder without a
+    gamelist.xml (themes, ports, tools) holds none. named: the gamelist.xml's entries, casefolded; None when
+    it cannot be read (then every file but save games, settings and BIOS files counts, as before)."""
+    from workbench_gamelist import is_bios, is_side_file
+
+    if not has_gamelist:
+        return []
+    found = [path for path in files if not is_side_file(path) and not is_bios(PurePosixPath(path).name)]
+    if named is None:
+        return found
+    return [path for path in found if path.casefold() in named]
+
+
 def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
     """Every folder of the golden copy, by name, from the database's list of its files and one look at each
     gamelist.xml (a scraper may have added to it: state "scraped"). states: platform folder -> state of its
     golden copy (the overview's column)."""
     from workbench_db import Collection
-    from workbench_gamelist import is_bios, is_side_file
 
     with Collection(root) as collection:
         files = collection.golden_files()
         targets = collection.merges()
     rows: dict[str, GoldenRow] = {}
-    games: dict[str, list[str]] = {}  # golden folder -> its game files, as its gamelist.xml names them
+    candidates: dict[str, list[str]] = {}  # golden folder -> its files but media and gamelist.xml
     for path, (folder, source, size, _mtime) in files.items():
         name, _, rest = path.partition("/")
         head = targets.get(folder) or folder
@@ -1108,15 +1126,16 @@ def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
             row.media += 1
         elif source == GAMELIST:
             row.gamelist = True
-        elif not is_side_file(rest) and not is_bios(PurePosixPath(rest).name):
-            row.games += 1  # save games, settings and BIOS files are copied, but are no games
-            games.setdefault(name.casefold(), []).append(rest)
+        else:
+            candidates.setdefault(name.casefold(), []).append(rest)
     scraped = {name.casefold() for name in scraped_folders(root)}
     golden = golden_folder(root)
     for key, row in rows.items():
-        points = _points_by_rom(golden / row.name / "gamelist.xml") if golden is not None else None
+        points = _points_by_rom(golden / row.name / "gamelist.xml") if golden is not None and row.gamelist             else None
+        games = _games_among(candidates.get(key, []), row.gamelist, points)
+        row.games = len(games)
         if points is not None:
-            row.points = sum(points.get(rom.casefold(), 0) for rom in games.get(key, []))
+            row.points = sum(points[rom.casefold()] for rom in games)
     for row in rows.values():
         row.sources.sort(key=str.casefold)
         row.state = "scraped" if row.name.casefold() in scraped else (states or {}).get(row.platform)
