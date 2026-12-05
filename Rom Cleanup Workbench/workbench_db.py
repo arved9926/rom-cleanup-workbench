@@ -339,6 +339,9 @@ def forget_repositories() -> None:
     _repositories.clear()
 
 
+BEFORE = "_before"  # in donor_json: column -> our own value a donor's longer text replaced (Merkliste 21)
+
+
 class Collection:
     """A roms folder and its database in its game repository; opening creates the database if it is missing.
 
@@ -702,11 +705,19 @@ class Collection:
                     keep = set(edited.get(entry.rom, set()))
                     donor = dict(donors.get(entry.rom, {}))
                     has_genreid = any(item[0] == "genreid" for item in entry.extra)
+                    before = donor.get(BEFORE) or {}
                     for column in list(donor):  # taken from another collection: stays unless the gamelist has it
-                        if entry.values.get(column) not in (None, "") or (column == "genreid" and has_genreid):
+                        if column == BEFORE:
+                            continue
+                        if column in before and entry.values.get(column) == before[column]:
+                            keep.add(column)  # the longer text replaced just this: it stays
+                        elif entry.values.get(column) not in (None, "") or (column == "genreid" and has_genreid):
                             del donor[column]
+                            before.pop(column, None)  # the gamelist says something new: it wins
                         else:
                             keep.add(column)
+                    if BEFORE in donor and not before:
+                        del donor[BEFORE]
                     values = {column: entry.values.get(column) for column in COLUMNS if column not in keep}
                     values["donor_json"] = json.dumps(donor, ensure_ascii=False) if donor else None
                     extra = list(entry.extra)
@@ -1042,9 +1053,10 @@ class Collection:
         for row in self._db.execute(f"SELECT rom, kind, {', '.join(COLUMNS)}, xml_id, extra_json, created, "
                                     "edited_json, donor_json FROM game_info WHERE platform_id = ?", (platform_id,)):
             values = dict(zip(COLUMNS, row[2:2 + len(COLUMNS)]))
+            donor = json.loads(row[-1] or "{}")
             values.update(rom=row[0], kind=row[1], xml_id=row[-5], extra=json.loads(row[-4] or "[]"),
                           created=bool(row[-3]), edited=set(json.loads(row[-2] or "[]")) - {"kind"}, media={},
-                          donor=json.loads(row[-1] or "{}"))
+                          before=donor.pop(BEFORE, {}), donor=donor)  # donor: column -> where it came from
             info[row[0]] = values
         for rom, category, path in self._db.execute("SELECT rom, category, path FROM media WHERE platform_id = ? "
                                                     "ORDER BY category, path", (platform_id,)):
@@ -1114,11 +1126,12 @@ class Collection:
     # Enriching from another collection -----------------------------------------------------------
 
     def enrich(self, folder: str, rom: str, values: dict, genreid: str | None, media: list, source: str,
-               origin: str = "found") -> None:
+               origin: str = "found", replaces: dict | None = None) -> None:
         """Fills empty fields of a ROM's entry (creating it if needed) and records where they came from.
 
         values: column -> value; genreid: the genre number for the extra tags; media: [(category, path)],
-        relative to the platform folder or absolute (a file in the donor, origin "donor"). The caller
+        relative to the platform folder or absolute (a file in the donor, origin "donor"). replaces: column ->
+        our value a longer one replaces; kept (under "_before"), so that discarding brings it back. The caller
         commits (one transaction per platform: on a network drive every commit costs time).
         """
         platform_id = self._platform_id(folder)
@@ -1133,6 +1146,8 @@ class Collection:
         extra = json.loads(row[0] or "[]")
         donor = json.loads(row[1] or "{}")
         donor.update({column: source for column in values})
+        for column, before in (replaces or {}).items():
+            donor.setdefault(BEFORE, {}).setdefault(column, before)  # the collection's own, not a donor's
         if genreid is not None:
             extra.append(["genreid", genreid, {}])
             donor["genreid"] = source
@@ -1179,17 +1194,22 @@ class Collection:
                 edited = set(json.loads(row[2] or "[]"))
                 extra = json.loads(row[1] or "[]")
                 values = {}
+                before = donor.get(BEFORE) or {}
                 for column in columns:
                     del donor[column]
                     if column in edited:
                         continue
-                    if column == "genreid":
+                    if column in before:  # a longer text replaced ours: ours again
+                        values[column] = before.pop(column)
+                    elif column == "genreid":
                         extra = [item for item in extra if item[0] != "genreid"]
                     elif column == "name":  # only an entry it created got its name: the file's title again
                         values[column] = title_of(rom)
                         values["created"] = 1
                     else:
                         values[column] = None
+                if BEFORE in donor and not donor[BEFORE]:
+                    del donor[BEFORE]
                 assignments = "".join(f"{column} = ?, " for column in values)
                 self._db.execute(f"UPDATE game_info SET {assignments}extra_json = ?, donor_json = ? WHERE rowid = ?",
                                  (*values.values(), json.dumps(extra, ensure_ascii=False) if extra else None,
@@ -1440,18 +1460,23 @@ _METADATA_MEDIA = {
 }
 
 
+def has_metadata(name: str, fields: dict, categories) -> bool:
+    """Whether a ROM has this piece of metadata (a name of METADATA_WEIGHTS): a field with a value (a rating
+    above 0) or a medium of its kind."""
+    if name in _METADATA_MEDIA:
+        return bool(_METADATA_MEDIA[name] & set(categories))
+    if name == "rating":
+        try:
+            return float(fields.get(name) or 0) > 0
+        except (TypeError, ValueError):
+            return False
+    return str(fields.get(name) or "").strip() != ""
+
+
 def metadata_score(fields: dict, categories) -> int:
     """The points of one ROM: the weights of the fields with a value and of the media it has."""
-    score = 0
-    for name, weight in METADATA_WEIGHTS.items():
-        if name in _METADATA_MEDIA:
-            present = bool(_METADATA_MEDIA[name] & set(categories))
-        elif name == "rating":
-            present = isinstance(fields.get(name), (int, float)) and fields[name] > 0
-        else:
-            present = str(fields.get(name) or "").strip() != ""
-        score += weight if present else 0
-    return score
+    categories = set(categories)
+    return sum(weight for name, weight in METADATA_WEIGHTS.items() if has_metadata(name, fields, categories))
 
 
 def summary_of(results: list[GroupResult], points=None) -> tuple[int, int, int, int]:

@@ -590,6 +590,8 @@ class GoldenPanel:
         for key, command in (("profile.new", window.new_profile), ("profile.edit", window.edit_profile),
                              ("profile.delete", window.delete_profile), ("profile.export", window.export_profile)):
             ttk.Button(controls, text=tr(key), command=command).pack(side="left", padx=(8, 0))
+        self.back_button = ttk.Button(controls, text=tr("golden.back_button"), command=window.close_golden)
+        self.back_button.pack(side="right")
         self._backend_label = backend_label
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
         tree.heading("#0", text=tr("golden.overview.folder"), anchor="w")
@@ -887,6 +889,17 @@ class ProfileForm:
         size_entry = ttk.Entry(fields, textvariable=self.size, width=10)
         size_entry.grid(row=3, column=1, sticky="w", padx=(12, 0), pady=3)
         entries.append(size_entry)
+        from workbench_profiles import PROFILE_METADATA
+
+        ttk.Label(fields, text=tr("profile.field.metadata")).grid(row=4, column=0, sticky="w", pady=3)
+        wanted = ttk.Frame(fields)
+        wanted.grid(row=4, column=1, sticky="w", padx=(12, 0), pady=3)
+        self.metadata = {}
+        for name in PROFILE_METADATA:
+            self.metadata[name] = tk.BooleanVar(frame, profile is not None and name in profile.metadata)
+            check = ttk.Checkbutton(wanted, text=tr(f"profile.metadata.{name}"), variable=self.metadata[name])
+            check.pack(side="left", padx=(0, 10))
+            entries.append(check)
         for widget in entries:  # what is typed stays text: the window's keys do not act here
             widget.bindtags((str(widget), widget.winfo_class(), "all"))
             widget.bind("<Escape>", lambda _event: window.close_profile_form() or "break")
@@ -945,7 +958,7 @@ class ProfileForm:
 
         return profile_from_form(self.name.get(), self.backends[self.backend.current()], self.platforms.checked,
                                  self.year_from.get(), self.year_to.get(), self.size.get(),
-                                 self.genres.checked)
+                                 self.genres.checked, [name for name, variable in self.metadata.items() if variable.get()])
 
 
 class InfoPanel:
@@ -1177,7 +1190,8 @@ class OverviewPanel:
                              ("overview.scan", self.scan),
                              ("overview.scan_all", window.scan_all), ("overview.merge", window._merge_key),
                              ("overview.rename", window._rename_key),
-                             ("overview.enrich", window._enrich_key), ("golden.button", window.confirm_delete),
+                             ("overview.enrich", window._enrich_key), ("golden.view_button", window._view_golden),
+                             ("golden.button", window.confirm_delete),
                              ("export.button", window._export_key)):
             button = ttk.Button(self.controls, text=tr(key), command=command)
             self.controls.add(button)
@@ -2417,6 +2431,11 @@ class ReviewWindow:
         else:
             self.toggle_report()
 
+    def _view_golden(self) -> None:
+        """The button "Golden copy (g)" in the overview: as g."""
+        if self.golden_panel is None and self._overview_keys_work():
+            self.open_golden()
+
     def open_golden(self) -> None:
         """The golden copy in place of the overview: one row per folder, with where it came from, its game files,
         size, media, gamelist.xml and state; above it the profile chosen."""
@@ -3484,9 +3503,6 @@ class ReviewWindow:
 
         root = self.collection_root
         if root is None or self.overview_panel is None:
-            return
-        if Path(donor).resolve() == root.resolve():
-            messagebox.showinfo(tr("enrich.title"), tr("enrich.same_folder"), parent=self.root)
             return
         try:
             config = self.config_loader()

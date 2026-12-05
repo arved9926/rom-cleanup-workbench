@@ -15,8 +15,9 @@
 """Profiles of the targets: which games of the golden copy go to a device, and where.
 
 A profile names, positively, what it takes: platforms (folders of the golden copy; none named: all),
-the years their consoles came out (from - to), genres (Recalbox's list: a main genre takes its sub genres)
-and a size the whole may reach, filled by rating (best first; no rating or 0 last). All conditions hold
+the years their consoles came out (from - to), genres (Recalbox's list: a main genre takes its sub genres),
+the metadata a game must have (description, picture, video, rating, players: all ticked ones) and a size the
+whole may reach, filled by rating (best first; no rating or 0 last). All conditions hold
 together. A game without the information a condition asks for (no genre, a console of unknown year)
 stays out. The profile's export goes to Targets/<device>/<profile>/ (workbench_export).
 
@@ -77,10 +78,15 @@ class Profile:
     year_to: int | None = None
     genres: list = field(default_factory=list)  # genre numbers; a main genre (0x0100) takes its sub genres
     max_bytes: int | None = None
+    metadata: list = field(default_factory=list)  # of PROFILE_METADATA: a game must have each of them
 
     def rules(self) -> dict:
         return {"platforms": self.platforms, "year_from": self.year_from, "year_to": self.year_to,
-                "genres": self.genres, "max_bytes": self.max_bytes}
+                "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata}
+
+
+# The metadata a profile can ask for, in the order of the form (names of workbench_db.METADATA_WEIGHTS).
+PROFILE_METADATA = ("description", "image", "video", "rating", "players")
 
 
 def name_problem(name: str) -> str | None:
@@ -96,7 +102,7 @@ def name_problem(name: str) -> str | None:
 
 
 def profile_from_form(name: str, backend: str, platforms, year_from: str, year_to: str, size_gb: str,
-                      genres) -> Profile:
+                      genres, metadata=()) -> Profile:
     """The profile as a form (window or terminal) has it filled in: years and size as typed. ValueError with a
     message for the user if a value is wrong."""
     from translations import tr
@@ -118,7 +124,8 @@ def profile_from_form(name: str, backend: str, platforms, year_from: str, year_t
         raise ValueError(tr("profile.size_invalid", value=size_text))
     return Profile(name.strip(), backend, platforms=sorted(platforms, key=str.casefold), year_from=years[0],
                    year_to=years[1], genres=sorted(int(number) for number in genres),
-                   max_bytes=int(size * 1024 ** 3) if size else None)
+                   max_bytes=int(size * 1024 ** 3) if size else None,
+                   metadata=[name for name in PROFILE_METADATA if name in set(metadata)])
 
 
 def genre_items() -> list[tuple[int, int | None]]:
@@ -141,10 +148,11 @@ def load_profiles(root: Path) -> list[Profile]:
     profiles = []
     for name, backend, rules in rows:
         values = json.loads(rules or "{}")
-        profiles.append(Profile(name, backend, **{key: values.get(key) or ([] if key in ("platforms", "genres")
+        profiles.append(Profile(name, backend, **{key: values.get(key) or ([] if key in ("platforms", "genres",
+                                                                                         "metadata")
                                                                           else None)
                                                   for key in ("platforms", "year_from", "year_to", "genres",
-                                                              "max_bytes")}))
+                                                              "max_bytes", "metadata")}))
     return sorted(profiles, key=lambda profile: profile.name.casefold())
 
 
@@ -255,7 +263,7 @@ class Choice:
     size: int
     rating: float | None
     genre: int | None
-    reason: str | None = None  # None: taken; platform, year, genre or size: left out for that
+    reason: str | None = None  # None: taken; platform, year, genre, metadata or size: left out for that
 
 
 @dataclass
@@ -328,7 +336,7 @@ def _referenced(folder: Path, rom: str) -> list[str]:
 
 def select(root: Path, profile: Profile) -> Selection:
     """What the profile takes from the golden copy of the roms folder root (see the module's text)."""
-    from workbench_db import Collection
+    from workbench_db import Collection, has_metadata
     from workbench_export import _golden_info
     from workbench_golden import GAMELIST, MEDIA_FOLDER, golden_folder
     from workbench_platforms import release_year
@@ -383,6 +391,9 @@ def select(root: Path, profile: Profile) -> Selection:
                 choice.reason = "year"
             elif chosen_genres and not genre_matches(choice.genre, chosen_genres):
                 choice.reason = "genre"
+            elif profile.metadata and not all(has_metadata(wanted, item, (item.get("media") or {}).keys())
+                                              for wanted in profile.metadata):
+                choice.reason = "metadata"
             choices.append(choice)
         rest = [relative for relative in own if relative not in claimed
                 and not relative.startswith(f"{MEDIA_FOLDER}/")]
