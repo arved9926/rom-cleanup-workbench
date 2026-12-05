@@ -11892,7 +11892,7 @@ class GoldenPageLookTests(GoldenViewTests):
         window._g_key()
         self.assertEqual(str(window.status_label.cget("style")), "Golden.TLabel")
         self.assertEqual(str(window.title_row.cget("style")), "Golden.TFrame")
-        self.assertEqual(window.status.get(), "2 folder(s) in the golden copy, 3 game file(s)")
+        self.assertEqual(window.status.get(), "2 folder(s) in the golden copy, 3 game(s)")
         tree = window.golden_panel.tree
         self.assertEqual(tree.get_children(), ("*maker*Nintendo", "*total*"))
         self.assertEqual(tree.get_children("*maker*Nintendo"), ("nes", "snes"))  # 1983 before 1990
