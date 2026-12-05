@@ -332,6 +332,25 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
         gamelists.setdefault(name, []).append((folder, entry))
 
 
+def _one_entry_per_file(entries: list[dict]) -> list[dict]:
+    """The entries of a golden folder, one per file: the very same file in two folders of a merge (mame and
+    mame/MAME) brought one each. A real entry goes before an empty one (whose name is only the file name);
+    the other fills what it lacks and adds media of other categories."""
+    groups: dict[str, list[dict]] = {}
+    for entry in entries:
+        groups.setdefault(entry["rom"], []).append(entry)
+    result = []
+    for group in groups.values():
+        group.sort(key=lambda item: bool(item.get("created")))  # stable: otherwise in the order of the folders
+        entry = dict(group[0], media=dict(group[0].get("media") or {}))
+        for other in group[1:]:
+            _fill_from_twin(entry, other)
+            for category, paths in (other.get("media") or {}).items():
+                entry["media"].setdefault(category, paths)
+        result.append(entry)
+    return result
+
+
 def _fill_from_twin(entry: dict, twin: dict) -> None:
     """A marked copy of the game hands over what the kept file's entry lacks; favorite, play count and play
     time take the larger value (as merging two platforms did in 0.24)."""
@@ -339,6 +358,9 @@ def _fill_from_twin(entry: dict, twin: dict) -> None:
 
     if twin.get("kind") != "game":
         return
+    if entry.get("created") and not twin.get("created"):
+        entry["name"] = None  # an empty entry's name is only the file name: the twin's real one counts
+        entry["created"] = 0
     for column in COLUMNS:
         if column in ("favorite", "playcount", "playtime", "last_played"):
             values = [value for value in (entry.get(column), twin.get(column)) if value is not None]
@@ -434,7 +456,8 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
             plan.keys[row.folder] = collection.members_golden_key(row.folder, effective)
     for name, entries in sorted(gamelists.items()):
         path = f"{name}/gamelist.xml"
-        jobs[path] = Job(path, entries[0][0], text=build_gamelist([entry for _folder, entry in entries], None, name))
+        jobs[path] = Job(path, entries[0][0], text=build_gamelist(_one_entry_per_file(
+            [entry for _folder, entry in entries]), None, name))
     _compare(plan, jobs, own_files, built | left_out)
     plan.free = _free_space(golden)
     if plan.free is not None and plan.needed > plan.free:
