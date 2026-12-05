@@ -3462,7 +3462,8 @@ class ReviewWindow:
 
         self._in_background(lambda report: golden_plan(root, config, lambda platform, number, count: report(
             tr("golden.planning", platform=platform, number=number, count=count), number, count), scan=True,
-            scanning=lambda *state: scanning(*state, report)), planned,
+            scanning=lambda *state: scanning(*state, report), comparing=lambda done, total: report(
+                tr("golden.comparing", done=done, total=total), done, total)), planned,
             banner=tr("golden.patience"))
 
     def _enrich_key(self) -> None:

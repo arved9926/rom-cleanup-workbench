@@ -11423,6 +11423,49 @@ class SideFileTests(GoldenViewTests):
         self.assertEqual(panel.tree.set("*total*")["complete"], "7 %")
         self.assertEqual(panel.tree.heading("complete")["text"], "complete")
 
+    def test_f12_compares_folder_by_folder_and_reports_its_progress(self):
+        """Merkliste 19 and 20: one listing per folder, not one question per file; the comparison counts."""
+        import os
+
+        import workbench_golden
+
+        counted = []
+        listed = []  # the folders _Stamps lists (os.walk and others list folders too)
+        real_scandir, real_stamp = os.scandir, workbench_golden._Stamps.stamp
+        inside = []
+
+        def scandir(path):
+            if inside:
+                listed.append(str(path))
+            return real_scandir(path)
+
+        def stamp(self, path):
+            inside.append(1)
+            try:
+                return real_stamp(self, path)
+            finally:
+                inside.pop()
+
+        with mock.patch.object(workbench_golden.os, "scandir", scandir),                 mock.patch.object(workbench_golden._Stamps, "stamp", stamp),                 mock.patch.object(workbench_golden, "_stamp", side_effect=AssertionError("one question per file")):
+            plan = workbench_golden.golden_plan(self.roms, self.config, comparing=lambda done, total: counted.append(
+                (done, total)))
+        self.assertEqual(plan.jobs, [])  # all current, as built in setUp
+        self.assertTrue(plan.current)
+        self.assertEqual(counted[-1][0], counted[-1][1])
+        self.assertTrue(listed)
+        self.assertEqual(len(listed), len(set(listed)))  # each folder once
+
+    def test_a_listing_knows_size_and_time_and_a_missing_folder(self):
+        import workbench_golden
+
+        stamps = workbench_golden._Stamps()
+        game = self.roms / "nes" / "Title (USA).nes"
+        status = game.stat()
+        self.assertEqual(stamps.stamp(game), (status.st_size, status.st_mtime_ns))
+        self.assertIsNone(stamps.stamp(self.roms / "nes" / "Gone.nes"))
+        self.assertIsNone(stamps.stamp(self.roms / "nowhere" / "Gone.nes"))
+        self.assertTrue(stamps.same(game, game))
+
     def test_which_files_are_side_files(self):
         from workbench_gamelist import is_side_file
 
