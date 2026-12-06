@@ -1322,7 +1322,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 13)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 14)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -1597,6 +1597,39 @@ class DistinctGoldenNamesTests(unittest.TestCase):
                    {"rom": "./000593.chd", "name": "Twisted Metal 2"}]
         self.assertEqual(self.names(entries), ["Adventure Island Classic", "Twin", "Twin",
                                                "Twisted Metal 2", "Twisted Metal 2"])
+
+    def test_a_letter_in_front_of_the_file_name_goes(self):
+        """Merkliste 27: a donor sorted by letter named AETHER FIGHTER.NES "A AETHER FIGHTER"."""
+        entries = [{"rom": "./AETHER FIGHTER.NES", "name": "A AETHER FIGHTER"},
+                   {"rom": "./BOX WORLD.NES", "name": "B BOX WORLD"},
+                   {"rom": "./A Boy and His Blob (USA).nes", "name": "A Boy and His Blob"},
+                   {"rom": "./ARCHER.NES", "name": "A ARCHER", "edited": {"name"}},
+                   {"rom": "./Contra (USA).nes", "name": "C Something"}]
+        self.assertEqual(self.names(entries), ["AETHER FIGHTER", "BOX WORLD", "A Boy and His Blob", "A ARCHER",
+                                               "C Something"])
+
+
+class EnrichFromItselfTextTests(unittest.TestCase):
+    """Merkliste 22: the dry run of the collection enriching itself has texts of its own."""
+
+    def test_the_collection_itself_and_another_one(self):
+        from workbench_enrich import EnrichPlan, PlatformPlan
+
+        root = Path("roms")
+        from types import SimpleNamespace
+
+        match = SimpleNamespace(values={"description": "x"}, genreid=None, media=[], replaces=["x"], step=1)
+        mame = PlatformPlan(root / "mame", root / "fbneo", matches=[match], unmatched=0)
+        text = EnrichPlan(root, root, [mame]).message()
+        self.assertTrue(text.startswith("Enrich the collection from itself?"))
+        self.assertIn("a longer description replaces a shorter one", text)
+        self.assertIn("Only the database changes", text)
+        self.assertNotIn("Both collections", text)
+        self.assertNotIn("without a match", text)
+        self.assertIn("mame ← fbneo: 1 game(s)", text)
+        other = EnrichPlan(root, Path("donor"), [])
+        self.assertIn("nothing else is overwritten", other.message())
+        self.assertNotIn("Only empty fields", other.message())
 
 
 class PlatformStateAndQuickScanTests(CollectionDatabaseBase):
@@ -1985,7 +2018,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 13)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 14)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -9072,7 +9105,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 13)
+        self.assertEqual(version, 14)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9090,7 +9123,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 13)
+        self.assertEqual(version, 14)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -11940,6 +11973,72 @@ class ProfilePageTests(GoldenViewTests):
         page.open()  # the game says why
         self.assertIn("not in the profile: platform", window.info_panel.plain_text())
 
+    def test_stars_in_the_form(self):
+        import workbench_profiles
+
+        window = self.page()
+        window.new_profile()
+        window.profile_form.name.set("Good")
+        window.profile_form.stars.set("4")
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showerror") as error:
+            window.save_profile()
+        error.assert_not_called()
+        self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].min_stars, 4)
+        window.edit_profile()
+        self.assertEqual(window.profile_form.stars.get(), "4")
+        window.close_profile_form()
+
+    def test_choosing_a_profile_shows_a_red_line_while_it_works(self):
+        """Merkliste 28: choosing the games reads every gamelist.xml; the window says that it works."""
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("Snes", "batocera", platforms=["snes"]))
+        window = self.page()
+        shown = []
+        original = window._show_banner
+
+        def banner(text, *args):
+            label = original(text, *args)
+            shown.append((text, label))
+            return label
+
+        with mock.patch.object(window, "_show_banner", side_effect=banner):
+            window.choose_profile(0)
+        self.assertEqual([text for text, _label in shown], ["Profile Snes: choosing the games of the golden copy ..."])
+        self.assertFalse(shown[0][1].winfo_exists())  # gone when the work is done
+        self.assertEqual(window.golden_panel.tree.set("snes", "taken"), "1 of 1")
+
+    def test_x_locks_a_game_light_grey_and_k_frees_it(self):
+        """Merkliste 29 in the window: x and k on a folder's games of the golden copy."""
+        import workbench_db
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("All", "batocera"))
+        window = self.page()
+        window.choose_profile(0)
+        self.assertEqual(window.golden_panel.tree.set("nes", "taken"), "2 of 2")
+        window.golden_panel.tree.selection_set("nes")
+        window.golden_panel.open()
+        page = window.info_panel
+        page.tree.selection_set("nes/Title (USA).nes")
+        window.demote_selected()  # x
+        self.assertEqual(list(page.tree.item("nes/Title (USA).nes", "tags")), ["locked"])
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.locked_games(), {"nes/Title (USA).nes"})
+        self.assertIn("locked", window.status.get())
+        window.close_info()  # back to the rows: counted again
+        self.assertEqual(window.golden_panel.tree.set("nes", "taken"), "1 of 2")
+        window.golden_panel.open()
+        page = window.info_panel
+        page.tree.selection_set("nes/Title (USA).nes")
+        page.open()
+        self.assertIn("locked: goes into no export", window.info_panel.plain_text())
+        window.close_info()
+        window.promote_selected()  # k
+        self.assertEqual(list(page.tree.item("nes/Title (USA).nes", "tags")), [])
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.locked_games(), set())
+
 
 class GoldenViewTerminalTests(OverviewTerminalBase):
 
@@ -12158,6 +12257,47 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
         self.assertTrue((target / "roms" / "snes" / "Game (USA).sfc").is_file())
         self.assertFalse((target / "roms" / "nes").exists())
 
+    async def test_x_locks_a_game_and_k_frees_it(self):
+        """Merkliste 29 in the terminal; the profile's figures are counted again on the way back."""
+        import workbench_db
+        import workbench_profiles
+        from textual.widgets import Input
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("All", "batocera"))
+            page = await self.golden_page(app, pilot)
+            await pilot.press("p")
+            await pilot.pause()
+            self.assertEqual(self.taken(page, "nes"), "1 of 1")
+            table = page.query_one("#golden-table")
+            table.move_cursor(row=table.get_row_index("nes"))
+            await pilot.press("enter")
+            await pilot.pause()
+            games = app.screen
+            self.assertIsInstance(games, self.tui.GoldenScreen)
+            await pilot.press("x")
+            await pilot.pause()
+            with workbench_db.Collection(self.roms) as collection:
+                self.assertEqual(collection.locked_games(), {"nes/Title (USA).nes"})
+            self.assertTrue(games.selected().locked)
+            await pilot.press("escape")
+            await self.settle(app, pilot)
+            self.assertIs(app.screen, page)
+            self.assertEqual(self.taken(page, "nes"), "0 of 1")
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("k")
+            await pilot.pause()
+            with workbench_db.Collection(self.roms) as collection:
+                self.assertEqual(collection.locked_games(), set())
+            await pilot.press("e")  # the form has the stars as well
+            await pilot.press("escape")
+            await pilot.pause()
+            await pilot.press("e")
+            await pilot.pause()
+            self.assertEqual(app.screen.query_one("#profile-stars", Input).value, "")
+
 
 class FrontendHelperFileTests(OverviewWindowBase):
     """Merkliste 11: Scan_for_new_games.alg (Batocera, Knulli) is no game, but stays in the golden copy."""
@@ -12325,3 +12465,61 @@ class TargetProfileTests(OverviewWindowBase):
         self.assertTrue((base / "roms" / "nes" / "Contra (USA).nes").is_file())
         self.assertFalse((base / "roms" / "psx" / "Tekken (USA).bin").exists())
         self.assertTrue((base / "roms" / "psx" / "mine.txt").is_file())  # what it did not write stays
+
+    def test_at_least_so_many_stars(self):
+        """Merkliste 30: the rating 0 to 1 is 0 to 5 stars; no rating is no star."""
+        import workbench_profiles
+
+        taken, selection = self.taken(min_stars=4.5)
+        self.assertEqual(taken, ["nes/Zelda (USA).nes", "psx/Tekken (USA).cue"])  # 0.9 and 1.0
+        reasons = {choice.rom: choice.reason for choice in selection.choices}
+        self.assertEqual((reasons["Contra (USA).nes"], reasons["Unrated (USA).nes"], reasons["F-Zero (USA).sfc"]),
+                         ("rating", "rating", "rating"))
+        self.assertEqual(self.taken(min_stars=4)[0], ["nes/Contra (USA).nes", "nes/Zelda (USA).nes",
+                                                     "psx/Tekken (USA).cue"])
+        profile = workbench_profiles.profile_from_form("Good", "batocera", [], "", "", "", [], [], "3,5")
+        self.assertEqual(profile.min_stars, 3.5)
+        workbench_profiles.save_profile(self.roms, profile)
+        self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].min_stars, 3.5)
+        for wrong in ("6", "0", "many"):
+            with self.assertRaises(ValueError):
+                workbench_profiles.profile_from_form("Good", "batocera", [], "", "", "", [], [], wrong)
+
+    def test_a_locked_game_goes_into_no_export_and_leaves_an_earlier_one(self):
+        """Merkliste 29: locked by hand on the golden copy's page; it stays in the golden copy."""
+        import workbench_export
+        import workbench_golden
+        import workbench_profiles
+
+        whole = workbench_export.export_plan(self.roms, "batocera", self.config)
+        workbench_export.run_export(whole)
+        shooters = workbench_profiles.Profile("Shooters", "batocera", genres=[0x0104])
+        workbench_export.run_export(workbench_export.export_plan(self.roms, "batocera", self.config, profile=shooters))
+        exported = whole.target / "nes" / "Contra (USA).nes"
+        in_profile = self.repository.folder / "Targets" / "Batocera" / "Shooters" / "roms" / "nes" / "Contra (USA).nes"
+        self.assertTrue(exported.is_file() and in_profile.is_file())
+
+        page = workbench_golden.golden_page(self.roms, "nes")
+        contra = next(game for game in page.games if game.file == "Contra (USA).nes")
+        self.assertTrue(workbench_golden.lock_game(self.roms, contra, True))
+        self.assertFalse(workbench_golden.lock_game(self.roms, contra, True))  # already locked
+        self.assertTrue(next(game for game in workbench_golden.golden_page(self.roms, "nes").games
+                             if game.file == "Contra (USA).nes").locked)
+        taken, selection = self.taken()
+        self.assertNotIn("nes/Contra (USA).nes", taken)
+        self.assertEqual({choice.rom: choice.reason for choice in selection.choices}["Contra (USA).nes"], "locked")
+
+        plan = workbench_export.export_plan(self.roms, "batocera", self.config)
+        self.assertIn(exported, plan.deletions)
+        self.assertNotIn("Contra (USA).nes", plan.message().split("no longer")[0].split("\n")[0])
+        workbench_export.run_export(plan)
+        self.assertFalse(exported.exists())
+        self.assertTrue((whole.target / "nes" / "Zelda (USA).nes").is_file())
+        self.assertNotIn("Contra", (whole.target / "nes" / "gamelist.xml").read_text(encoding="utf-8"))
+        workbench_export.run_export(workbench_export.export_plan(self.roms, "batocera", self.config, profile=shooters))
+        self.assertFalse(in_profile.exists())
+        self.assertTrue((self.repository.folder / "Golden Copy" / "nes" / "Contra (USA).nes").is_file())
+
+        workbench_golden.lock_game(self.roms, contra, False)  # free again: the next export brings it back
+        workbench_export.run_export(workbench_export.export_plan(self.roms, "batocera", self.config))
+        self.assertTrue(exported.is_file())

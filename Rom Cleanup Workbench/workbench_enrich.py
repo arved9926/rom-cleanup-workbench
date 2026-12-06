@@ -178,8 +178,10 @@ class EnrichPlan:
 
     def message(self) -> str:
         """The dry run: per platform what would be filled, the matches by name to look at, what is left out."""
-        lines = [tr("enrich.question", donor=self.donor, games=self.games(), fields=self.fields(), media=self.media())]
-        if Path(self.donor) == Path(self.root):
+        within = Path(self.donor) == Path(self.root)  # the collection itself (its arcade folders, Merkliste 22)
+        lines = [tr("enrich.question_within" if within else "enrich.question", donor=self.donor, games=self.games(),
+                    fields=self.fields(), media=self.media())]
+        if within:
             lines.append(tr("enrich.within"))
         if self.longer():
             lines.append(tr("enrich.longer", count=self.longer()))
@@ -194,6 +196,10 @@ class EnrichPlan:
                 empty.append(platform.name)  # one line for all of these, at the end
                 continue
             steps = platform.steps()
+            if within:  # only the same content counts, and there is no other collection's entries to miss
+                lines.append(tr("enrich.platform_within", platform=platform.name, donor=platform.donor_name,
+                                games=len(platform.matches)))
+                continue
             lines.append(tr("enrich.platform", platform=platform.name, donor=platform.donor_name,
                             games=len(platform.matches), content=steps[1], file_name=steps[2], name=steps[3],
                             unmatched=platform.unmatched))

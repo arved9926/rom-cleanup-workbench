@@ -1420,20 +1420,27 @@ class InfoScreen(Screen):
             self.dismiss("edit")
 
 
+LOCKED_STYLE = "italic #b0b0b0"  # a game of the golden copy locked by hand (Merkliste 29): light grey
+
+
 class GoldenScreen(Screen):
     """Enter on a folder of the golden copy: its folder's fields above, its games below in columns (name, media,
     description, size, rating, players, year); a click on a heading sorts by it, a second one the other way round.
-    Enter shows a game; g, q or Esc go back to the folders, o opens the folder."""
+    Enter shows a game; x locks it (no export takes it), k frees it; g, q or Esc go back to the folders, o opens
+    the folder."""
 
     BINDINGS = [Binding("escape,q,Q,g,G", "close", show=False), Binding("o,O", "open_folder", show=False),
                 Binding("enter", "open", show=False, priority=True),
+                Binding("x,X", "lock", show=False), Binding("k,K", "unlock", show=False),
                 Binding("f1,question_mark", "show_keys", show=False)]
     COLUMNS = ("name", "media", "desc", "size", "rating", "players", "year")
     _FIRST_DOWN = ("media", "desc", "size", "rating", "players")  # the most or best first; name and year ascending
     FOLDER = "*folder*"  # + the folder's name: its heading row, if a platform has several
 
-    def __init__(self, page, golden):
+    def __init__(self, page, golden, root=None):
         super().__init__()
+        self.root_folder = root  # the roms folder: x and k store the locks in its database
+        self.changed = False  # a game was locked or freed: the profile's figures are counted again
         self.page = page
         self.folder = page.folder
         self.golden = golden
@@ -1505,7 +1512,7 @@ class GoldenScreen(Screen):
             for game in games:
                 if several and game.folder != folder:
                     continue
-                style = "#888888" if game.reason else ""
+                style = LOCKED_STYLE if game.locked else "#888888" if game.reason else ""
                 facts = game.facts(ascii_only)
                 cells = {"name": ("  " if several else "") + game.name,
                          "media": str(game.media_count) if game.media_count else "-",
@@ -1558,7 +1565,25 @@ class GoldenScreen(Screen):
         self.app.push_screen(GoldenGameScreen(title, subtitle, blocks, self.folder))
 
     def action_close(self) -> None:
-        self.dismiss(None)
+        self.dismiss(self.changed)
+
+    def action_lock(self) -> None:
+        self._lock(True)
+
+    def action_unlock(self) -> None:
+        self._lock(False)
+
+    def _lock(self, locked: bool) -> None:
+        """x locks the highlighted game (Merkliste 29), k frees it; light grey while it is locked."""
+        from workbench_golden import lock_game
+
+        game = self.selected()
+        if game is None or self.root_folder is None:
+            return
+        if lock_game(self.root_folder, game, locked):
+            self.changed = True
+            self.fill()
+        self.app.notify(tr("golden.locked" if locked else "golden.unlocked", name=game.name), timeout=3)
 
     def action_show_keys(self) -> None:
         self.app.push_screen(KeysScreen("game", True))
@@ -1634,9 +1659,7 @@ class GoldenOverviewScreen(Screen):
             yield Button(tr("golden.back_button"), id="golden-back", compact=True)
         yield Static("", id="golden-summary")
         yield Static(tr("profile.hint"), id="golden-profile-hint", markup=False)
-        rows = list(self.rows.values())
-        yield Static(tr("golden.overview.status", folders=len(rows), files=sum(row.games for row in rows))
-                     if rows else tr("golden.overview.empty"), id="status", classes="golden-bar", markup=False)
+        yield Static(self._status_text(), id="status", classes="golden-bar", markup=False)
 
     def on_mount(self) -> None:
         self.fill()
@@ -1744,12 +1767,32 @@ class GoldenOverviewScreen(Screen):
         return self.rows.get(key)
 
     def choose_profile(self, index: int | None) -> None:
-        """The profile at index (None: the whole golden copy): the rows show what it takes."""
+        """The profile at index (None: the whole golden copy): the rows show what it takes. Choosing the games
+        reads every gamelist.xml of the golden copy: a red line says so meanwhile (Merkliste 28)."""
         from workbench_profiles import select
 
         self.profile = self.profiles[index] if index is not None and index < len(self.profiles) else None
-        self.selection = select(self.root_folder, self.profile) if self.profile is not None else None
-        self.fill()
+        if self.profile is None:
+            self.selection = None
+            self.fill()
+            return
+        profile = self.profile
+        status = self.query_one("#status", Static)
+        status.update(Text(tr("profile.working", name=profile.name), style="bold white on #b00020"))
+
+        def work() -> None:
+            try:
+                self.selection = select(self.root_folder, profile)
+                self.fill()
+            finally:
+                status.update(self._status_text())
+
+        self.call_after_refresh(work)
+
+    def _status_text(self) -> str:
+        rows = list(self.rows.values())
+        return (tr("golden.overview.status", folders=len(rows), files=sum(row.games for row in rows))
+                if rows else tr("golden.overview.empty"))
 
     def _reload(self, name: str | None) -> None:
         from workbench_profiles import load_profiles
@@ -1819,7 +1862,12 @@ class GoldenOverviewScreen(Screen):
         if row is None:
             return
         page = golden_page(self.root_folder, row.platform, row.state, self.selection)
-        self.app.push_screen(GoldenScreen(page, self.golden))
+
+        def back(changed) -> None:  # a game locked or freed: what the profile takes is counted again
+            if changed and self.profile is not None:
+                self.choose_profile(self.profiles.index(self.profile))
+
+        self.app.push_screen(GoldenScreen(page, self.golden, self.root_folder), back)
 
     def action_open_folder(self) -> None:
         from workbench_golden import open_in_file_manager
@@ -1877,6 +1925,10 @@ class ProfileScreen(Screen):
                 yield Static(tr("profile.field.size"), classes="profile-label", markup=False)
                 yield Input(f"{size:g}" if size else "", id="profile-size", classes="profile-short", compact=True)
             with Horizontal(classes="edit-row"):
+                yield Static(tr("profile.field.stars"), classes="profile-label", markup=False)
+                yield Input(f"{profile.min_stars:g}" if profile is not None and profile.min_stars else "",
+                            id="profile-stars", classes="profile-short", compact=True)
+            with Horizontal(classes="edit-row"):
                 from textual.widgets import Checkbox
                 from workbench_profiles import PROFILE_METADATA
 
@@ -1920,7 +1972,8 @@ class ProfileScreen(Screen):
                 self.query_one("#profile-platforms", SelectionList).selected,
                 self.query_one("#profile-year-from", Input).value, self.query_one("#profile-year-to", Input).value,
                 self.query_one("#profile-size", Input).value, self.query_one("#profile-genres", SelectionList).selected,
-                [name for name in PROFILE_METADATA if self.query_one(f"#profile-metadata-{name}").value])
+                [name for name in PROFILE_METADATA if self.query_one(f"#profile-metadata-{name}").value],
+                self.query_one("#profile-stars", Input).value)
             save_profile(self.root_folder, profile, old_name=self.profile.name if self.profile is not None else None)
         except (OSError, ValueError) as error:
             self.app.show_message("error", tr("profile.label").rstrip(": "), str(error))

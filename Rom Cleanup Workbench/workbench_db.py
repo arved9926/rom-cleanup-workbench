@@ -42,12 +42,13 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 13  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 14  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
 # 9: platforms.system; 10: golden_files, golden_platforms (the golden copy);
 # 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection);
 # 12: platforms.apart (a folder of a system that stays a platform of its own, taken back with j);
-# 13: profiles (what a target's profile takes from the golden copy, workbench_profiles)
+# 13: profiles (what a target's profile takes from the golden copy, workbench_profiles);
+# 14: locked_games (games of the golden copy that go to no target)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -162,6 +163,11 @@ CREATE TABLE IF NOT EXISTS profiles (
     name TEXT PRIMARY KEY,
     backend TEXT NOT NULL,
     rules_json TEXT NOT NULL
+);
+-- A game of the golden copy locked by hand (Merkliste 29): its path there ("nes/Contra (USA).nes"). It stays in
+-- the golden copy, but no export takes it.
+CREATE TABLE IF NOT EXISTS locked_games (
+    path TEXT PRIMARY KEY
 );
 """
 
@@ -425,6 +431,9 @@ class Collection:
         if version < 13:  # the profiles of the targets: the table was created above
             with self._db:
                 self._db.execute("UPDATE schema_info SET version = 13")
+        if version < 14:  # the locked games: the table was created above
+            with self._db:
+                self._db.execute("UPDATE schema_info SET version = 14")
 
     def close(self) -> None:
         self._db.close()
@@ -1093,6 +1102,17 @@ class Collection:
         """The golden copy's own files: path -> (platform folder, source, size, mtime_ns)."""
         return {row[0]: tuple(row[1:]) for row in self._db.execute(
             "SELECT path, folder, source, size, mtime_ns FROM golden_files")}
+
+    def locked_games(self) -> set[str]:
+        """The games of the golden copy locked by hand: their paths there ("nes/Contra (USA).nes")."""
+        return {path for (path,) in self._db.execute("SELECT path FROM locked_games")}
+
+    def set_locked(self, path: str, locked: bool) -> None:
+        with self._db:
+            if locked:
+                self._db.execute("INSERT OR IGNORE INTO locked_games (path) VALUES (?)", (path,))
+            else:
+                self._db.execute("DELETE FROM locked_games WHERE path = ?", (path,))
 
     def set_golden_file(self, path: str, folder: str, source: str, size: int | None, mtime_ns: int | None) -> None:
         with self._db:

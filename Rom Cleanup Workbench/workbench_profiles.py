@@ -16,9 +16,9 @@
 
 A profile names, positively, what it takes: platforms (folders of the golden copy; none named: all),
 the years their consoles came out (from - to), genres (Recalbox's list: a main genre takes its sub genres),
-the metadata a game must have (description, picture, video, rating, players: all ticked ones) and a size the
-whole may reach, filled by rating (best first; no rating or 0 last). All conditions hold
-together. A game without the information a condition asks for (no genre, a console of unknown year)
+the metadata a game must have (description, picture, video, rating, players: all ticked ones), the stars a
+game must have at least (Merkliste 30) and a size the whole may reach, filled by rating (best first; no rating or
+0 last). All conditions hold together. A game locked by hand (Merkliste 29) goes into no profile. A game without the information a condition asks for (no genre, a console of unknown year)
 stays out. The profile's export goes to Targets/<device>/<profile>/ (workbench_export).
 
 The selection reads the golden copy as it is: the database's list of its files and its gamelist.xml files.
@@ -79,10 +79,12 @@ class Profile:
     genres: list = field(default_factory=list)  # genre numbers; a main genre (0x0100) takes its sub genres
     max_bytes: int | None = None
     metadata: list = field(default_factory=list)  # of PROFILE_METADATA: a game must have each of them
+    min_stars: float | None = None  # stars a game must have at least (0.5 to 5; the rating 0 to 1 is 0 to 5 stars)
 
     def rules(self) -> dict:
         return {"platforms": self.platforms, "year_from": self.year_from, "year_to": self.year_to,
-                "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata}
+                "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata,
+                "min_stars": self.min_stars}
 
 
 # The metadata a profile can ask for, in the order of the form (names of workbench_db.METADATA_WEIGHTS).
@@ -102,7 +104,7 @@ def name_problem(name: str) -> str | None:
 
 
 def profile_from_form(name: str, backend: str, platforms, year_from: str, year_to: str, size_gb: str,
-                      genres, metadata=()) -> Profile:
+                      genres, metadata=(), stars: str = "") -> Profile:
     """The profile as a form (window or terminal) has it filled in: years and size as typed. ValueError with a
     message for the user if a value is wrong."""
     from translations import tr
@@ -122,10 +124,17 @@ def profile_from_form(name: str, backend: str, platforms, year_from: str, year_t
         raise ValueError(tr("profile.size_invalid", value=size_text)) from None
     if size is not None and size <= 0:
         raise ValueError(tr("profile.size_invalid", value=size_text))
+    stars_text = stars.strip().replace(",", ".")
+    try:
+        min_stars = float(stars_text) if stars_text else None
+    except ValueError:
+        raise ValueError(tr("profile.stars_invalid", value=stars_text)) from None
+    if min_stars is not None and not 0 < min_stars <= 5:
+        raise ValueError(tr("profile.stars_invalid", value=stars_text))
     return Profile(name.strip(), backend, platforms=sorted(platforms, key=str.casefold), year_from=years[0],
                    year_to=years[1], genres=sorted(int(number) for number in genres),
                    max_bytes=int(size * 1024 ** 3) if size else None,
-                   metadata=[name for name in PROFILE_METADATA if name in set(metadata)])
+                   metadata=[name for name in PROFILE_METADATA if name in set(metadata)], min_stars=min_stars)
 
 
 def genre_items() -> list[tuple[int, int | None]]:
@@ -152,7 +161,7 @@ def load_profiles(root: Path) -> list[Profile]:
                                                                                          "metadata")
                                                                           else None)
                                                   for key in ("platforms", "year_from", "year_to", "genres",
-                                                              "max_bytes", "metadata")}))
+                                                              "max_bytes", "metadata", "min_stars")}))
     return sorted(profiles, key=lambda profile: profile.name.casefold())
 
 
@@ -263,7 +272,7 @@ class Choice:
     size: int
     rating: float | None
     genre: int | None
-    reason: str | None = None  # None: taken; platform, year, genre, metadata or size: left out for that
+    reason: str | None = None  # None: taken; locked, platform, year, genre, metadata, rating or size: left out
 
 
 @dataclass
@@ -344,6 +353,7 @@ def select(root: Path, profile: Profile) -> Selection:
     golden = golden_folder(Path(root))
     with Collection(root) as collection:
         files = collection.golden_files()
+        locked = collection.locked_games()
     sizes: dict[str, dict[str, int]] = {}
     for path, (_folder, source, size, _mtime) in files.items():
         name, _, relative = path.partition("/")
@@ -383,7 +393,9 @@ def select(root: Path, profile: Profile) -> Selection:
             choice = Choice(name, rom, game_files, sorted(set(media)),
                             sum(own[relative] for relative in game_files) + sum(own[path] for path in set(media)),
                             rating or None, genre_number(item))
-            if platforms and name.casefold() not in platforms:
+            if f"{name}/{rom}" in locked:
+                choice.reason = "locked"
+            elif platforms and name.casefold() not in platforms:
                 choice.reason = "platform"
             elif (profile.year_from or profile.year_to) and (
                     year is None or (profile.year_from and year < profile.year_from)
@@ -394,6 +406,8 @@ def select(root: Path, profile: Profile) -> Selection:
             elif profile.metadata and not all(has_metadata(wanted, item, (item.get("media") or {}).keys())
                                               for wanted in profile.metadata):
                 choice.reason = "metadata"
+            elif profile.min_stars and (choice.rating or 0) * 5 < profile.min_stars - 1e-6:
+                choice.reason = "rating"
             choices.append(choice)
         rest = [relative for relative in own if relative not in claimed
                 and not relative.startswith(f"{MEDIA_FOLDER}/")]
@@ -412,3 +426,18 @@ def select(root: Path, profile: Profile) -> Selection:
             used += cost
             opened.add(choice.folder)
     return selection
+
+
+def locked_files(root: Path) -> dict[str, set]:
+    """folder of the golden copy -> the files of its games locked by hand (a .cue with its .bin), for the export
+    of the whole golden copy: they stay out, and a copy an earlier export put there goes."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        if not collection.locked_games():
+            return {}
+    found: dict[str, set] = {}
+    for choice in select(root, Profile("", "")).choices:
+        if choice.reason == "locked":
+            found.setdefault(choice.folder, set()).update(choice.files)
+    return found
