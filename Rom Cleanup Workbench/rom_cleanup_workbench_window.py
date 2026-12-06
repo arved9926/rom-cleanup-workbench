@@ -63,6 +63,7 @@ _GOLDEN_STYLE = "Golden.TLabel"  # the title and status bar on the golden copy's
 _GOLDEN_FRAME_STYLE = "Golden.TFrame"
 _APP_NAME = "Rom Cleanup Workbench"
 _LINE_COLOR = "#888888"
+_LOCKED_TEXT = "#b0b0b0"  # light grey: a game of the golden copy locked by hand (Merkliste 29)
 _CHANGED_TEXT = "#e3b341"  # yellow: a platform that changed since its last scan
 # The list has no real dividing lines, so each line is a row of its own.
 _LINE_TEXT = "─" * 400
@@ -730,6 +731,7 @@ class GoldenGamesPanel:
         self.golden = golden
         self.games = {f"{game.folder}/{game.file}": game for game in page.games}
         self.sort_column, self.sort_descending = "name", False
+        self.changed = False  # a game was locked or freed: the profile's figures are counted again
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(2, weight=1)
@@ -755,6 +757,10 @@ class GoldenGamesPanel:
             tree.column(column, width=width, anchor=anchor, stretch=False)
         tree.tag_configure("folder", font=window.bold_font, foreground=_CHANGED_TEXT)
         tree.tag_configure("out", foreground=_LINE_COLOR)  # the chosen profile leaves it out
+        italic = tkfont.Font(**font.actual())
+        italic.configure(slant="italic")
+        self._italic = italic  # kept: Tk forgets a font nobody holds
+        tree.tag_configure("locked", foreground=_LOCKED_TEXT, font=italic)  # locked by hand (Merkliste 29)
         tree.grid(row=2, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         scrollbar.grid(row=2, column=1, sticky="ns")
@@ -800,7 +806,8 @@ class GoldenGamesPanel:
         for game in games:
             facts = game.facts()
             item = f"{game.folder}/{game.file}"
-            tree.insert(parents.get(game.folder, ""), "end", item, text=game.name, tags=("out",) if game.reason else (),
+            tags = ("locked",) if game.locked else ("out",) if game.reason else ()
+            tree.insert(parents.get(game.folder, ""), "end", item, text=game.name, tags=tags,
                         values=(_count(game.media_count) if game.media_count else "–", "✓" if game.described else "",
                                 format_kb(game.size) + _CELL_GAP, facts["rating"] + _CELL_GAP, facts["players"],
                                 facts["year"] + _CELL_GAP))
@@ -828,6 +835,18 @@ class GoldenGamesPanel:
     def selected(self):
         selection = self.tree.selection()
         return self.games.get(selection[0]) if selection else None
+
+    def lock(self, locked: bool) -> None:
+        """x locks the chosen game (no export takes it, Merkliste 29), k frees it again."""
+        from workbench_golden import lock_game
+
+        game = self.selected()
+        if game is None:
+            return
+        if lock_game(self.window.collection_root, game, locked):
+            self.changed = True
+            self.show()
+        self.window.status.set(tr("golden.locked" if locked else "golden.unlocked", name=game.name))
 
     def _double_click(self, event) -> str | None:
         if self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
@@ -871,6 +890,7 @@ class ProfileForm:
         self.year_to = tk.StringVar(frame, str(profile.year_to) if profile is not None and profile.year_to else "")
         size = profile.max_bytes / 1024 ** 3 if profile is not None and profile.max_bytes else None
         self.size = tk.StringVar(frame, f"{size:g}" if size else "")
+        self.stars = tk.StringVar(frame, f"{profile.min_stars:g}" if profile is not None and profile.min_stars else "")
         entries = []
         for row, (label, widget) in enumerate((
                 ("profile.field.name", ttk.Entry(fields, textvariable=self.name, width=32)),
@@ -889,11 +909,15 @@ class ProfileForm:
         size_entry = ttk.Entry(fields, textvariable=self.size, width=10)
         size_entry.grid(row=3, column=1, sticky="w", padx=(12, 0), pady=3)
         entries.append(size_entry)
+        ttk.Label(fields, text=tr("profile.field.stars")).grid(row=4, column=0, sticky="w", pady=3)
+        stars_entry = ttk.Entry(fields, textvariable=self.stars, width=10)
+        stars_entry.grid(row=4, column=1, sticky="w", padx=(12, 0), pady=3)
+        entries.append(stars_entry)
         from workbench_profiles import PROFILE_METADATA
 
-        ttk.Label(fields, text=tr("profile.field.metadata")).grid(row=4, column=0, sticky="w", pady=3)
+        ttk.Label(fields, text=tr("profile.field.metadata")).grid(row=5, column=0, sticky="w", pady=3)
         wanted = ttk.Frame(fields)
-        wanted.grid(row=4, column=1, sticky="w", padx=(12, 0), pady=3)
+        wanted.grid(row=5, column=1, sticky="w", padx=(12, 0), pady=3)
         self.metadata = {}
         for name in PROFILE_METADATA:
             self.metadata[name] = tk.BooleanVar(frame, profile is not None and name in profile.metadata)
@@ -958,7 +982,8 @@ class ProfileForm:
 
         return profile_from_form(self.name.get(), self.backends[self.backend.current()], self.platforms.checked,
                                  self.year_from.get(), self.year_to.get(), self.size.get(),
-                                 self.genres.checked, [name for name, variable in self.metadata.items() if variable.get()])
+                                 self.genres.checked, [name for name, variable in self.metadata.items() if variable.get()],
+                                 self.stars.get())
 
 
 class InfoPanel:
@@ -2472,7 +2497,9 @@ class ReviewWindow:
             return
         panel.profile = panel.profiles[index] if index is not None and index < len(panel.profiles) else None
         profile, root = panel.profile, self.collection_root
-        selection = self._wait_for(lambda: select(root, profile)) if profile is not None else None
+        selection = None
+        if profile is not None:  # reads every gamelist.xml of the golden copy: a red line says so (Merkliste 28)
+            selection = self._wait_with_banner(tr("profile.working", name=profile.name), lambda: select(root, profile))
         panel.fill_choice()
         panel.show(selection)
         panel.tree.focus_set()
@@ -2864,6 +2891,7 @@ class ReviewWindow:
             return
         back = self.info_panel.back if self.info_panel.kind == "golden_game" else None
         golden = self.info_panel.kind == "golden"
+        changed = golden and getattr(self.info_panel, "changed", False)
         self.info_panel.frame.destroy()
         self.info_panel = back
         if back is not None:  # a game of the golden copy: back to its platform's games
@@ -2874,6 +2902,9 @@ class ReviewWindow:
         if golden and self.golden_panel is not None:  # back to the golden copy's rows it lay on
             self.golden_panel.frame.pack(fill="both", expand=True)
             self._refresh_locks()
+            panel = self.golden_panel
+            if changed and panel.profile in panel.profiles:  # a game locked or freed: counted again
+                self.choose_profile(panel.profiles.index(panel.profile))
             self.golden_panel.tree.focus_set()
             return
         if golden and self.overview_panel is not None:  # back to the overview it lay on
@@ -3284,10 +3315,21 @@ class ReviewWindow:
             self._update_status()
 
     def demote_selected(self) -> None:
+        if self._golden_games_page():
+            self.info_panel.lock(True)
+            return
         self._move_selected("demote")
 
     def promote_selected(self) -> None:
+        if self._golden_games_page():
+            self.info_panel.lock(False)
+            return
         self._move_selected("promote")
+
+    def _golden_games_page(self) -> bool:
+        """The games of a folder of the golden copy are shown: x and k lock and free a game there."""
+        return (self.info_panel is not None and self.info_panel.kind == "golden" and not self._questions
+                and self._busy is None)
 
     def confirm_delete(self) -> None:
         """F12 and Clean up...: the golden copy of the game repository is brought up to date, after one
@@ -3347,6 +3389,23 @@ class ReviewWindow:
         if "error" in outcome:
             raise outcome["error"]
         return outcome.get("value")
+
+    def _wait_with_banner(self, text: str, work):
+        """_wait_for with a red line across the top and the moving bar in the status row: the work may take a
+        while, and the window shows that it is busy."""
+        banner = self._show_banner(text)
+        bar = self.bottom_progress
+        bar.configure(mode="indeterminate", value=0, maximum=100)
+        bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
+        bar.lift()
+        bar.start(15)
+        self.root.update_idletasks()
+        try:
+            return self._wait_for(work)
+        finally:
+            bar.stop()
+            bar.place_forget()
+            banner.destroy()
 
     def _show_banner(self, text: str, background: str = "#b00020", foreground: str = "white"):
         """A line across the top of the middle, above the overview and covering nothing: red for long work

@@ -99,7 +99,8 @@ class ExportPlan:
     free: int | None = None  # bytes free on the drive of the target
     profile: str | None = None  # the profile exported (workbench_profiles); None: the whole golden copy
     wanted: set = field(default_factory=set)  # every file this export puts in place (written or already there)
-    deletions: list = field(default_factory=list)  # files an earlier export of the profile wrote, no longer taken
+    deletions: list = field(default_factory=list)  # files an earlier export wrote that are no longer taken (a
+    # profile's: all it no longer takes; the whole golden copy's: the games locked since)
 
     @property
     def files(self) -> int:
@@ -252,11 +253,16 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None) -
     root = Path(root)
     golden = golden_folder(root)
     chosen = None
+    locked: dict[str, set] = {}  # the whole golden copy: the games locked by hand stay out (Merkliste 29)
     if profile is not None:
         from workbench_profiles import select
 
         backend = profile.backend
         chosen = select(root, profile).files() if golden is not None else {}
+    elif golden is not None:
+        from workbench_profiles import locked_files
+
+        locked = locked_files(root)
     target = target_folder(root, backend, profile.name if profile is not None else None)
     plan = ExportPlan(golden or root, backend, target or root, [], [])
     plan.profile = profile.name if profile is not None else None
@@ -293,6 +299,10 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None) -
         taken = planned.setdefault(name.casefold(), {})
         for relative in _game_files(source_dir):
             if chosen is not None and relative not in chosen[folder]:
+                continue
+            if relative in locked.get(folder, ()):
+                if (target / name / relative).is_file():
+                    plan.deletions.append(target / name / relative)  # an earlier export put it there
                 continue
             destination = relative
             owner = taken.get(relative.casefold())

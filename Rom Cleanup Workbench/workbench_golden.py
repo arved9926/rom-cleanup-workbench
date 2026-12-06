@@ -392,17 +392,29 @@ def _distinct_names(entries: list[dict], folder: str = "") -> list[dict]:
     "Destiny of an Emperor"; then "Angry Bird 3" and "Destiny of an Emperor - Rise of Lu Bu V2" tell them apart.
     A name edited by hand stays, and so does one the file name agrees with apart from punctuation ("Shinobi III :
     Return of the Ninja Master" for Shinobi III - Return of the Ninja Master.zip); a file name of only digits
-    (000592.chd, a disc) says nothing. Not in arcade folders: there a file name is a short name (matrim.zip)."""
+    (000592.chd, a disc) says nothing. Not in arcade folders: there a file name is a short name (matrim.zip).
+
+    Before that, a name that is the file's own name behind its first letter ("A AETHER FIGHTER" for AETHER
+    FIGHTER.NES, from a gamelist sorted by letter) loses the letter (Merkliste 27), unless edited by hand."""
     from rom_cleanup_workbench import game_key
 
     from workbench_enrich import is_arcade_folder
     from workbench_gamelist import title_of
 
-    if folder and is_arcade_folder(folder):
-        return entries
-
     def plain(text: str) -> str:
         return re.sub(r"[^\w]", "", game_key(text))
+
+    for entry in entries:
+        name = entry.get("name") or ""
+        match = re.fullmatch(r"(\w) +(.+)", name.strip())
+        if match is None or "name" in (entry.get("edited") or set()):
+            continue
+        title = title_of(PurePosixPath(entry.get("rom") or "").name)
+        if (title[:1].casefold() == match.group(1).casefold() and plain(match.group(2))
+                and plain(match.group(2)) == plain(title)):
+            entry["name"] = match.group(2)
+    if folder and is_arcade_folder(folder):
+        return entries
 
     by_name: dict[str, list[dict]] = {}
     for entry in entries:
@@ -859,6 +871,12 @@ class GoldenGame:
     info: dict = field(default_factory=dict)  # name, description, rating, ... as workbench_gamelist.FIELDS
     media: dict = field(default_factory=dict)  # category -> [paths in its gamelist entry]
     reason: str | None = None  # why the chosen profile leaves it out
+    locked: bool = False  # locked by hand: no export takes it (Merkliste 29)
+
+    @property
+    def path(self) -> str:
+        """Its path in the golden copy, as the database keeps it: "nes/Contra (USA).nes"."""
+        return f"{self.folder}/{self.file}"
 
     @property
     def name(self) -> str:
@@ -975,6 +993,7 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
         members = set(collection.members(platform))
         members |= {key for key, target in collection.merges().items() if target in members}  # its subfolders
         files = {path: values for path, values in collection.golden_files().items() if values[0] in members}
+        locked = collection.locked_games()
     names = sorted({path.split("/", 1)[0] for path in files}, key=str.casefold)
     if golden is None or not names:
         return GoldenPage(title, "", [("note", tr("golden.view.none", platform=platform))], None)
@@ -1014,9 +1033,27 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
             relative = path.split("/", 1)[1]
             info, game_media = (entries or {}).get(relative, ({}, {}))
             games.append(GoldenGame(name, relative, source_folder, source, file_size or 0, info, game_media,
-                                    left_out.get((name, relative))))
+                                    left_out.get((name, relative)), path in locked))
     subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)
     return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"))
+
+
+def lock_game(root: Path, game: GoldenGame, locked: bool) -> bool:
+    """x or k on a game of the golden copy's page (Merkliste 29): locks it (no export takes it, a copy an earlier
+    export made goes at the next one) or frees it again. Stored in the database; the golden copy stays as it is.
+    Returns whether anything changed."""
+    from workbench_db import Collection
+
+    if game.locked == locked:
+        return False
+    with Collection(root) as collection:
+        collection.set_locked(game.path, locked)
+    game.locked = locked
+    if locked and game.reason is not None:
+        game.reason = "locked"
+    elif not locked and game.reason == "locked":
+        game.reason = None  # what the profile says about it shows when the page is opened again
+    return True
 
 
 def golden_game_blocks(game: GoldenGame, golden: Path | None = None) -> tuple[str, str, list]:
@@ -1033,6 +1070,8 @@ def golden_game_blocks(game: GoldenGame, golden: Path | None = None) -> tuple[st
     blocks.append(("field", tr("golden.view.size"), format_kb(game.size)))
     if game.reason:
         blocks.append(("note", tr(f"profile.reason.{game.reason}")))
+    if game.locked and game.reason != "locked":
+        blocks.append(("note", tr("golden.game.locked")))
     blocks.append(("heading", tr("game.section.info")))
     shown = False
     for column, label in FIELD_LABELS:
