@@ -957,6 +957,20 @@ class ProfileForm:
             check = ttk.Checkbutton(wanted, text=tr(f"profile.metadata.{name}"), variable=self.metadata[name])
             check.pack(side="left", padx=(0, 10))
             entries.append(check)
+        # Where the export goes (Merkliste 35): empty for Targets; an SD card's ROMs, ES-DE's folder for Android
+        self.games_dir = tk.StringVar(frame, (profile.games_dir or "") if profile is not None else "")
+        self.esde_dir = tk.StringVar(frame, (profile.esde_dir or "") if profile is not None else "")
+        for row, (key, variable, default) in enumerate((
+                ("profile.field.games_dir", self.games_dir, "Targets/…/ROMs"),
+                ("profile.field.esde_dir", self.esde_dir, "Targets/…/ES-DE")), 6):
+            ttk.Label(fields, text=tr(key, default=default)).grid(row=row, column=0, sticky="w", pady=3)
+            place = ttk.Frame(fields)
+            place.grid(row=row, column=1, sticky="w", padx=(12, 0), pady=3)
+            entry = ttk.Entry(place, textvariable=variable, width=48)
+            entry.pack(side="left")
+            entries.append(entry)
+            ttk.Button(place, text=tr("profile.choose_folder"),
+                       command=lambda variable=variable: self._choose_folder(variable)).pack(side="left", padx=(8, 0))
         for widget in entries:  # what is typed stays text: the window's keys do not act here
             widget.bindtags((str(widget), widget.winfo_class(), "all"))
             widget.bind("<Escape>", lambda _event: window.close_profile_form() or "break")
@@ -1023,7 +1037,16 @@ class ProfileForm:
         return profile_from_form(self.name.get(), self.backends[self.backend.current()], self.platforms.checked,
                                  self.year_from.get(), self.year_to.get(), self.size.get(),
                                  self.genres.checked, [name for name, variable in self.metadata.items() if variable.get()],
-                                 self.stars.get())
+                                 self.stars.get(), self.games_dir.get(), self.esde_dir.get())
+
+    def _choose_folder(self, variable) -> None:
+        """Windows' folder dialog for a target folder (an SD card's ROMs)."""
+        from tkinter import filedialog
+
+        chosen = filedialog.askdirectory(parent=self.window.root, initialdir=variable.get() or None,
+                                         mustexist=False)
+        if chosen:
+            variable.set(str(Path(chosen)))
 
 
 class InfoPanel:
@@ -3840,7 +3863,7 @@ class ReviewWindow:
     def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
-        from workbench_export import export_plan, run_export
+        from workbench_export import clear_and_export, export_plan, foreign_text, run_export
         from workbench_golden import golden_plan, run_golden
 
         root, title = self.collection_root, tr("export.title")
@@ -3875,9 +3898,25 @@ class ReviewWindow:
             if not plan.files:
                 messagebox.showinfo(title, tr("export.nothing") + "\n\n" + plan.message(), parent=self.root)
                 return
-            if not self.ask("question", title, plan.message(), (("export.go", True), ("settings.cancel", False)),
-                            False):
+            if plan.foreign:  # games no export of the profile put there (Merkliste 35)
+                answer = self.ask("warning", title, plan.message(), (("export.clear", "clear"),
+                                                                     ("export.copy_anyway", "go"),
+                                                                     ("settings.cancel", None)), None)
+                if answer == "clear" and not self.ask(
+                        "warning", title, tr("export.clear_confirm", target=str(plan.target),
+                                             folders=foreign_text(plan)),
+                        (("export.clear_go", True), ("settings.cancel", False)), False):
+                    answer = None
+            else:
+                answer = "go" if self.ask("question", title, plan.message(),
+                                          (("export.go", True), ("settings.cancel", False)), False) else None
+            if answer is None:
                 self.status.set(tr("export.cancelled"))
+                return
+            if answer == "clear":
+                self._in_background(lambda report: clear_and_export(plan, root, config, profile, report),
+                                    lambda result, error: done(*(result if error is None else (plan, None)), error),
+                                    writing=True, banner=tr("export.patience"))
                 return
             self._in_background(lambda report: run_export(plan, report), lambda outcome, error: done(plan, outcome, error),
                                 writing=True, banner=tr("export.patience"))

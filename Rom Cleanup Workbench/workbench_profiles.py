@@ -80,11 +80,15 @@ class Profile:
     max_bytes: int | None = None
     metadata: list = field(default_factory=list)  # of PROFILE_METADATA: a game must have each of them
     min_stars: float | None = None  # stars a game must have at least (0.5 to 5; the rating 0 to 1 is 0 to 5 stars)
+    # Where the export goes (Merkliste 35): the folder that receives the platform folders (an SD card's ROMs)
+    # and, for Android, ES-DE's folder; None: Targets/<device>/<profile>/<ROMs> and .../ES-DE.
+    games_dir: str | None = None
+    esde_dir: str | None = None
 
     def rules(self) -> dict:
         return {"platforms": self.platforms, "year_from": self.year_from, "year_to": self.year_to,
                 "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata,
-                "min_stars": self.min_stars}
+                "min_stars": self.min_stars, "games_dir": self.games_dir, "esde_dir": self.esde_dir}
 
 
 # The metadata a profile can ask for, in the order of the form (names of workbench_db.METADATA_WEIGHTS).
@@ -104,7 +108,7 @@ def name_problem(name: str) -> str | None:
 
 
 def profile_from_form(name: str, backend: str, platforms, year_from: str, year_to: str, size_gb: str,
-                      genres, metadata=(), stars: str = "") -> Profile:
+                      genres, metadata=(), stars: str = "", games_dir: str = "", esde_dir: str = "") -> Profile:
     """The profile as a form (window or terminal) has it filled in: years and size as typed. ValueError with a
     message for the user if a value is wrong."""
     from translations import tr
@@ -131,10 +135,16 @@ def profile_from_form(name: str, backend: str, platforms, year_from: str, year_t
         raise ValueError(tr("profile.stars_invalid", value=stars_text)) from None
     if min_stars is not None and not 0 < min_stars <= 5:
         raise ValueError(tr("profile.stars_invalid", value=stars_text))
+    folders = []
+    for text in (games_dir.strip().strip('"'), esde_dir.strip().strip('"')):
+        if text and not Path(text).is_absolute():
+            raise ValueError(tr("profile.folder_invalid", value=text))
+        folders.append(text or None)
     return Profile(name.strip(), backend, platforms=sorted(platforms, key=str.casefold), year_from=years[0],
                    year_to=years[1], genres=sorted(int(number) for number in genres),
                    max_bytes=int(size * 1024 ** 3) if size else None,
-                   metadata=[name for name in PROFILE_METADATA if name in set(metadata)], min_stars=min_stars)
+                   metadata=[name for name in PROFILE_METADATA if name in set(metadata)], min_stars=min_stars,
+                   games_dir=folders[0], esde_dir=folders[1] if backend == "anbernic_android" else None)
 
 
 def genre_items() -> list[tuple[int, int | None]]:
@@ -161,7 +171,8 @@ def load_profiles(root: Path) -> list[Profile]:
                                                                                          "metadata")
                                                                           else None)
                                                   for key in ("platforms", "year_from", "year_to", "genres",
-                                                              "max_bytes", "metadata", "min_stars")}))
+                                                              "max_bytes", "metadata", "min_stars", "games_dir",
+                                                              "esde_dir")}))
     return sorted(profiles, key=lambda profile: profile.name.casefold())
 
 

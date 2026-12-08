@@ -109,6 +109,10 @@ class ExportPlan:
     wanted: set = field(default_factory=set)  # every file this export puts in place (written or already there)
     deletions: list = field(default_factory=list)  # files an earlier export wrote that are no longer taken (a
     # profile's: all it no longer takes; the whole golden copy's: the games locked since)
+    esde: Path | None = None  # Android: ES-DE's folder (gamelists, downloaded_media)
+    own: set = field(default_factory=set)  # the files an earlier export of the profile wrote (EXPORT_LIST)
+    foreign: list = field(default_factory=list)  # [(target folder, games)]: games there no export of it wrote
+    fresh: bool = False  # the gamelists are written anew, not mixed into what the target has
 
     @property
     def files(self) -> int:
@@ -153,6 +157,9 @@ class ExportPlan:
             lines.append(tr("export.no_longer", count=len(self.deletions)))
         if self.free is not None:
             lines.append(tr("golden.space", needed=_megabytes(self.size), free=_megabytes(self.free)))
+        if self.foreign:
+            lines.append(tr("export.foreign", folders="\n".join(f"{name}: {count}" for name, count in self.foreign),
+                            target=str(self.target)))
         lines.append(tr("export.rules"))
         return "\n\n".join(lines)
 
@@ -269,11 +276,13 @@ def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], 
     return sorted(platforms.items(), key=lambda item: item[0].casefold()), outdated
 
 
-def export_plan(root: Path, backend: str, config, progress=None, profile=None) -> ExportPlan:
+def export_plan(root: Path, backend: str, config, progress=None, profile=None, fresh: bool = False) -> ExportPlan:
     """Plans the export of the golden copy of the roms folder root for backend; reads, changes nothing.
-    profile (workbench_profiles.Profile): only what it takes, into Targets/<its device>/<its name>; the files
-    an earlier export of it wrote and it no longer takes are planned for removal. progress(text, done, total)
-    counts the platforms."""
+    profile (workbench_profiles.Profile): only what it takes, into its folders (Targets/<its device>/<its name>
+    unless it names others, Merkliste 35); the files an earlier export of it wrote and it no longer takes are
+    planned for removal, games no export of it wrote are counted as foreign, and the gamelists are mixed into
+    those the target has, unless fresh (after its folders were emptied). progress(text, done, total) counts
+    the platforms."""
     from translations import tr
     from workbench_db import _same_content
     from workbench_golden import _free_space, golden_folder
@@ -292,8 +301,20 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None) -
 
         locked = locked_files(root)
     target = target_folder(root, backend, profile.name if profile is not None else None)
+    default = target
+    if profile is not None and profile.games_dir:
+        target = Path(profile.games_dir)
     plan = ExportPlan(golden or root, backend, target or root, [], [])
     plan.profile = profile.name if profile is not None else None
+    plan.fresh = fresh
+    plan.esde = (Path(profile.esde_dir) if profile is not None and profile.esde_dir
+                 else plan.target.parent / "ES-DE")
+    if profile is not None:
+        plan.own = set(_exported_before(plan.target))
+        if backend == ANBERNIC_ANDROID:
+            plan.own |= set(_exported_before(plan.esde))
+        if target == default:  # an export before Merkliste 35 kept one list beside ROMs and ES-DE
+            plan.own |= set(_exported_before(plan.target.parent))
     if backend not in BACKENDS:
         plan.problem = tr("export.unknown_backend", backend=backend)
         return plan
@@ -359,12 +380,167 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None) -
     _plan_information(plan)
     if profile is not None:
         wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
-        plan.deletions = sorted(path for path in _exported_before(plan.target.parent) if path not in wanted
+        plan.deletions = sorted(path for path in plan.own if path not in wanted
                                 and not _emulator_path(plan.target, path))
+        _plan_old_gamelists(plan)
+        if not fresh:
+            plan.foreign = _foreign(plan)
     plan.free = _free_space(target)
     if plan.free is not None and plan.size > plan.free:
         plan.problem = tr("golden.no_space", needed=_megabytes(plan.size), free=_megabytes(plan.free))
     return plan
+
+
+# Fields a frontend writes on the device (how a game was played, what the player set): a gamelist entry of the
+# export that replaces one the device has keeps them (Merkliste 35).
+DEVICE_TAGS = ("favorite", "hidden", "playcount", "lastplayed", "gametime", "completed", "broken", "nogamecount",
+               "nomultiscrape", "hidemetadata", "controller", "altemulator")
+
+
+def _rom_folder(plan: ExportPlan, gamelist: Path) -> Path:
+    """The folder whose games a target gamelist.xml names: its own one, ES-DE's the platform folder in ROMs."""
+    if plan.backend == ANBERNIC_ANDROID and _inside(gamelist, plan.esde):
+        return plan.target / gamelist.parent.name
+    return gamelist.parent
+
+
+def _key(folder: Path, path: str) -> str | None:
+    path = (path or "").strip()
+    if not path:
+        return None
+    full = Path(path) if Path(path).is_absolute() else folder / path.removeprefix("./")
+    return os.path.normcase(os.path.normpath(full))
+
+
+def merge_gamelist(existing: str, new: str | None, folder: Path, own) -> str:
+    """The target's gamelist.xml with the export's entries mixed in (Merkliste 35): entries of games no export
+    wrote (foreign) stay as they are; the export's own are replaced or added, keeping the fields the device
+    set (DEVICE_TAGS); its own entries of games it no longer takes go; of two entries for one file, the
+    export's wins. folder: where the entries' paths start; own: the files the export wrote. new None: no
+    entries of the export are left."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        old_root = ET.fromstring(existing)
+    except ET.ParseError:
+        return new if new is not None else existing
+    new_root = ET.fromstring(new) if new is not None else ET.Element("gameList")
+    own_keys = {os.path.normcase(os.path.normpath(path)) for path in own}
+    fresh = {}
+    for element in new_root:
+        if element.tag in ("game", "folder"):
+            fresh.setdefault(_key(folder, element.findtext("path")), element)
+    merged = ET.Element(old_root.tag, old_root.attrib)
+    used, foreign, kept = set(), False, False
+    for element in old_root:
+        key = _key(folder, element.findtext("path")) if element.tag in ("game", "folder") else None
+        if key is not None and key in fresh:
+            replacement = fresh[key]
+            for tag in DEVICE_TAGS:
+                value = element.find(tag)
+                if value is not None:
+                    old = replacement.find(tag)
+                    if old is not None:
+                        replacement.remove(old)
+                    replacement.append(value)
+                    kept = True
+            merged.append(replacement)
+            used.add(key)
+        elif key is not None and key in own_keys:
+            continue  # the export's own entry of a game it no longer takes
+        else:
+            merged.append(element)
+            foreign = foreign or key is not None
+    if new is not None and not foreign and not kept:
+        return new  # nothing of the device's: just the export's text
+    for element in new_root:
+        if element.tag in ("game", "folder") and _key(folder, element.findtext("path")) not in used:
+            merged.append(element)
+        elif element.tag not in ("game", "folder") and merged.find(element.tag) is None:
+            merged.insert(0, element)
+    ET.indent(merged, "  ")
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(merged, encoding="unicode") + "\n"
+
+
+def _plan_old_gamelists(plan: ExportPlan) -> None:
+    """A gamelist.xml an earlier export wrote that this one no longer writes: its own entries go; it is deleted
+    only if no entries are left (the device's or foreign ones stay)."""
+    import xml.etree.ElementTree as ET
+
+    for path in [path for path in plan.deletions if path.name.casefold() == "gamelist.xml"]:
+        try:
+            existing = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        text = merge_gamelist(existing, None, _rom_folder(plan, path), plan.own)
+        try:
+            empty = not any(element.tag in ("game", "folder") for element in ET.fromstring(text))
+        except ET.ParseError:
+            empty = False
+        if not empty:
+            plan.deletions.remove(path)
+            if text != existing:
+                plan.gamelists.append((path, text))
+
+
+def _foreign(plan: ExportPlan) -> list:
+    """The platform folders of the target that hold games no export of the profile wrote: (folder, count).
+    A file that is just what the export would put there (same size and time) counts as its own."""
+    copied = {plan.target / platform.target / destination for platform in plan.platforms
+              for _relative, destination in platform.copies}
+    own = {os.path.normcase(os.path.normpath(path)) for path in plan.own}
+    found = []
+    for name in sorted({platform.target for platform in plan.platforms}, key=str.casefold):
+        folder = plan.target / name
+        if not folder.is_dir():
+            continue
+        count = 0
+        for relative in _game_files(folder):
+            path = folder / relative
+            if _left_out(relative) or emulator_file(relative) or relative.casefold().startswith("imgs/"):
+                continue
+            if os.path.normcase(os.path.normpath(path)) in own:
+                continue
+            if path in plan.wanted and path not in copied:
+                continue  # the export's very file
+            count += 1
+        if count:
+            found.append((name, count))
+    return found
+
+
+def clear_folders(plan: ExportPlan) -> list[str]:
+    """Empties the platform folders of the target the export writes into (\"Empty the folders\", after two
+    questions): everything in them goes, save games too. Nothing outside them is touched. The errors."""
+    errors = []
+    for name in sorted({platform.target for platform in plan.platforms}):
+        folder = plan.target / name
+        if not folder.is_dir() or not _inside(folder, plan.target):
+            continue
+        for child in folder.iterdir():
+            try:
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            except OSError as error:
+                errors.append(f"{child}: {error}")
+    return errors
+
+
+def clear_and_export(plan: ExportPlan, root: Path, config, profile, progress=None):
+    """\"Empty the folders\": empties the platform folders plan writes into, plans the export anew with fresh
+    gamelists and runs it. (the new plan, its outcome)."""
+    errors = clear_folders(plan)
+    fresh = export_plan(root, plan.backend, config, progress, profile=profile, fresh=True)
+    outcome = run_export(fresh, progress)
+    outcome.errors[:0] = errors
+    return fresh, outcome
+
+
+def foreign_text(plan: ExportPlan) -> str:
+    """The folders with foreign games, one per line (for the second question)."""
+    return "\n".join(f"{plan.target / name}: {count}" for name, count in plan.foreign)
 
 
 def _emulator_path(target: Path, path: Path) -> bool:
@@ -454,16 +630,19 @@ def _plan_information(plan: ExportPlan) -> None:
                 _anbernic_picture(plan, platform, rom, media, converting)
             else:
                 _esde_media(plan, platform, rom, media, used)
-                gamelists.setdefault(plan.target.parent / "ES-DE" / "gamelists" / platform.target / "gamelist.xml",
+                gamelists.setdefault(plan.esde / "gamelists" / platform.target / "gamelist.xml",
                                      []).append(entry)
     for path, entries in sorted(gamelists.items()):
         plan.wanted.add(path)
         text = build_gamelist(entries, None, path.parent.name)
         try:
-            if path.read_text(encoding="utf-8") == text:
-                continue
-        except OSError:
-            pass
+            existing = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            existing = None
+        if existing is not None and not plan.fresh and plan.profile is not None:
+            text = merge_gamelist(existing, text, _rom_folder(plan, path), plan.own)
+        if existing == text:
+            continue
         plan.gamelists.append((path, text))
 
 
@@ -518,7 +697,7 @@ def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, medi
 def _esde_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, used: dict) -> None:
     """Android with ES-DE: ES-DE/downloaded_media/<system>/<folder>/<ROM name>.<ext>, the first fitting
     category per folder."""
-    base = plan.target.parent / "ES-DE" / "downloaded_media" / platform.target
+    base = plan.esde / "downloaded_media" / platform.target
     done = set()
     for category in sorted(media, key=lambda name: (_PICTURE_ORDER + (name,)).index(name)):
         folder = _ESDE_FOLDERS.get(category)
@@ -562,6 +741,8 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
     for path in plan.deletions:  # what an earlier export of the profile wrote and it no longer takes
         try:
             if path.is_file():
+                if path.name.casefold() == "gamelist.xml":
+                    shutil.copy2(path, path.with_name(path.name + ".bak"))
                 path.unlink()
             outcome.removed += 1
         except OSError as error:
@@ -595,22 +776,32 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
             progress(tr("export.copying", platform=path.parent.name, done=done, total=total), done, total)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_file():  # the one before: kept beside it, only the last (Merkliste 35)
+                shutil.copy2(path, path.with_name(path.name + ".bak"))
             temporary = path.with_name(path.name + ".tmp")
             temporary.write_bytes(text.encode("utf-8"))
             os.replace(temporary, path)
             outcome.gamelists += 1
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
-    if plan.profile is not None:  # the list of what this export placed, for the next one
+    if plan.profile is not None:  # the lists of what this export placed, for the next one: one in each folder
         import json
 
-        folder = plan.target.parent
         wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / EXPORT_LIST).write_text(json.dumps(sorted(path.relative_to(folder).as_posix() for path in wanted
-                                                                if path.is_relative_to(folder)), indent=1),
-                                              encoding="utf-8")
-        except OSError as error:
-            outcome.errors.append(f"{folder / EXPORT_LIST}: {error}")
+        folders = [plan.target] + ([plan.esde] if plan.backend == ANBERNIC_ANDROID else [])
+        for folder in folders:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / EXPORT_LIST).write_text(json.dumps(sorted(
+                    Path(os.path.relpath(path, folder)).as_posix() for path in wanted if _inside(path, folder)),
+                    indent=1),
+                    encoding="utf-8")
+            except (OSError, ValueError) as error:
+                outcome.errors.append(f"{folder / EXPORT_LIST}: {error}")
+        old = plan.target.parent / EXPORT_LIST  # the one list of an export before Merkliste 35
+        if old.is_file() and plan.target.parent not in folders and plan.esde.parent == plan.target.parent:
+            try:
+                old.unlink()
+            except OSError as error:
+                outcome.errors.append(f"{old}: {error}")
     return outcome

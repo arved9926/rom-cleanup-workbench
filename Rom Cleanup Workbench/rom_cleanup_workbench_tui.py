@@ -2019,6 +2019,15 @@ class ProfileScreen(Screen):
                 for name in PROFILE_METADATA:
                     yield Checkbox(tr(f"profile.metadata.{name}"), profile is not None and name in profile.metadata,
                                    id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
+            # Where the export goes (Merkliste 35): empty for Targets; typed, as the terminal has no folder dialog
+            for key, ident, value, default in (
+                    ("profile.field.games_dir", "profile-games-dir", profile.games_dir if profile else None,
+                     "Targets/…/ROMs"),
+                    ("profile.field.esde_dir", "profile-esde-dir", profile.esde_dir if profile else None,
+                     "Targets/…/ES-DE")):
+                with Horizontal(classes="edit-row"):
+                    yield Static(tr(key, default=default), classes="profile-label", markup=False)
+                    yield Input(value or "", id=ident, compact=True)
             # Merkliste 34: each list as wide as its longest entry, side by side on the left
             heading = tr("profile.field.platforms")
             names = [genre_name(number) + ("  " if main else "") for number, main in genre_items()]
@@ -2061,7 +2070,8 @@ class ProfileScreen(Screen):
                 self.query_one("#profile-year-from", Input).value, self.query_one("#profile-year-to", Input).value,
                 self.query_one("#profile-size", Input).value, self.query_one("#profile-genres", SelectionList).selected,
                 [name for name in PROFILE_METADATA if self.query_one(f"#profile-metadata-{name}").value],
-                self.query_one("#profile-stars", Input).value)
+                self.query_one("#profile-stars", Input).value, self.query_one("#profile-games-dir", Input).value,
+                self.query_one("#profile-esde-dir", Input).value)
             save_profile(self.root_folder, profile, old_name=self.profile.name if self.profile is not None else None)
         except (OSError, ValueError) as error:
             self.app.show_message("error", tr("profile.label").rstrip(": "), str(error))
@@ -3542,7 +3552,7 @@ class WorkbenchApp(App):
     def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
-        from workbench_export import ExportOutcome, export_plan, run_export
+        from workbench_export import ExportOutcome, clear_and_export, export_plan, foreign_text, run_export
         from workbench_golden import golden_plan, run_golden
 
         screen = self.screen
@@ -3587,11 +3597,33 @@ class WorkbenchApp(App):
                 if not go or self.deleting:
                     screen.show_status(tr("export.cancelled"))
                     return
+                if go == "clear":
+                    def finished(result, error) -> None:
+                        if error is not None:
+                            self._export_finished(screen, plan, ExportOutcome(errors=[error]))
+                        else:
+                            self._export_finished(screen, *result)
+
+                    self._in_background(screen, lambda report: clear_and_export(plan, root, config, profile, report),
+                                        finished, banner=tr("export.patience"))
+                    return
                 self._in_background(screen, lambda report: run_export(plan, report),
                                     lambda outcome, error: self._export_finished(
                                         screen, plan, outcome if error is None else ExportOutcome(errors=[error])),
                                     banner=tr("export.patience"))
 
+            if plan.foreign:  # games no export of the profile put there (Merkliste 35)
+                def chosen(answer) -> None:
+                    if answer == "clear":
+                        self.ask("warning", title, tr("export.clear_confirm", target=str(plan.target),
+                                                      folders=foreign_text(plan)),
+                                 (("export.clear_go", "clear"), ("settings.cancel", None)), None, then=answered)
+                    else:
+                        answered(answer)
+
+                self.ask("warning", title, plan.message(), (("export.clear", "clear"), ("export.copy_anyway", True),
+                                                            ("settings.cancel", None)), None, then=chosen)
+                return
             self.ask("question", title, plan.message(), (("export.go", True), ("settings.cancel", False)), False,
                      then=answered)
 
