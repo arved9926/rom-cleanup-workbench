@@ -514,7 +514,7 @@ def _ending_category(stem: str) -> str | None:
 # Well-known BIOS sets of arcade emulators (file name without extension).
 BIOS_NAMES = frozenset({
     "neogeo", "pgm", "skns", "cpzn1", "cpzn2", "decocass", "isgsm", "nss", "stvbios", "hng64", "naomi",
-    "naomi2", "awbios", "chihiro", "triforce", "playch10", "megaplay", "konamigx", "qsound",
+    "naomi2", "awbios", "chihiro", "triforce", "playch10", "megaplay", "konamigx", "qsound", "atarisy1",
 })
 _BRACKETS = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]|\{([^{}]*)\}")
 
@@ -535,9 +535,10 @@ def is_no_game_file(name: str, size: int | None = None) -> bool:
     return is_frontend_helper(name) or size == 0
 
 
-# Files an emulator writes next to the games: save games, save states, settings, the memory of an arcade board.
+# Files an emulator writes next to the games: save games, save states, settings, the memory of an arcade board,
+# FinalBurn's .fs files beside its sets (Merkliste 47).
 SIDE_FILE_EXTENSIONS = frozenset({".srm", ".sav", ".eep", ".mpk", ".fla", ".sra", ".rtc", ".dsv", ".mcr",
-                                  ".cfg", ".nv", ".hi", ".state", ".auto"})
+                                  ".cfg", ".nv", ".hi", ".state", ".auto", ".fs", ".nvram", ".hs", ".inp"})
 _STATE_RE = re.compile(r"\.state\d+$", re.IGNORECASE)  # Title.state1 ... Title.state9
 
 

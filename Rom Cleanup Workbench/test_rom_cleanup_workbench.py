@@ -9678,6 +9678,66 @@ class ExportTests(OverviewWindowBase):
     def exported(self):
         return sorted(path.relative_to(self.targets).as_posix() for path in self.targets.rglob("*") if path.is_file())
 
+    def test_a_snap_goes_along_and_the_gamelist_never_names_a_missing_file(self):
+        """Merkliste 42: <snap> was written as it stood, but its video never went along."""
+        import workbench_export
+
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        (golden / "Media").mkdir(exist_ok=True)
+        (golden / "Media" / "A (USA).mp4").write_bytes(b"video")
+        (golden / "gamelist.xml").write_text(
+            "<gameList><game><path>./A (USA).nes</path><name>A</name><snap>./Media/A (USA).mp4</snap>"
+            "<title>./Media/Gone.png</title></game></gameList>", encoding="utf-8")
+        outcome = workbench_export.run_export(self.plan("batocera"))
+        self.assertEqual(outcome.errors, [])
+        folder = self.targets / "Batocera" / "roms" / "nes"
+        self.assertEqual((folder / "Media" / "A (USA).mp4").read_bytes(), b"video")
+        text = (folder / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<snap>./Media/A (USA).mp4</snap>", text)
+        self.assertNotIn("Gone.png", text)  # a medium the golden copy does not have is left out
+
+    def test_dat_folders_and_gamelists_in_subfolders_stay_out(self):
+        """Merkliste 46, 48: ES-DE warns about a gamelist.xml among the ROMs; a ROM manager's DATs are no game."""
+        golden = self.repository.folder / "Golden Copy"
+        (golden / "nes" / "clrmamepro").mkdir()
+        (golden / "nes" / "clrmamepro" / "nes.dat").write_bytes(b"dat")
+        (golden / "dos" / "Game.pc" / "gamelist.xml").write_bytes(b"<gameList/>")
+        plan = self.plan("anbernic_android")
+        copied = {relative for platform in plan.platforms for relative, _destination in platform.copies}
+        self.assertIn("Game.pc/run.bat", copied)
+        self.assertNotIn("Game.pc/gamelist.xml", copied)
+        self.assertNotIn("clrmamepro/nes.dat", copied)
+
+    def test_an_emulator_file_goes_along_once_and_the_device_s_own_stays(self):
+        """Merkliste 48: a save game, NVRAM or a core's settings are copied while the target has none; the
+        device's own one is never overwritten, nor removed by a profile's export."""
+        import workbench_export
+
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        (golden / "A (USA).srm").write_bytes(b"old save")
+        (golden / "mame2010" / "nvram").mkdir(parents=True)
+        (golden / "mame2010" / "nvram" / "a.nv").write_bytes(b"nv")
+        workbench_export.run_export(self.plan("batocera"))
+        folder = self.targets / "Batocera" / "roms" / "nes"
+        self.assertEqual((folder / "A (USA).srm").read_bytes(), b"old save")
+        self.assertEqual((folder / "mame2010" / "nvram" / "a.nv").read_bytes(), b"nv")
+        (folder / "A (USA).srm").write_bytes(b"played on the device")
+        plan = self.plan("batocera")
+        copied = {relative for platform in plan.platforms for relative, _destination in platform.copies}
+        self.assertNotIn("A (USA).srm", copied)
+        workbench_export.run_export(plan)
+        self.assertEqual((folder / "A (USA).srm").read_bytes(), b"played on the device")
+        self.assertTrue(workbench_export._emulator_path(folder.parent, folder / "A (USA).srm"))
+        self.assertTrue(workbench_export._emulator_path(folder.parent, folder / "mame2010" / "nvram" / "a.nv"))
+        self.assertFalse(workbench_export._emulator_path(folder.parent, folder / "A (USA).nes"))
+
+    def test_finalburn_s_fs_files_are_no_games(self):
+        """Merkliste 47: 2020bb.fs beside 2020bb.zip is a file of FinalBurn."""
+        from workbench_gamelist import is_side_file
+
+        self.assertTrue(is_side_file("2020bb.fs"))
+        self.assertFalse(is_side_file("2020bb.zip"))
+
     def test_the_dry_run_names_everything_and_copies_nothing(self):
         plan = self.plan()
         self.assertEqual(plan.target, self.targets / "Anbernic Linux" / "Roms")
@@ -12778,6 +12838,32 @@ class TargetProfileTests(OverviewWindowBase):
             workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("RETRO", "batocera"))
         workbench_profiles.delete_profile(self.roms, "Retro")
         self.assertEqual(workbench_profiles.load_profiles(self.roms), [])
+
+    def test_a_bios_goes_with_its_folder_whatever_the_profile_asks(self):
+        """Merkliste 43: neogeo.zip has no description, but no Neo Geo game starts without it."""
+        import workbench_db
+        import workbench_golden
+        import workbench_profiles
+
+        import zipfile
+
+        (self.roms / "neogeo").mkdir()
+        for name in ("neogeo", "mslug", "kof98"):
+            with zipfile.ZipFile(self.roms / "neogeo" / f"{name}.zip", "w") as archive:
+                archive.writestr(f"{name}.rom", name * 50)
+        (self.roms / "neogeo" / "gamelist.xml").write_text(
+            "<gameList><game><path>./neogeo.zip</path><name>Neo-Geo</name></game>"
+            "<game><path>./mslug.zip</path><name>Metal Slug</name><desc>Run and gun.</desc></game>"
+            "<game><path>./kof98.zip</path><name>KOF 98</name></game></gameList>", encoding="utf-8")
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        profile = workbench_profiles.Profile("Described", "anbernic_android", platforms=["neogeo"],
+                                             metadata=["description"])
+        selection = workbench_profiles.select(self.roms, profile)
+        self.assertEqual([(choice.rom, choice.reason) for choice in selection.choices if choice.folder == "neogeo"],
+                         [("kof98.zip", "metadata"), ("mslug.zip", None)])
+        self.assertNotIn("neogeo.zip", [choice.rom for choice in selection.choices])  # no game: never left out
+        self.assertEqual(selection.files()["neogeo"], {"mslug.zip", "neogeo.zip"})
 
     def test_genres_from_the_number_or_the_text(self):
         from workbench_profiles import genre_matches, genre_number

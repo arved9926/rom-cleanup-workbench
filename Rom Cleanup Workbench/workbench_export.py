@@ -58,6 +58,14 @@ _ESDE_FOLDERS = {
     "logo": "marquees", "video": "videos", "manual": "manuals", "fanart": "fanart", "mix": "miximages",
     "miximage": "miximages", "physicalmedia": "physicalmedia", "cartridge": "physicalmedia",
 }
+# Folders of a platform with DAT files of a ROM manager: no part of an export (Merkliste 48).
+_DAT_FOLDERS = {"clrmamepro", "dat", "dats"}
+# Folders an emulator keeps among the games (a core's cfg, hi and nvram, PPSSPP's own folder, PSP save data):
+# what lies in them is the emulator's, like a save game beside a ROM.
+_EMULATOR_PARTS = {"ppsspp", "savedata", "ini"}
+# Media tags the golden copy's gamelist.xml may hold that are read as extra tags: exported like the others
+# (Merkliste 42: <snap> named a video that never went along).
+_EXTRA_MEDIA = {"snap", "title", "thumb"}
 # Where a medium from outside the platform folder (ES-DE's downloaded_media) goes for Knulli and Batocera.
 _BATOCERA_FOLDERS = {"video": "videos", "manual": "manuals"}
 
@@ -197,6 +205,26 @@ def _game_files(directory: Path, skip=()) -> list[str]:
     return found
 
 
+def _left_out(relative: str) -> bool:
+    """What an export never copies: a DAT folder of a ROM manager (mame/clrmamepro) and a gamelist.xml in a
+    subfolder (ES-DE reads them only from ES-DE/gamelists and warns at every start, Merkliste 46)."""
+    parts = PurePosixPath(relative).parts
+    return (len(parts) > 1 and parts[0].casefold() in _DAT_FOLDERS) or parts[-1].casefold().startswith("gamelist")
+
+
+def emulator_file(relative: str) -> bool:
+    """A file of the emulator, not of a game: a save game, save state, setting or arcade board memory beside the
+    games (Title.srm, 720.nv) or anything in an emulator's folder (mame2010/cfg, psp/PSP/SAVEDATA). An export
+    copies it only while the target has none: the device's own one is never overwritten or removed
+    (Merkliste 48)."""
+    from workbench_db import EMULATOR_FOLDERS
+    from workbench_gamelist import is_side_file
+
+    parts = PurePosixPath(relative).parts
+    return is_side_file(parts[-1]) or any(part.casefold() in EMULATOR_FOLDERS or part.casefold() in _EMULATOR_PARTS
+                                          for part in parts[:-1])
+
+
 def _holds_games(folder: Path) -> bool:
     """Whether a subfolder of a platform holds anything but side files (backup/gamelist.xml, logs, notes):
     a folder with nothing else is no game folder and stays out."""
@@ -298,10 +326,13 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None) -
         platform = ExportPlatform(folder, system, name)
         taken = planned.setdefault(name.casefold(), {})
         for relative in _game_files(source_dir):
+            if _left_out(relative):
+                continue
             if chosen is not None and relative not in chosen[folder]:
                 continue
+            emulator = emulator_file(relative)
             if relative in locked.get(folder, ()):
-                if (target / name / relative).is_file():
+                if not emulator and (target / name / relative).is_file():
                     plan.deletions.append(target / name / relative)  # an earlier export put it there
                 continue
             destination = relative
@@ -315,7 +346,8 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None) -
             taken[destination.casefold()] = folder
             platform.names[relative] = destination
             plan.wanted.add(target / name / destination)
-            if _unchanged(source_dir / relative, target / name / destination):
+            if _unchanged(source_dir / relative, target / name / destination) or (
+                    emulator and (target / name / destination).exists()):  # the device's own one stays
                 platform.current += 1
                 continue
             platform.copies.append((relative, destination))
@@ -327,11 +359,21 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None) -
     _plan_information(plan)
     if profile is not None:
         wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
-        plan.deletions = sorted(path for path in _exported_before(plan.target.parent) if path not in wanted)
+        plan.deletions = sorted(path for path in _exported_before(plan.target.parent) if path not in wanted
+                                and not _emulator_path(plan.target, path))
     plan.free = _free_space(target)
     if plan.free is not None and plan.size > plan.free:
         plan.problem = tr("golden.no_space", needed=_megabytes(plan.size), free=_megabytes(plan.free))
     return plan
+
+
+def _emulator_path(target: Path, path: Path) -> bool:
+    """Whether path, in the target's platform folders, is an emulator file (never removed by an export)."""
+    try:
+        parts = path.relative_to(target).parts
+    except ValueError:
+        return False
+    return len(parts) > 1 and emulator_file(PurePosixPath(*parts[1:]).as_posix())
 
 
 def _exported_before(folder: Path) -> list[Path]:
@@ -356,7 +398,13 @@ def _golden_info(directory: Path) -> list[dict]:
         media: dict[str, list] = {}
         for category, path in entry.media:
             media.setdefault(category, []).append(path)
-        entries.append(dict(entry.values, kind=entry.kind, rom=entry.rom, media=media, extra=entry.extra,
+        extra = []
+        for tag, text, attributes in entry.extra:
+            if tag.casefold() in _EXTRA_MEDIA and text and not text.startswith("<"):
+                media.setdefault(tag.casefold(), []).append(text)
+            else:
+                extra.append([tag, text, attributes])
+        entries.append(dict(entry.values, kind=entry.kind, rom=entry.rom, media=media, extra=extra,
                             xml_id=entry.xml_id))
     return entries
 

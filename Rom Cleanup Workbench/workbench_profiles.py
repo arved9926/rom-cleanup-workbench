@@ -355,6 +355,7 @@ def select(root: Path, profile: Profile) -> Selection:
     """What the profile takes from the golden copy of the roms folder root (see the module's text)."""
     from workbench_db import Collection, has_metadata
     from workbench_export import _golden_info
+    from workbench_gamelist import is_bios
     from workbench_golden import GAMELIST, MEDIA_FOLDER, golden_folder
     from workbench_platforms import release_year
 
@@ -386,6 +387,8 @@ def select(root: Path, profile: Profile) -> Selection:
             rom = item["rom"].removeprefix("./")
             if rom in named:
                 continue
+            if item["kind"] == "game" and is_bios(PurePosixPath(rom).name):
+                continue  # a BIOS goes with every game of its folder, whatever the profile asks (Merkliste 43)
             if item["kind"] == "folder" or rom not in own:
                 game_files = [relative for relative in own if relative.startswith(rom.rstrip("/") + "/")]
             else:
