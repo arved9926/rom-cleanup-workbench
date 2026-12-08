@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -880,9 +881,13 @@ class Collection:
         from workbench_gamelist import is_frontend_helper, is_side_file
 
         new = []
-        # known as a game before helper and side files counted as no game (Scan_for_new_games.alg, Title.srm)
-        helpers = [rom for rom in rom_names
-                   if rows.get(rom) == "game" and (is_frontend_helper(rom) or is_side_file(rom))]
+        # an empty file is no game (menu.ldb of ArkOS, 0 bytes; Merkliste 45): the sizes of the last scan
+        empty = {name for (name,) in self._db.execute(
+            "SELECT name FROM files WHERE platform_id = ? AND size = 0", (platform_id,))}
+        # known as a game before helper, side and empty files counted as no game (Scan_for_new_games.alg,
+        # Title.srm, menu.ldb)
+        helpers = [rom for rom in rom_names if rows.get(rom) == "game" and (
+            is_frontend_helper(rom) or is_side_file(rom) or rom in empty)]
         if helpers:  # known as a game before helper files counted as no game (Scan_for_new_games.alg)
             with self._db:
                 self._db.executemany("UPDATE game_info SET kind = 'no_game' WHERE platform_id = ? AND rom = ?",
@@ -891,7 +896,7 @@ class Collection:
         for rom in rom_names:
             if rom in rows:
                 continue
-            kind = "no_game" if is_bios(rom) or is_side_file(rom) else "game"
+            kind = "no_game" if is_bios(rom) or is_side_file(rom) or rom in empty else "game"
             rows[rom] = kind
             new.append((platform_id, rom, kind, None if kind == "no_game" else title_of(rom)))
         if new:
@@ -1749,6 +1754,10 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
     results = decide_parts(parts, config, unnumbered, titles, not_games)
     info = members_info(collection, folders)
     prefer_known_twin(results, info)
+    if is_arcade_folder(folders[0]) and len(folders) > 1:  # arcade gone into mame (Merkliste 44)
+        dat = mame_dat(find_mame_dat(collection.root, folders))
+        if dat:
+            prefer_dat_fit(results, dat)
     apply_played(results, info, config.prefer_played)
     for directory, _facts in parts:  # each folder only its own: a same name in the other folder may differ
         collection.update_checksums(collection.key(directory), {
@@ -1845,6 +1854,106 @@ def _known_weight(info: dict | None) -> tuple:
         return (False, 0, 0, False)
     return (bool(info.get("favorite")), info.get("playtime") or 0, info.get("playcount") or 0,
             not info.get("created"))
+
+
+# Merkliste 44: arcade and mame are one platform. Of two sets of one name from different folders (other MAME
+# versions), the one that fits MAME 2003-Plus stays: its ROM files by name and size as in the DAT the collection
+# brings (mame/clrmamepro/mame2003/mame2003.dat).
+MAME_DAT_NAMES = ("mame2003-plus.dat", "mame2003_plus.dat", "mame2003.dat")
+_DAT_FOLDERS = ("clrmamepro", "dat", "dats")
+_MAME_DATS: dict = {}  # path -> (mtime, set -> {(rom, size)})
+
+
+_DAT_PLACES: dict = {}  # (roms folder, platform folders) -> the DAT found there, so that a NAS is asked once
+
+
+def find_mame_dat(root: Path, folders) -> Path | None:
+    """The DAT of MAME 2003-Plus (or 2003) in a folder clrmamepro, dat or dats of the platform's folders."""
+    key = (str(root), tuple(folders))
+    known = _DAT_PLACES.get(key, ...)
+    if known is not ... and (known is None or known.is_file()):
+        return known
+    _DAT_PLACES[key] = found = _find_mame_dat(root, folders)
+    return found
+
+
+def _find_mame_dat(root: Path, folders) -> Path | None:
+    for folder in folders:
+        base = Path(root) / folder
+        try:
+            tops = [entry.name for entry in os.scandir(base) if entry.is_dir() and entry.name.casefold() in _DAT_FOLDERS]
+        except OSError:
+            continue
+        for top in tops:
+            for current, dirs, files in os.walk(base / top):
+                if len(Path(current).relative_to(base).parts) >= 3:
+                    dirs[:] = []
+                names = {name.casefold(): name for name in files}
+                for wanted in MAME_DAT_NAMES:
+                    if wanted in names:
+                        return Path(current) / names[wanted]
+    return None
+
+
+def mame_dat(path: Path | None) -> dict[str, frozenset]:
+    """set name -> its ROM files (name, size) a DAT asks for: none merged from the parent, none without a dump.
+    Read with a pattern: the DAT of MAME 2003 is no well-formed XML."""
+    if path is None:
+        return {}
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        return {}
+    known = _MAME_DATS.get(str(path))
+    if known is not None and known[0] == mtime:
+        return known[1]
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    sets = {}
+    for game in re.finditer(r'<(?:game|machine) name="([^"]+)"(.*?)</(?:game|machine)>', text, re.S):
+        roms = set()
+        for rom in re.finditer(r"<rom ([^>]*)/>", game.group(2)):
+            values = dict(re.findall(r'(\w+)="([^"]*)"', rom.group(1)))
+            if values.get("merge") or values.get("status") == "nodump" or not values.get("size", "").isdigit():
+                continue
+            roms.add((values.get("name", "").casefold(), int(values["size"])))
+        sets[game.group(1).casefold()] = frozenset(roms)
+    _MAME_DATS[str(path)] = (mtime, sets)
+    return sets
+
+
+def dat_fit(entry, dat: dict) -> float:
+    """How well a set fits the DAT: the share of the ROM files it asks for that the ZIP holds (name and size)."""
+    wanted = dat.get(Path(entry.path.name).stem.casefold())
+    if not wanted or entry.members is None:
+        return 0.0
+    have = {(PurePosixPath(member.name).name.casefold(), member.size) for member in entry.members}
+    return len(wanted & have) / len(wanted)
+
+
+def prefer_dat_fit(results: list[GroupResult], dat: dict) -> None:
+    """Of two sets of one name from different folders, the one that fits the DAT better stays (Merkliste 44)."""
+    from rom_cleanup_workbench import Note, find_problems
+
+    for result in results:
+        if len(result.keep) != 1:
+            continue
+        kept = result.keep[0]
+        best, best_fit = kept, dat_fit(kept, dat)
+        for other in result.marked:
+            if (other.path.name.casefold() == kept.path.name.casefold() and other.path.parent != kept.path.parent
+                    and dat_fit(other, dat) > best_fit):
+                best, best_fit = other, dat_fit(other, dat)
+        if best is kept:
+            continue
+        result.keep[0] = best
+        result.marked[result.marked.index(best)] = kept
+        kept.notes = [note for note in best.notes if getattr(note, "kind", None) in ("tie", "warning")]
+        kept.notes.append(Note("dat_fit", names=f"{best.path.parent.name}/{best.path.name}"))
+        best.notes = [note for note in best.notes if getattr(note, "kind", None) not in ("tie", "warning")]
+        result.problems = find_problems(result.keep, result.marked)
 
 
 def prefer_known_twin(results: list[GroupResult], info: dict[str, dict]) -> None:
@@ -2173,6 +2282,10 @@ def collection_subfolders(directory: Path) -> list[str]:
             files = [path for path in rom_files(child) if path.suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS]
         except OSError:
             continue
+        # Settings of an emulator (sfc.cfg, smc.cfg) are no program files: they do not make a game folder of it
+        # (sfc/Featured Games, Merkliste 41). Program files (DOS: .exe) and what an emulator writes beside
+        # its games (fbneo/1944.nv: another emulator's set) still do.
+        files = [path for path in files if path.suffix.casefold() != ".cfg"]
         if len(files) < 2 or any(path.suffix.casefold() not in kinds and (
                 path.suffix.casefold() in PROGRAM_EXTENSIONS or path.suffix.casefold() in SAVE_FILE_EXTENSIONS
                 or not path.suffix) for path in files):
@@ -2300,8 +2413,14 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
 
 
 def has_game_files(names) -> bool:
-    """At least one file that is no side file such as info.txt, a picture or a PDF."""
-    return any(Path(name).suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS for name in names)
+    """At least one file that is no side file such as info.txt, a picture or a PDF, and no helper file of a
+    frontend or empty file (Merkliste 45: easyrpg with only Scan_for_new_games.easyrpg and an empty menu.ldb
+    holds no game). names: file names, or a folder listing (name -> (size, time)), whose sizes then count."""
+    from workbench_gamelist import is_no_game_file
+
+    sizes = names if isinstance(names, dict) else {}
+    return any(Path(name).suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS
+               and not is_no_game_file(name, (sizes.get(name) or (None,))[0]) for name in names)
 
 
 class ScanCancelled(Exception):

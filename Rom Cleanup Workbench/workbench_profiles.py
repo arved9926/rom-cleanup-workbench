@@ -343,6 +343,14 @@ def _referenced(folder: Path, rom: str) -> list[str]:
     return [str(base / PurePosixPath(name.replace("\\", "/"))) for name in names]
 
 
+def _standard_folder(name: str) -> str | None:
+    """The golden folder of a platform folder's system (arcade: mame), None if the system is not known."""
+    from workbench_platforms import BATOCERA, system_of, target_name
+
+    system = system_of(name)
+    return None if system is None else target_name(system, BATOCERA)
+
+
 def select(root: Path, profile: Profile) -> Selection:
     """What the profile takes from the golden copy of the roms folder root (see the module's text)."""
     from workbench_db import Collection, has_metadata
@@ -360,6 +368,9 @@ def select(root: Path, profile: Profile) -> Selection:
         if source != GAMELIST:
             sizes.setdefault(name, {})[relative] = size or 0
     platforms = {name.casefold() for name in profile.platforms}
+    # a folder that went into another of its system (arcade into mame, Merkliste 44) is chosen with that one
+    platforms |= {standard.casefold() for name in profile.platforms
+                  if (standard := _standard_folder(name)) is not None}
     chosen_genres = set(profile.genres)
     choices, extra, extra_size = [], {}, {}
     for name in sorted(sizes, key=str.casefold):

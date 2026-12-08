@@ -177,6 +177,22 @@ def _game_files(directory: Path) -> list[str]:
     return game_files(directory, skip=set(collection_subfolders(directory)))
 
 
+def _real_game_files(directory: Path) -> list[str]:
+    """_game_files without helper files of a frontend and empty files (Merkliste 45): a folder with only these
+    (easyrpg: Scan_for_new_games.easyrpg, an empty menu.ldb) holds no game."""
+    from workbench_gamelist import is_no_game_file
+
+    found = []
+    for relative in _game_files(directory):
+        try:
+            size = (directory / relative).stat().st_size if "/" not in relative else None
+        except OSError:
+            size = None
+        if not is_no_game_file(relative, size):
+            found.append(relative)
+    return found
+
+
 def _without_initial(relative: str) -> str:
     """A file of a collection subfolder sorted by initial ("A/Alleyway (World).zip") arrives in the platform
     folder without the letter: the golden copy holds the games flat."""
@@ -200,6 +216,13 @@ def consecutive_numbers(names) -> bool:
             and numbers[-1] - numbers[0] + 1 == len(numbers))
 
 
+def _folder_setting(relative: str, stems) -> bool:
+    """An emulator setting of a whole folder (sfc.cfg, smc.cfg in sfc/Featured Games), not of one game (Title
+    (USA).cfg beside Title (USA).sfc): no game's file has its name. Merkliste 41."""
+    path = PurePosixPath(relative)
+    return path.suffix.casefold() == ".cfg" and path.stem.casefold() not in stems
+
+
 def _mtime(path: Path) -> int:
     """When a file was last changed (0 if it cannot be read)."""
     try:
@@ -219,6 +242,10 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
     marked = {_key(path) for path in marked_paths(results)}
     renames = {_key(entry.path): target.name for entry, target in rename_plan(results)[0]}
     files = _game_files(directory)
+    if "/" in folder:  # sfc/Featured Games/sfc.cfg: a setting of that folder, of no use in the platform's
+        stems = {name.casefold() for relative in files if PurePosixPath(relative).suffix.casefold() != ".cfg"
+                 for name in (PurePosixPath(relative).stem, PurePosixPath(relative).name)}  # x.cfg, x.zip.cfg
+        files = [relative for relative in files if not _folder_setting(relative, stems)]
     if "/" in folder:  # a collection subfolder: its numbers go only if they count through (top100)
         strip = consecutive_numbers(relative for relative in files if "/" not in relative)
         renames = {_key(directory / relative): _FILE_NUMBER_RE.sub("", relative, count=1)
@@ -631,8 +658,11 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
             plan.platforms.append((row.folder, row.folder))
             built.add(row.folder)
             continue
-        if not row.has_games and not row.sources and not _game_files(root / row.folder):
-            continue  # an empty folder or only side files: nothing to copy (game folders such as DOS's count)
+        if not row.has_games and not row.sources and not _real_game_files(root / row.folder):
+            # an empty folder or only side files: nothing to copy (game folders such as DOS's count). What an
+            # earlier build copied of it goes (easyrpg with only its Scan_for_new_games script, Merkliste 45).
+            built.add(row.folder)
+            continue
         members = [row.folder, *row.sources]
         if row.state == NOT_SCANNED:
             plan.not_scanned += members
@@ -872,6 +902,14 @@ class GoldenGame:
     media: dict = field(default_factory=dict)  # category -> [paths in its gamelist entry]
     reason: str | None = None  # why the chosen profile leaves it out
     locked: bool = False  # locked by hand: no export takes it (Merkliste 29)
+    edited: set = field(default_factory=set)  # its fields changed by hand (e), marked ✎ (Merkliste 32)
+
+    @property
+    def source_rom(self) -> str:
+        """Its file's name in the folder of the collection it came from, as the database keeps its information
+        there ("057 Contra (USA).nes", "Featured Games/x.sfc" stays "x.sfc" in sfc/Featured Games)."""
+        prefix = f"{self.source_folder}/"
+        return self.source[len(prefix):] if self.source.startswith(prefix) else PurePosixPath(self.source).name
 
     @property
     def path(self) -> str:
@@ -994,6 +1032,8 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
         members |= {key for key, target in collection.merges().items() if target in members}  # its subfolders
         files = {path: values for path, values in collection.golden_files().items() if values[0] in members}
         locked = collection.locked_games()
+        edited = {folder: {rom: info["edited"] for rom, info in collection.game_info(folder).items() if info["edited"]}
+                  for folder in {values[0] for values in files.values()}}
     names = sorted({path.split("/", 1)[0] for path in files}, key=str.casefold)
     if golden is None or not names:
         return GoldenPage(title, "", [("note", tr("golden.view.none", platform=platform))], None)
@@ -1032,8 +1072,10 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
         for path, (source_folder, source, file_size, _mtime) in found.items():
             relative = path.split("/", 1)[1]
             info, game_media = (entries or {}).get(relative, ({}, {}))
-            games.append(GoldenGame(name, relative, source_folder, source, file_size or 0, info, game_media,
-                                    left_out.get((name, relative)), path in locked))
+            game = GoldenGame(name, relative, source_folder, source, file_size or 0, info, game_media,
+                              left_out.get((name, relative)), path in locked)
+            game.edited = set(edited.get(source_folder, {}).get(game.source_rom, set()))
+            games.append(game)
     subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)
     return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"))
 
@@ -1054,6 +1096,36 @@ def lock_game(root: Path, game: GoldenGame, locked: bool) -> bool:
     elif not locked and game.reason == "locked":
         game.reason = None  # what the profile says about it shows when the page is opened again
     return True
+
+
+def golden_game_info(root: Path, game: GoldenGame) -> dict | None:
+    """What the database knows about a game of the golden copy: the information of its file in the folder of the
+    collection it came from (the form of e shows it, Merkliste 32); None if nothing."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        return collection.game_info(game.source_folder).get(game.source_rom)
+
+
+def edit_golden_game(root: Path, game: GoldenGame, form: dict) -> list[str]:
+    """e on a game of the golden copy (Merkliste 32): the form is saved in the database, for the file in the
+    folder of the collection it came from, as e there does (the collection itself stays as it is; a field
+    changed by hand stays against later imports). Its gamelist.xml in the golden copy gets it at the next F12;
+    the page shows it at once. ValueError if a value is wrong. Returns the changed columns."""
+    from workbench_db import Collection
+    from workbench_view import parse_form
+
+    values = parse_form(form)
+    with Collection(root) as collection:
+        changed = collection.save_edits(game.source_folder, game.source_rom, values)
+    for column in changed:
+        if column in values and column != "genreid":
+            if values[column] in (None, ""):
+                game.info.pop(column, None)
+            else:
+                game.info[column] = values[column]
+    game.edited |= set(changed)
+    return changed
 
 
 def golden_game_blocks(game: GoldenGame, golden: Path | None = None) -> tuple[str, str, list]:
@@ -1077,10 +1149,12 @@ def golden_game_blocks(game: GoldenGame, golden: Path | None = None) -> tuple[st
     for column, label in FIELD_LABELS:
         value = _value(column, game.info.get(column))
         if value is not None:
-            blocks.append(("field", tr(label), value))
+            blocks.append(("field", tr(label), value + ("  ✎" if column in game.edited else "")))
             shown = True
     if not shown:
         blocks.append(("note", tr("golden.game.no_entry")))
+    if game.edited:
+        blocks.append(("note", tr("golden.game.edited_note")))
     blocks.append(("heading", tr("game.section.media")))
     if not game.media:
         blocks.append(("note", tr("game.no_media")))

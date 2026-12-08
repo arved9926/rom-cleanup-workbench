@@ -9580,7 +9580,7 @@ class NormalizeTests(OverviewWindowBase):
         before = CollectionSnapshot(self.roms)
         rows = self.rows()
         self.assertEqual({folder: rows[folder].merged_into for folder in ("SFC", "md", "pspminis", "VARCADE", "snesh")},
-                         {"SFC": "snes", "md": "genesis", "pspminis": "psp", "VARCADE": "arcade", "snesh": None})
+                         {"SFC": "snes", "md": "genesis", "pspminis": "psp", "VARCADE": "arcade", "snesh": None})  # no mame here
         self.assertEqual((rows["snes"].sources, rows["snes"].games, rows["snes"].marked), (["SFC"], 2, 1))
         self.assertEqual(self.plan().steps, [])  # nothing left for v
         workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
@@ -9591,7 +9591,7 @@ class NormalizeTests(OverviewWindowBase):
         self.assertEqual(sorted(path.name for path in (golden / "snes").iterdir()),
                          ["Game (USA).sfc", "Other (USA).sfc", "gamelist.xml"])
         self.assertTrue((golden / "psp" / "Mini (USA).iso").is_file())
-        self.assertTrue((golden / "arcade" / "vgame.7z").is_file())
+        self.assertTrue((golden / "mame" / "vgame.7z").is_file())  # arcade is mame (Merkliste 44)
 
     def test_j_keeps_a_folder_apart_and_v_brings_it_back(self):
         import workbench_db
@@ -10425,6 +10425,9 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.write("gb", "Featured Games/001 Super Mario Land.gb", b"sml")  # plain .gb next to ZIPs
         self.write("gb", "Featured Games/002 Tetris.gb", b"tetris")
         self.write("gb", "Featured Games/003 Kirby.gb", b"kirby")
+        # Merkliste 41: an emulator's setting of the folder (sfc/Featured Games/sfc.cfg) makes no game folder of
+        # it, and it is not copied into the platform
+        self.write("gb", "Featured Games/gb.cfg", b"settings")
         self.write_zip("gb", "complete works/A/Alleyway (World).zip", {"Alleyway (World).gb": b"alleyway"})  # again
         self.write_zip("gb", "complete works/A/Asteroids (USA, Europe).zip", {"Asteroids (USA, Europe).gb": b"ast"})
         self.write_zip("gb", "complete works/B/Balloon Kid (USA, Europe).zip", {"Balloon Kid (USA, Europe).gb": b"bk"})
@@ -10442,7 +10445,9 @@ class CollectionSubfolderTests(OverviewWindowBase):
         for key in ("gb/complete works", "gb/Featured Games"):
             self.assertEqual(workbench_db.integrate_subfolder(self.roms, key), "gb")
         workbench_db.open_platform(self.roms, gb, self.config)
-        self.assertEqual(self.rows()["gb"].games, 6)  # Alleyway once, Asteroids, Balloon Kid, three featured
+        # Alleyway once, Asteroids, Balloon Kid, three featured, and gb.cfg: the overview of the collection counts
+        # files by name, settings and saves too (Title.srm); the golden copy counts only games
+        self.assertEqual(self.rows()["gb"].games, 7)
         import workbench_golden
 
         outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
@@ -11641,6 +11646,96 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertIsNone(window.golden_panel)
         self.assertTrue(window.overview_panel.frame.winfo_manager())
 
+class GoldenEditTests(GoldenViewTests):
+    """Merkliste 32: e edits a game's information on the golden copy's page too, in the list of a folder's games
+    and in a game's view. Stored in the database for its file in the collection, as e there; the collection stays
+    as it is; the golden copy's gamelist.xml gets it at the next F12."""
+
+    def test_the_edit_is_stored_for_the_file_in_the_collection_and_reaches_the_golden_copy_at_f12(self):
+        import workbench_db
+        import workbench_golden
+        from workbench_view import form_values
+
+        before = CollectionSnapshot(self.roms)
+        page = workbench_golden.golden_page(self.roms, "snes")
+        game = page.games[0]  # Game (USA).sfc, from snes/057 Game (USA).sfc
+        self.assertEqual(game.source_rom, "057 Game (USA).sfc")
+        form = form_values(workbench_golden.golden_game_info(self.roms, game))
+        form.update(name="A Better Name", developer="Someone")
+        changed = workbench_golden.edit_golden_game(self.roms, game, form)
+        self.assertEqual(sorted(changed), ["developer", "name"])
+        self.assertEqual((game.name, game.edited), ("A Better Name", {"developer", "name"}))
+        info = workbench_db.load_game_info(self.roms / "snes")["057 Game (USA).sfc"]
+        self.assertEqual((info["name"], info["edited"]), ("A Better Name", {"developer", "name"}))
+        _title, _file, blocks = workbench_golden.golden_game_blocks(game)
+        fields = {block[1]: block[2] for block in blocks if block[0] == "field"}
+        self.assertEqual(fields["Name"], "A Better Name  ✎")
+        self.assertIn("next F12", " ".join(block[1] for block in blocks if block[0] == "note"))
+        page = workbench_golden.golden_page(self.roms, "snes")  # opened again: the mark stays
+        self.assertEqual(page.games[0].edited, {"developer", "name"})
+        assert_collection_unchanged(self, before)
+        gamelist = self.repository.folder / "Golden Copy" / "snes" / "gamelist.xml"
+        self.assertNotIn("A Better Name", gamelist.read_text(encoding="utf-8"))  # not yet
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertIn("<name>A Better Name</name>", gamelist.read_text(encoding="utf-8"))
+        assert_collection_unchanged(self, before)
+
+    def test_a_wrong_value_is_named_and_nothing_is_stored(self):
+        import workbench_golden
+        from workbench_view import form_values
+
+        game = workbench_golden.golden_page(self.roms, "snes").games[0]
+        form = form_values(workbench_golden.golden_game_info(self.roms, game))
+        form["rating"] = "9"
+        with self.assertRaises(ValueError):
+            workbench_golden.edit_golden_game(self.roms, game, form)
+        self.assertEqual(game.edited, set())
+
+    def test_e_in_the_window_on_the_games_and_in_a_game_view(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._g_key()
+        golden = window.golden_panel
+        golden.tree.selection_set("nes")
+        golden.open()
+        page = window.info_panel
+        page.tree.selection_set("nes/Title (USA).nes")
+        window._edit_key()  # e on the games: the form, in yellow, in place of the list
+        edit = window.edit_panel
+        self.assertIsNotNone(edit)
+        self.assertFalse(page.frame.winfo_manager())
+        self.assertEqual(edit.fields["name"].get(), "Title")
+        window._g_key()  # g in the form does nothing
+        window.demote_selected()  # nor does x
+        self.assertIs(window.edit_panel, edit)
+        self.assertFalse(page.games["nes/Title (USA).nes"].locked)
+        edit.fields["name"].set("Title Edited")
+        window.save_edit()
+        self.assertIsNone(window.edit_panel)
+        self.assertIs(window.info_panel, page)
+        self.assertTrue(page.frame.winfo_manager())
+        self.assertEqual(page.tree.item("nes/Title (USA).nes", "text"), "Title Edited")
+        self.assertEqual(window.status.get(), "1 field(s) saved.")
+        window._enter_key()  # the game's view
+        view = window.info_panel
+        self.assertEqual(view.kind, "golden_game")
+        self.assertIn("Title Edited  ✎", view.plain_text())
+        window._edit_key()  # e in the view
+        window.edit_panel.fields["developer"].set("Dev")
+        window.save_edit()
+        self.assertEqual(window.info_panel.kind, "golden_game")  # its view again, with what was saved
+        self.assertIn("Dev  ✎", window.info_panel.plain_text())
+        window._edit_key()
+        window._on_escape()  # Esc: back to the view, unsaved
+        self.assertIsNone(window.edit_panel)
+        self.assertEqual(window.info_panel.kind, "golden_game")
+        window._on_escape()  # back to the games
+        self.assertIs(window.info_panel, page)
+        window._on_escape()  # back to the rows: e there edits the profile, as before
+        self.assertIsNone(window.info_panel)
+        self.assertIsNotNone(window.golden_panel)
+
+
 class SideFileTests(GoldenViewTests):
     """Merkliste 12: save games and settings of an emulator stay with the games, but are no games. Merkliste 15:
     a name made from a file follows the file's new name. Merkliste 16: how complete the metadata are."""
@@ -12063,6 +12158,50 @@ class GoldenViewTerminalTests(OverviewTerminalBase):
             await self.settle(app, pilot)
             self.assertTrue(app.overview_open())
 
+    async def test_e_edits_a_game_of_the_golden_copy(self):
+        """Merkliste 32: e on the games of a folder and in a game's view."""
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("g")
+            await pilot.pause()
+            golden_table = app.screen.query_one("#golden-table")
+            golden_table.move_cursor(row=golden_table.get_row_index("nes"))
+            await pilot.press("enter")
+            await pilot.pause()
+            games_screen = app.screen
+            self.assertIsInstance(games_screen, self.tui.GoldenScreen)
+            games = games_screen.query_one("#golden-games")
+            games.move_cursor(row=games.get_row_index("nes/Title (USA).nes"))
+            await pilot.press("e")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.EditScreen)
+            app.screen.query_one("#edit-name").value = "Renamed"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertIs(app.screen, games_screen)
+            self.assertEqual(workbench_db.load_game_info(self.roms / "nes")["Title (USA).nes"]["name"], "Renamed")
+            self.assertEqual(games_screen.games["nes/Title (USA).nes"].name, "Renamed")
+            await pilot.press("enter")  # the game's view
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenGameScreen)
+            await pilot.press("e")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.EditScreen)
+            app.screen.query_one("#edit-developer").value = "Dev"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenGameScreen)  # its view again, with what was saved
+            self.assertIn("Dev  ✎", str(app.screen.query_one("#info-text").render()))
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIs(app.screen, games_screen)
+
     async def test_g_shows_the_golden_copy_and_esc_goes_back(self):
         import workbench_db
         import workbench_golden
@@ -12323,6 +12462,131 @@ class FrontendHelperFileTests(OverviewWindowBase):
         gamelist = (golden / "gamelist.xml").read_text(encoding="utf-8")
         self.assertIn("Mad Dog McCree.alg", gamelist)
         self.assertNotIn("Scan_for_new_games", gamelist)
+
+    def test_a_folder_with_only_helper_and_empty_files_holds_no_game(self):
+        """Merkliste 45: easyrpg of ArkOS holds only Scan_for_new_games.easyrpg, an empty menu.ldb and a log.
+        An empty file is no game; a folder with nothing else is no game folder, and what an earlier build copied
+        of it leaves the golden copy."""
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "easyrpg" / "EASYRPG").mkdir(parents=True)
+        self.write("easyrpg", "Scan_for_new_games.easyrpg", b"#!/bin/bash\n")
+        self.write("easyrpg", "menu.ldb", b"")
+        self.write("easyrpg", "easyrpg_log.txt", b"log")
+        self.write("easyrpg", "Game.easyrpg", b"game")  # a game at first: the folder reaches the golden copy
+        workbench_db.scan_all(self.roms)
+        self.assertEqual(workbench_db.load_game_info(self.roms / "easyrpg")["menu.ldb"]["kind"], "no_game")
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        golden = self.repository.folder / "Golden Copy" / "easyrpg"
+        self.assertTrue((golden / "Game.easyrpg").is_file())
+        rows = {row.name: row for row in workbench_golden.golden_overview(self.roms)}
+        self.assertEqual(rows["easyrpg"].games, 1)  # the game, not menu.ldb
+
+        (self.roms / "easyrpg" / "Game.easyrpg").unlink()
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertFalse(rows["easyrpg"].has_games)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertFalse(outcome.errors)
+        self.assertFalse([path for path in golden.rglob("*") if path.is_file()] if golden.exists() else [])
+        self.assertNotIn("easyrpg", {row.name for row in workbench_golden.golden_overview(self.roms)})
+
+    def test_an_empty_file_known_as_a_game_becomes_no_game_at_the_next_scan(self):
+        import workbench_db
+
+        (self.roms / "scummvm").mkdir()
+        self.write("scummvm", "menu.scummvm", b"")
+        self.write("scummvm", "Game.scummvm", b"game")
+        workbench_db.scan_all(self.roms)
+        with workbench_db.Collection(self.roms) as collection:  # as 0.31 kept it: a game
+            collection._db.execute("UPDATE game_info SET kind = 'game' WHERE rom = 'menu.scummvm'")
+            collection._db.commit()
+        workbench_db.scan_all(self.roms, full=True)
+        info = workbench_db.load_game_info(self.roms / "scummvm")
+        self.assertEqual((info["menu.scummvm"]["kind"], info["Game.scummvm"]["kind"]), ("no_game", "game"))
+        self.assertFalse(workbench_db.has_game_files({"menu.ldb": (0, 1), "Scan_for_new_games.x": (9, 1)}))
+        self.assertTrue(workbench_db.has_game_files({"menu.ldb": (0, 1), "Game.x": (9, 1)}))
+
+
+class ArcadeIntoMameTests(OverviewWindowBase):
+    """Merkliste 44: arcade is no platform of its own, it goes into mame by itself. Of two sets of one name with other
+    content (other MAME versions), the one that fits MAME 2003-Plus stays, by the DAT the collection brings; a BIOS
+    is there once; a profile that names arcade takes mame."""
+
+    DAT = ('<game name="1941"><rom name="a.bin" size="4" crc="1"/><rom name="b.bin" size="3" crc="2"/></game>'
+           '<game name="1942"><rom name="c.bin" size="2" crc="3"/></game>'
+           '<game name="neogeo"><rom name="sp-s2.sp1" size="4" crc="4"/></game>')
+
+    def setUp(self):
+        super().setUp()
+        (self.roms / "mame" / "clrmamepro" / "mame2003").mkdir(parents=True)
+        (self.roms / "arcade").mkdir()
+        (self.roms / "mame" / "clrmamepro" / "mame2003" / "mame2003.dat").write_text(self.DAT, encoding="utf-8")
+        self.write_zip("mame", "1941.zip", {"a.bin": b"1234", "b.bin": b"12"})  # a newer MAME: b.bin differs
+        self.write_zip("arcade", "1941.zip", {"a.bin": b"1234", "b.bin": b"123"})  # fits the DAT
+        self.write_zip("mame", "1942.zip", {"c.bin": b"12"})  # fits the DAT
+        self.write_zip("arcade", "1942.zip", {"c.bin": b"1", "d.bin": b"x"})
+        self.write_zip("mame", "neogeo.zip", {"sp-s2.sp1": b"bios"})
+        self.write_zip("arcade", "neogeo.zip", {"sp-s2.sp1": b"bios"})  # the same BIOS
+        self.write_zip("arcade", "only.zip", {"o.bin": b"o"})
+
+    def test_arcade_goes_into_mame_and_the_set_that_fits_mame_2003_plus_stays(self):
+        import zipfile
+
+        import workbench_db
+        import workbench_golden
+        from workbench_platforms import system_of
+
+        self.assertEqual((system_of("arcade"), system_of("mame")), ("mame", "mame"))
+        before = CollectionSnapshot(self.roms)
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual((rows["arcade"].merged_into, rows["mame"].sources), ("mame", ["arcade"]))
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertFalse(outcome.errors)
+        golden = self.repository.folder / "Golden Copy"
+        self.assertFalse((golden / "arcade").exists())
+        self.assertEqual(sorted(path.name for path in (golden / "mame").glob("*.zip")),
+                         ["1941.zip", "1942.zip", "neogeo.zip", "only.zip"])  # each set and the BIOS once
+        with zipfile.ZipFile(golden / "mame" / "1941.zip") as archive:
+            self.assertEqual(archive.read("b.bin"), b"123")  # the one from arcade: it fits the DAT
+        with zipfile.ZipFile(golden / "mame" / "1942.zip") as archive:
+            self.assertEqual(archive.namelist(), ["c.bin"])  # the one from mame
+        results = {result.title: result for result in workbench_db.open_platform(self.roms, self.roms / "mame", self.config)}
+        marked = results["1941"].marked[0]
+        self.assertEqual(marked.path.parent.name, "mame")
+        self.assertIn("arcade/1941.zip fits MAME 2003-Plus better", " ".join(marked.notes))
+        assert_collection_unchanged(self, before)
+
+    def test_without_a_dat_the_rules_decide_as_before(self):
+        import workbench_db
+
+        (self.roms / "mame" / "clrmamepro" / "mame2003" / "mame2003.dat").unlink()
+        workbench_db._DAT_PLACES.clear()
+        workbench_db.overview(self.roms, self.config)
+        workbench_db.scan_all(self.roms)
+        results = {result.title: result for result in workbench_db.open_platform(self.roms, self.roms / "mame", self.config)}
+        self.assertEqual(results["1941"].keep[0].path.parent.name, "mame")
+
+    def test_the_dat_is_read_by_name_and_size_merged_and_missing_roms_left_out(self):
+        import workbench_db
+
+        dat = self.roms / "x.dat"
+        dat.write_text('<game name="Clone"><rom name="P.BIN" size="4" merge="p.bin"/><rom name="c.bin" size="2"/>'
+                       '<rom name="n.bin" size="1" status="nodump"/></game>', encoding="utf-8")
+        self.assertEqual(workbench_db.mame_dat(dat), {"clone": frozenset({("c.bin", 2)})})
+        self.assertEqual(workbench_db.mame_dat(None), {})
+
+    def test_a_profile_that_names_arcade_takes_mame(self):
+        import workbench_db
+        import workbench_golden
+        import workbench_profiles
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        profile = workbench_profiles.Profile("Arcade", "batocera", platforms=["arcade"])
+        selection = workbench_profiles.select(self.roms, profile)
+        taken = {choice.folder for choice in selection.choices if choice.files and not choice.reason}
+        self.assertIn("mame", taken)
 
 
 class TargetProfileTests(OverviewWindowBase):
