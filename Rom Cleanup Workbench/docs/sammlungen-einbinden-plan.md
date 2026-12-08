@@ -72,9 +72,12 @@ Regeln:
 4. Metadaten zusammenführen.
 5. Entfernen einer Quelle, Doku, Terminal.
 
-## Offene Fragen
+## Entschieden (2026-12-08)
 
-1. **Vorrang bei Gleichstand:** immer die Hauptsammlung, oder die Reihenfolge der Liste frei wählbar?
-2. **Regeln:** Gelten die eigenen Regeln (`delete_tags`, Regionen, Hacks) auch für die eingebundene Sammlung, oder bekommt jede eigene?
-3. **Eigenes Game-Repository der eingebundenen Sammlung:** ignorieren, oder einmal ihre Handänderungen übernehmen (nur gelesen)?
-4. **Systeme, die nur die eingebundene Sammlung hat:** einfach dazu, oder erst nach Rückfrage?
+1. **Vorrang bei Gleichstand:** immer die Hauptsammlung. Die Reihenfolge der übrigen Sammlungen ist die der Liste.
+2. **Regeln:** Die eigenen Regeln, vor allem `delete_tags`, gelten für alle Sammlungen. Es gibt keine eigenen Regeln je Sammlung.
+4. **Systeme, die nur die eingebundene Sammlung hat:** Sie kommen ohne Rückfrage dazu. Rückgängig macht man das über „Entfernen einer Sammlung“ (siehe oben).
+
+## Noch offen
+
+3. **Eigenes Game-Repository der eingebundenen Sammlung:** Bringt die neue Sammlung schon ein eigenes Game-Repository mit (eine Datenbank aus einer anderen Workbench, mit Handänderungen `✎` oder ausgeschlossenen Spielen), dann wird es entweder ignoriert, oder seine Handänderungen werden einmal übernommen (nur gelesen). Das betrifft nur Sammlungen, die schon jemand mit der Workbench bearbeitet hat. Eine Sammlung ohne eigenes Game-Repository betrifft es nicht.
