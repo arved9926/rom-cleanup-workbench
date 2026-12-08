@@ -322,6 +322,10 @@ Die Liste `Profil:` über den Zeilen (oder `p`, das zum nächsten Profil weiters
   - **Anbernic Linux:** keine `gamelist.xml`, dafür ein Bild je Spiel als `Imgs/<ROM-Name>.png`, so wie es die Stock-Firmware und ihr Tiny Scraper ablegen. Genommen wird das erste vorhandene von Boxart, Cover, 3D-Box, Bild, Screenshot, Thumbnail, Mix, Titelbild, Marquee und Logo. Die Firmware zeigt nur PNG; ein JPG wird umgewandelt, wenn Pillow installiert ist (`pip install pillow`), sonst ausgelassen und im Probelauf gezählt. Videos zeigt die Stock-Firmware nicht.
   - **Anbernic Android:** `ES-DE/gamelists/<System>/gamelist.xml` und die Medien in `ES-DE/downloaded_media/<System>/covers`, `screenshots`, `titlescreens`, `marquees`, `videos`, `manuals` und so weiter, jeweils mit dem Namen der ROM, wie ES-DE sie sucht.
 - Eine `gamelist.xml` im Ziel wird ersetzt, wenn sich etwas geändert hat.
+- Auch `snap`, `title` und `thumb` aus der `gamelist.xml` gehen als Medien mit; die `gamelist.xml` im Ziel nennt nie eine Datei, die dort fehlt.
+- Nicht kopiert werden die DAT-Ordner eines ROM-Managers (`clrmamepro`, `dat`, `dats`) und keine `gamelist.xml` aus Unterordnern; ES-DE liest sie dort nicht und warnt bei jedem Start.
+- **Emulator-Dateien** (Spielstände wie `.srm` und `.state`, `.nv`, `.hi`, `.cfg`, FinalBurns `.fs`, alles in Ordnern wie `cfg`, `hi`, `nvram`, `saves`, `ppsspp` oder `SAVEDATA`) gehen nur mit, solange das Ziel keine hat: Liegt die Datei dort schon, bleibt die des Geräts, auch wenn sie sich geändert hat. Ein Export löscht sie nie.
+- **BIOS-Dateien** wie `neogeo.zip` oder `pgm.zip` gehen bei einem Zielprofil immer mit, sobald es ein Spiel ihres Ordners nimmt, ganz gleich, was das Profil verlangt (Metadaten, Sterne, Genre); sie zählen nicht als Spiel.
 - Immer echte Kopien, auch auf demselben Laufwerk: Eine Änderung an einer Datei im Ziel erreicht die Golden Copy nie.
 - Ein weiterer Export in denselben Ordner kopiert nur, was neu ist oder sich geändert hat (Größe oder Zeit). Dateien im Ziel, die der Export nicht nennt, bleiben liegen.
 
