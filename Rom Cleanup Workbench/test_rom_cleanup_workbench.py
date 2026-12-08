@@ -12476,6 +12476,25 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
                           app.screen.query_one("#profile-genres")._options)
             self.assertGreaterEqual(genres.region.width, longest + 4)  # no entry is cut off
 
+    async def test_the_form_stores_the_folders_of_the_export(self):
+        """Merkliste 35 in the terminal: the folders are typed."""
+        import workbench_profiles
+        from textual.widgets import Input, Select
+
+        card = str(self.roms.parent / "card" / "ROMs")
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await self.golden_page(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            app.screen.query_one("#profile-name", Input).value = "Card"
+            app.screen.query_one("#profile-backend", Select).value = "anbernic_android"
+            app.screen.query_one("#profile-games-dir", Input).value = card
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+        [profile] = workbench_profiles.load_profiles(self.roms)
+        self.assertEqual((profile.games_dir, profile.esde_dir), (card, None))
+
     async def test_plus_makes_a_profile_p_chooses_e_edits_and_del_deletes(self):
         import workbench_profiles
         from textual.widgets import Input, SelectionList
@@ -13011,3 +13030,189 @@ class TargetProfileTests(OverviewWindowBase):
         workbench_golden.lock_game(self.roms, contra, False)  # free again: the next export brings it back
         workbench_export.run_export(workbench_export.export_plan(self.roms, "batocera", self.config))
         self.assertTrue(exported.is_file())
+
+
+class ExportFolderTests(TargetProfileTests):
+    """Merkliste 35: a profile exports into a folder of its own choice (an SD card), warns about games no export
+    of it put there, mixes its entries into the gamelist.xml there and never touches what is not its own."""
+
+    def card(self, *parts):
+        return self.base / "card" / Path(*parts) if parts else self.base / "card"
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.roms.parent
+
+    def profile(self, **rules):
+        import workbench_profiles
+
+        rules.setdefault("games_dir", str(self.card("roms")))
+        return workbench_profiles.Profile("Card", rules.pop("backend", "batocera"), **rules)
+
+    def export(self, profile, fresh=False):
+        import workbench_export
+
+        plan = workbench_export.export_plan(self.roms, profile.backend, self.config, profile=profile, fresh=fresh)
+        self.assertIsNone(plan.problem)
+        return plan, workbench_export.run_export(plan)
+
+    def test_the_folders_are_stored_and_checked(self):
+        import workbench_profiles
+
+        profile = workbench_profiles.profile_from_form("Card", "anbernic_android", [], "", "", "", [], [], "",
+                                                       str(self.card("ROMs")), str(self.card("ES-DE")))
+        workbench_profiles.save_profile(self.roms, profile)
+        [loaded] = workbench_profiles.load_profiles(self.roms)
+        self.assertEqual((loaded.games_dir, loaded.esde_dir), (str(self.card("ROMs")), str(self.card("ES-DE"))))
+        other = workbench_profiles.profile_from_form("Linux", "anbernic_linux", [], "", "", "", [], [], "", "",
+                                                     str(self.card("ES-DE")))
+        self.assertEqual((other.games_dir, other.esde_dir), (None, None))  # ES-DE's folder is Android's only
+        with self.assertRaises(ValueError):
+            workbench_profiles.profile_from_form("Card", "batocera", [], "", "", "", [], [], "", "ROMs")
+
+    def test_the_export_goes_into_the_chosen_folder_and_keeps_its_list_there(self):
+        import json
+
+        plan, outcome = self.export(self.profile())
+        self.assertEqual(outcome.errors, [])
+        self.assertEqual(plan.target, self.card("roms"))
+        self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
+        listed = json.loads(self.card("roms", ".rcw-export.json").read_text(encoding="utf-8"))
+        self.assertIn("nes/Contra (USA).nes", listed)
+        self.assertFalse((self.repository.folder / "Targets" / "Batocera" / "Card").exists())
+        self.card("roms", "nes", "Mine (USA).nes").write_bytes(b"mine")
+        plan, outcome = self.export(self.profile(platforms=["snes"]))  # nes no longer taken
+        self.assertFalse(self.card("roms", "nes", "Contra (USA).nes").exists())
+        self.assertTrue(self.card("roms", "nes", "Mine (USA).nes").is_file())  # not its own: stays
+
+    def test_games_no_export_put_there_are_named_before_copying(self):
+        import shutil
+
+        import workbench_export
+
+        (self.card("roms", "nes")).mkdir(parents=True)
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"other")
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        shutil.copy2(golden / "Zelda (USA).nes", self.card("roms", "nes", "Zelda (USA).nes"))  # a copy by hand
+        self.card("roms", "nes", "Contra (USA).nes").write_bytes(b"another Contra")  # same name, other content
+        plan = workbench_export.export_plan(self.roms, "batocera", self.config, profile=self.profile())
+        self.assertEqual(plan.foreign, [("nes", 2)])
+        self.assertIn("nes: 2", plan.message())
+        self.assertIn("Copy anyway", plan.message())
+        workbench_export.run_export(plan)  # copy anyway
+        self.assertTrue(self.card("roms", "nes", "Other (USA).nes").is_file())
+        self.assertEqual(self.card("roms", "nes", "Contra (USA).nes").read_bytes(), b"c" * 1000)
+        again = workbench_export.export_plan(self.roms, "batocera", self.config, profile=self.profile())
+        self.assertEqual(again.foreign, [("nes", 1)])  # Contra and Zelda are its own now
+
+    def test_emptying_the_folders_deletes_only_those_it_writes_into(self):
+        import workbench_export
+
+        for folder in ("nes", "gba"):
+            self.card("roms", folder).mkdir(parents=True)
+            self.card("roms", folder, "Other (USA).x").write_bytes(b"other")
+        self.card("roms", "nes", "Other (USA).srm").write_bytes(b"save")
+        plan = workbench_export.export_plan(self.roms, "batocera", self.config, profile=self.profile())
+        self.assertEqual(plan.foreign, [("nes", 1)])
+        self.assertIn("nes: 1", workbench_export.foreign_text(plan))
+        fresh, outcome = workbench_export.clear_and_export(plan, self.roms, self.config, self.profile())
+        self.assertEqual(outcome.errors, [])
+        self.assertFalse(self.card("roms", "nes", "Other (USA).x").exists())
+        self.assertFalse(self.card("roms", "nes", "Other (USA).srm").exists())
+        self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
+        self.assertTrue(self.card("roms", "gba", "Other (USA).x").is_file())  # a folder it does not write into
+        self.assertTrue(fresh.fresh)
+
+    def test_its_entries_are_mixed_into_the_gamelist_the_device_keeps(self):
+        import workbench_export
+
+        self.export(self.profile())
+        gamelist = self.card("roms", "nes", "gamelist.xml")
+        text = gamelist.read_text(encoding="utf-8")
+        self.assertIn("Contra", text)
+        played = text.replace("<name>Contra</name>",
+                              "<name>Contra</name><playcount>7</playcount><favorite>true</favorite>")
+        played = played.replace("</gameList>", "<game><path>./Other (USA).nes</path><name>Other</name></game>"
+                                               "</gameList>")
+        gamelist.write_text(played, encoding="utf-8")
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"other")
+        plan, outcome = self.export(self.profile(min_stars=4.5))  # Contra (0.8) and Unrated no longer taken
+        self.assertEqual(outcome.errors, [])
+        text = gamelist.read_text(encoding="utf-8")
+        self.assertIn("<name>Other</name>", text)  # foreign: stays
+        self.assertNotIn("Contra", text)  # its own, no longer taken: goes
+        self.assertIn("Zelda", text)
+        self.assertEqual(self.card("roms", "nes", "gamelist.xml.bak").read_text(encoding="utf-8"), played)
+        plan, outcome = self.export(self.profile())  # Contra back: an entry of its own again, the device's fields
+        text = gamelist.read_text(encoding="utf-8")
+        self.assertIn("<name>Other</name>", text)
+        self.assertIn("Contra", text)
+        merged = workbench_export.merge_gamelist(
+            played, played.replace("<playcount>7</playcount><favorite>true</favorite>", ""),
+            self.card("roms", "nes"), {self.card("roms", "nes", "Contra (USA).nes")})
+        self.assertIn("<playcount>7</playcount>", merged)  # the device's fields stay with a replaced entry
+        self.assertIn("<favorite>true</favorite>", merged)
+
+    def test_a_gamelist_with_only_its_own_entries_goes_with_them(self):
+        self.export(self.profile())
+        self.assertTrue(self.card("roms", "psx", "gamelist.xml").is_file())
+        self.export(self.profile(platforms=["nes"]))
+        self.assertFalse(self.card("roms", "psx", "gamelist.xml").exists())
+        self.assertTrue(self.card("roms", "psx", "gamelist.xml.bak").is_file())
+
+    def test_android_puts_es_de_into_its_own_folder(self):
+        import json
+
+        profile = self.profile(backend="anbernic_android", games_dir=str(self.card("ROMs")),
+                               esde_dir=str(self.base / "internal" / "ES-DE"))
+        plan, outcome = self.export(profile)
+        self.assertEqual(outcome.errors, [])
+        self.assertTrue(self.card("ROMs", "nes", "Contra (USA).nes").is_file())
+        self.assertTrue((self.base / "internal" / "ES-DE" / "gamelists" / "nes" / "gamelist.xml").is_file())
+        self.assertFalse(self.card("ROMs", "nes", "gamelist.xml").exists())
+        listed = json.loads((self.base / "internal" / "ES-DE" / ".rcw-export.json").read_text(encoding="utf-8"))
+        self.assertIn("gamelists/nes/gamelist.xml", listed)
+
+    def test_the_list_of_an_export_before_is_read_and_moved(self):
+        """An export into Targets before Merkliste 35 kept one list beside roms."""
+        import json
+
+        import workbench_profiles
+
+        profile = workbench_profiles.Profile("Old", "batocera")
+        plan, _outcome = self.export(profile)
+        folder = plan.target.parent
+        listed = json.loads((plan.target / ".rcw-export.json").read_text(encoding="utf-8"))
+        (plan.target / ".rcw-export.json").unlink()
+        (folder / ".rcw-export.json").write_text(json.dumps([f"roms/{name}" for name in listed]), encoding="utf-8")
+        plan, _outcome = self.export(workbench_profiles.Profile("Old", "batocera", platforms=["snes"]))
+        self.assertEqual(plan.foreign, [])
+        self.assertFalse((plan.target / "nes" / "Contra (USA).nes").exists())
+        self.assertFalse((folder / ".rcw-export.json").exists())
+        self.assertTrue((plan.target / ".rcw-export.json").is_file())
+
+    def test_the_window_asks_twice_before_it_empties_the_folders(self):
+        import time
+
+        self.card("roms", "nes").mkdir(parents=True)
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"other")
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        asked = []
+
+        def ask(kind, title, message, buttons, default, *args, **kwargs):
+            asked.append((kind, [value for _key, value in buttons]))
+            return {1: "clear", 2: True}.get(len(asked), None)
+
+        with mock.patch.object(window, "ask", ask), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo"), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showwarning"):
+            window.export_to("batocera", asked=True, profile=self.profile())
+            deadline = time.monotonic() + 20
+            while (window._busy is not None or len(asked) < 2 or not self.card("roms", "nes", "Contra (USA).nes").exists()) \
+                    and time.monotonic() < deadline:
+                window.root.update()
+                time.sleep(0.01)
+        self.assertEqual(asked, [("warning", ["clear", "go", None]), ("warning", [True, False])])
+        self.assertFalse(self.card("roms", "nes", "Other (USA).nes").exists())
+        self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
