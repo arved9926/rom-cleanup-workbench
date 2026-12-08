@@ -1687,6 +1687,7 @@ class GoldenOverviewScreen(Screen):
         self.profiles = load_profiles(root)
         self.profile = None  # None: the whole golden copy
         self.selection = None  # what the profile takes (workbench_profiles.select)
+        self.busy = False  # a profile's games are chosen: no key acts meanwhile (Merkliste 37, 38)
 
     def _yellow(self) -> str:
         return "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
@@ -1825,15 +1826,35 @@ class GoldenOverviewScreen(Screen):
         profile = self.profile
         status = self.query_one("#status", Static)
         status.update(Text(tr("profile.working", name=profile.name), style="bold white on #b00020"))
+        self._set_busy(True)
 
         def work() -> None:
             try:
-                self.selection = select(self.root_folder, profile)
-                self.fill()
-            finally:
-                status.update(self._status_text())
+                selection, error = select(self.root_folder, profile), None
+            except Exception as problem:  # the page must not stay locked, whatever happens
+                selection, error = None, str(problem) or type(problem).__name__
+            self.app.call_from_thread(done, selection, error)
 
-        self.call_after_refresh(work)
+        def done(selection, error) -> None:
+            self._set_busy(False)
+            status.update(self._status_text())
+            if error is not None:
+                self.app.notify(error, severity="error", timeout=8)
+                return
+            self.selection = selection
+            self.fill()
+
+        self.app.run_worker(work, thread=True, group="profile", exit_on_error=False)
+
+    def _set_busy(self, busy: bool) -> None:
+        """While a profile's games are chosen: the button greyed out, the keys without effect (Merkliste 37, 38)."""
+        self.busy = busy
+        try:
+            self.query_one("#golden-back", Button).disabled = busy
+        except Exception:  # noqa: BLE001 - not composed (yet)
+            pass
+
+
 
     def _status_text(self) -> str:
         rows = list(self.rows.values())
@@ -1849,14 +1870,20 @@ class GoldenOverviewScreen(Screen):
 
     def action_next_profile(self) -> None:
         """p: the next profile; after the last one the whole golden copy again."""
+        if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
         index = self.profiles.index(self.profile) + 1 if self.profile in self.profiles else 0
         self.choose_profile(index if index < len(self.profiles) else None)
         self.app.notify(self.profile.name if self.profile is not None else tr("profile.whole"), timeout=3)
 
     def action_new_profile(self) -> None:
+        if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
         self.app.push_screen(ProfileScreen(self.root_folder, None, list(self.rows)), self._profile_saved)
 
     def action_edit_profile(self) -> None:
+        if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
         if self.profile is None:
             self.app.notify(tr("profile.none_chosen"), timeout=4)
             return
@@ -1868,6 +1895,8 @@ class GoldenOverviewScreen(Screen):
             self.app.notify(tr("profile.saved", name=name), timeout=4)
 
     def action_delete_profile(self) -> None:
+        if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
         from workbench_profiles import delete_profile
 
         if self.profile is None:
@@ -1887,6 +1916,8 @@ class GoldenOverviewScreen(Screen):
     def action_export(self) -> None:
         """b: the profile chosen into Targets/<device>/<profile>; with the whole golden copy the device is asked,
         as b in the overview does. The export runs in the overview, which shows its progress."""
+        if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
         app, profile = self.app, self.profile
         self.dismiss(None)
         overview = app.screen
@@ -1898,10 +1929,14 @@ class GoldenOverviewScreen(Screen):
             app.call_after_refresh(overview.action_export)
 
     def action_close(self) -> None:
+        if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
         self.dismiss(None)
 
     def action_open(self) -> None:
         """Enter: the games of the highlighted folder in columns; with a profile those it leaves out are grey."""
+        if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
         from workbench_golden import golden_page
 
         row = self.selected()
@@ -1916,6 +1951,8 @@ class GoldenOverviewScreen(Screen):
         self.app.push_screen(GoldenScreen(page, self.golden, self.root_folder), back)
 
     def action_open_folder(self) -> None:
+        if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
         from workbench_golden import open_in_file_manager
 
         row = self.selected()
@@ -1982,13 +2019,18 @@ class ProfileScreen(Screen):
                 for name in PROFILE_METADATA:
                     yield Checkbox(tr(f"profile.metadata.{name}"), profile is not None and name in profile.metadata,
                                    id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
+            # Merkliste 34: each list as wide as its longest entry, side by side on the left
+            heading = tr("profile.field.platforms")
+            names = [genre_name(number) + ("  " if main else "") for number, main in genre_items()]
             with Horizontal(id="profile-lists"):
-                with Vertical():
-                    yield Static(tr("profile.field.platforms"), classes="profile-list-label", markup=False)
+                with Vertical(id="profile-platforms-box") as box:
+                    box.styles.width = max([len(name) for name in self.folders] + [len(heading) - 8, 16]) + 8
+                    yield Static(heading, classes="profile-list-label", markup=False)
                     platforms = {name.casefold() for name in (profile.platforms if profile is not None else [])}
                     yield SelectionList(*((name, name, name.casefold() in platforms) for name in self.folders),
                                         id="profile-platforms", compact=True)
-                with Vertical():
+                with Vertical(id="profile-genres-box") as box:
+                    box.styles.width = max(len(name) for name in names) + 8
                     yield Static(tr("profile.field.genres"), classes="profile-list-label", markup=False)
                     genres = set(profile.genres if profile is not None else [])
                     yield SelectionList(*(((genre_name(number) if main is None else "  " + genre_name(number)),
@@ -2391,7 +2433,7 @@ class WorkbenchApp(App):
     .profile-short { width: 10; margin-right: 2; background: #222222; }
     .profile-metadata { width: auto; margin-right: 2; }
     #profile-lists { height: 1fr; margin-top: 1; }
-    #profile-lists > Vertical { width: 1fr; margin-right: 2; }
+    #profile-lists > Vertical { margin-right: 2; }
     .profile-list-label { height: auto; color: #aaaaaa; }
     #profile-lists SelectionList { height: 1fr; background: #111111; }
     .edit-row { height: auto; }
@@ -3555,7 +3597,7 @@ class WorkbenchApp(App):
 
         self._in_background(screen, lambda report: export_plan(root, backend, config, report, profile=profile),
                             planned,
-                            banner=tr("export.patience"))
+                            banner=tr("export.dry_run"))  # nothing copied yet (Merkliste 36)
 
     def _export_finished(self, screen: OverviewScreen, plan, outcome) -> None:
         message = outcome.message(plan)

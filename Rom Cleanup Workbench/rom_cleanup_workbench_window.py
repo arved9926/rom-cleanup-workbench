@@ -61,6 +61,7 @@ _HIGHLIGHT_STYLE = "Highlight.TLabel"
 _HIGHLIGHT_FRAME_STYLE = "Highlight.TFrame"
 _GOLDEN_STYLE = "Golden.TLabel"  # the title and status bar on the golden copy's page
 _GOLDEN_FRAME_STYLE = "Golden.TFrame"
+_GOLDEN_BAR_STYLE = "Golden.Horizontal.TProgressbar"  # the bar at the bottom on the golden copy's page, yellow
 _APP_NAME = "Rom Cleanup Workbench"
 _LINE_COLOR = "#888888"
 _LOCKED_TEXT = "#b0b0b0"  # light grey: a game of the golden copy locked by hand (Merkliste 29)
@@ -588,11 +589,15 @@ class GoldenPanel:
         self.choice.pack(side="left")
         self.choice.bind("<<ComboboxSelected>>", lambda _event: window.choose_profile(
             self.choice.current() - 1 if self.choice.current() > 0 else None))
+        self.controls = [self.choice]  # greyed out while the program works (Merkliste 38)
         for key, command in (("profile.new", window.new_profile), ("profile.edit", window.edit_profile),
                              ("profile.delete", window.delete_profile), ("profile.export", window.export_profile)):
-            ttk.Button(controls, text=tr(key), command=command).pack(side="left", padx=(8, 0))
+            button = ttk.Button(controls, text=tr(key), command=command)
+            button.pack(side="left", padx=(8, 0))
+            self.controls.append(button)
         self.back_button = ttk.Button(controls, text=tr("golden.back_button"), command=window.close_golden)
         self.back_button.pack(side="right")
+        self.controls.append(self.back_button)
         self._backend_label = backend_label
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
         tree.heading("#0", text=tr("golden.overview.folder"), anchor="w")
@@ -631,6 +636,7 @@ class GoldenPanel:
             row=5, column=0, columnspan=2, sticky="w")
         tree.bind("<Return>", lambda _event: self.open() or "break")
         tree.bind("<Double-Button-1>", lambda _event: self.open() or "break")
+        tree.bind("<Configure>", self._fit_sources, add="+")
         self.fill_choice()
         self.show(None)
         if self.order:  # the first folder, below its manufacturer's heading
@@ -641,6 +647,29 @@ class GoldenPanel:
         self.choice.configure(values=[tr("profile.whole"), *(profile.name for profile in self.profiles)])
         index = self.profiles.index(self.profile) + 1 if self.profile in self.profiles else 0
         self.choice.current(index)
+
+    def set_busy(self, busy: bool) -> None:
+        """While a profile's games are chosen, the export's dry run or the export runs: the profile's choice and
+        the buttons are greyed out, and back again afterwards (Merkliste 38)."""
+        for widget in self.controls:
+            if widget.winfo_exists():
+                if widget is self.choice:
+                    widget.state(["disabled"] if busy else ["!disabled", "readonly"])
+                else:
+                    widget.state(["disabled"] if busy else ["!disabled"])
+
+    def _fit_sources(self, _event=None) -> None:
+        """"From" takes what the other columns leave: Tk does not shrink it by itself when the profile's column
+        comes in, so that gamelist and state were cut off on the right."""
+        tree = self.tree
+        available = tree.winfo_width()
+        if available <= 1:  # not drawn yet: <Configure> fits it
+            return
+        shown = [column for column in tree["displaycolumns"] if column != "sources"]
+        others = tree.column("#0", "width") + sum(tree.column(column, "width") for column in shown)
+        width = max(available - others - 4, 120)
+        if tree.column("sources", "width") != width:
+            tree.column("sources", width=width)
 
     _MAKER = "*maker*"  # + the manufacturer's label: the heading row of a group
 
@@ -657,6 +686,7 @@ class GoldenPanel:
         tree.delete(*tree.get_children())
         tree.configure(displaycolumns=self._COLUMNS if selection is not None else
                        tuple(column for column in self._COLUMNS if column != "taken"))
+        self._fit_sources()
         by_folder = selection.by_folder() if selection is not None else {}
 
         def counted(row) -> tuple[int, int, int]:  # games taken, games, size shown
@@ -710,6 +740,8 @@ class GoldenPanel:
         return self.rows.get(selection[0]) if selection else None
 
     def open(self) -> None:
+        if self.window._golden_busy():
+            return
         row = self.selected()
         if row is not None:
             self.window.open_golden_view(row.platform, row.state)
@@ -873,15 +905,16 @@ class ProfileForm:
         self.window = window
         self.old_name = profile.name if profile is not None else None
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
-        frame.columnconfigure(1, weight=1)
-        frame.columnconfigure(3, weight=1)
+        # Platforms and genres side by side on the left, each as wide as its longest entry; the free room stays
+        # on the right (Merkliste 34: on a large screen they stood far apart).
+        frame.columnconfigure(4, weight=1)
         frame.rowconfigure(4, weight=1)
         title = tr("profile.form_edit", name=profile.name) if profile is not None else tr("profile.form_new")
         ttk.Label(frame, text=title, font=window.bold_font, foreground=_CHANGED_TEXT).grid(
-            row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
+            row=0, column=0, columnspan=5, sticky="w", pady=(0, 10))
         self.name = tk.StringVar(frame, profile.name if profile is not None else "")
         fields = ttk.Frame(frame)  # before the device's list: made later, the frame would hide it
-        fields.grid(row=1, column=0, columnspan=4, sticky="ew")
+        fields.grid(row=1, column=0, columnspan=5, sticky="w")
         self.backends = list(BACKENDS)
         self.backend = ttk.Combobox(fields, width=30, state="readonly", values=[backend_label(name) for name in self.backends])
         self.backend.current(self.backends.index(profile.backend) if profile is not None and profile.backend
@@ -930,22 +963,29 @@ class ProfileForm:
             widget.bind("<Control-s>", lambda _event: window.save_profile() or "break")
         ttk.Label(frame, text=tr("profile.field.platforms")).grid(row=3, column=0, columnspan=2, sticky="w",
                                                                     pady=(10, 4))
-        ttk.Label(frame, text=tr("profile.field.genres"), wraplength=520).grid(row=3, column=2, columnspan=2, sticky="w",
+        ttk.Label(frame, text=tr("profile.field.genres"), wraplength=520).grid(row=3, column=2, columnspan=3, sticky="w",
                                                                  pady=(10, 4), padx=(16, 0))
         self.platforms = self._check_tree(frame, 4, 0, [(name, name, "") for name in folders],
-                                          {name.casefold() for name in (profile.platforms if profile else [])})
+                                          {name.casefold() for name in (profile.platforms if profile else [])},
+                                          tr("profile.field.platforms"))
         items = [(str(number), genre_name(number), str(main) if main else "") for number, main in genre_items()]
         self.genres = self._check_tree(frame, 4, 2, items, {str(number) for number in (profile.genres if profile else [])})
         buttons = ttk.Frame(frame)
-        buttons.grid(row=5, column=0, columnspan=4, sticky="e", pady=(10, 0))
+        buttons.grid(row=5, column=0, columnspan=5, sticky="e", pady=(10, 0))
         ttk.Button(buttons, text=tr("profile.save"), command=window.save_profile).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=tr("settings.cancel"), command=window.close_profile_form).pack(side="left")
         entries[0].focus_set()
 
-    def _check_tree(self, frame, row: int, column: int, items, checked: set):
+    def _check_tree(self, frame, row: int, column: int, items, checked: set, heading: str = ""):
         """A list with a check mark per entry: a click or Space ticks or unticks it."""
         tree = ttk.Treeview(frame, show="tree", selectmode="browse", height=12)
         tree.grid(row=row, column=column, sticky="nsew", padx=(16, 0) if column else (0, 0))
+        font = tkfont.nametofont("TkDefaultFont")
+        nested = any(parent for _key, _name, parent in items)
+        # as wide as the longest entry with its check mark (and the indent of a sub genre), plus a margin
+        # and never narrower than its heading, which would otherwise push the lists apart
+        tree.column("#0", width=max(max([font.measure("☑ " + name) for _key, name, _parent in items] or [160])
+                                    + (60 if nested else 30) + 24, font.measure(heading)), stretch=False)
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         scrollbar.grid(row=row, column=column + 1, sticky="nsw")
         tree.configure(yscrollcommand=scrollbar.set)
@@ -2191,6 +2231,8 @@ class ReviewWindow:
                               ("selectBackground", _SELECTED), ("selectForeground", _WHITE)):
             self.root.option_add(f"*TCombobox*Listbox.{option}", color)
         style.configure("Horizontal.TProgressbar", background=_GREEN, troughcolor=_DARK_GRAY, bordercolor=_GRAY, thickness=24)
+        style.configure(_GOLDEN_BAR_STYLE, background=_CHANGED_TEXT, troughcolor=_DARK_GRAY, bordercolor=_GRAY,
+                        thickness=24)
         style.configure("Vertical.TScrollbar", background=_GRAY, troughcolor=_BLACK, arrowcolor=_WHITE, bordercolor=_BLACK)
         style.map("Vertical.TScrollbar", background=[("active", _LIGHT_GRAY)])
 
@@ -2433,7 +2475,7 @@ class ReviewWindow:
 
     def _quit_key(self) -> None:
         """q goes one step back like Esc, but not while the settings, the folder choice or a question is open."""
-        if self.edit_panel is not None:
+        if self.edit_panel is not None or (self._golden_busy() and not self._questions):
             return  # q in the form is a letter; outside the fields it does not throw the form away
         if self.info_panel is not None and not self._questions:
             self.close_info()
@@ -2448,7 +2490,7 @@ class ReviewWindow:
 
     def _g_key(self) -> None:
         """g: in the overview the golden copy (and back); in a platform the gamelist report."""
-        if self.edit_panel is not None:
+        if self.edit_panel is not None or self._golden_busy():
             return  # the form of a game: Esc or Cancel leave it
         if self.info_panel is not None and self.info_panel.kind in ("golden", "golden_game"):
             self.close_info()  # back to the games, or to the golden copy's rows
@@ -2490,6 +2532,8 @@ class ReviewWindow:
         self.title_row.configure(style=frame)
         for widget in (self.title_label, self.folder_label, self.status_label):
             widget.configure(style=label)
+        # the bar at the bottom as well: yellow on the golden copy's page (Merkliste 39)
+        self.bottom_progress.configure(style=_GOLDEN_BAR_STYLE if golden else "Horizontal.TProgressbar")
 
     def choose_profile(self, index: int | None) -> None:
         """The profile at index of the page's list (None: the whole golden copy): the rows show what it takes."""
@@ -2604,7 +2648,7 @@ class ReviewWindow:
             self.export_to(backend)
 
     def close_golden(self) -> None:
-        if self.golden_panel is None:
+        if self.golden_panel is None or self._golden_busy():
             return
         self.golden_panel.frame.destroy()
         self.golden_panel = None
@@ -3460,6 +3504,9 @@ class ReviewWindow:
         """_wait_for with a red line across the top and the moving bar in the status row: the work may take a
         while, and the window shows that it is busy."""
         banner = self._show_banner(text)
+        golden = self.golden_panel
+        if golden is not None:
+            golden.set_busy(True)
         bar = self.bottom_progress
         bar.configure(mode="indeterminate", value=0, maximum=100)
         bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
@@ -3472,6 +3519,8 @@ class ReviewWindow:
             bar.stop()
             bar.place_forget()
             banner.destroy()
+            if golden is not None and golden.frame.winfo_exists():
+                golden.set_busy(False)
 
     def _show_banner(self, text: str, background: str = "#b00020", foreground: str = "white"):
         """A line across the top of the middle, above the overview and covering nothing: red for long work
@@ -3507,6 +3556,9 @@ class ReviewWindow:
         widgets = (panel.buttons + [panel.full_box]) if panel is not None else []
         for widget in widgets:
             widget.state(["disabled"])
+        golden = self.golden_panel  # its profile's choice and buttons too (Merkliste 38)
+        if golden is not None:
+            golden.set_busy(True)
         self._refresh_locks()  # Folder... too
         bar = self.bottom_progress
         bar.configure(mode="indeterminate", value=0, maximum=100)
@@ -3544,6 +3596,8 @@ class ReviewWindow:
             for widget in widgets:
                 if widget.winfo_exists():
                     widget.state(["!disabled"])
+            if golden is not None and golden.frame.winfo_exists():
+                golden.set_busy(False)
             if panel is not None and panel.frame.winfo_exists():
                 panel.refresh_export()
             self._refresh_locks()
@@ -3842,7 +3896,7 @@ class ReviewWindow:
                 self.status.set(message.split("\n")[0])
 
         self._in_background(lambda report: export_plan(root, backend, config, report, profile=profile), planned,
-                            banner=tr("export.patience"))
+                            banner=tr("export.dry_run"))  # nothing copied yet (Merkliste 36)
 
     def _normalize_key(self) -> None:
         """v in the overview: plans that the folders of one system go into one (genesis and md into megadrive),
@@ -4114,9 +4168,16 @@ class ReviewWindow:
         else:
             self.tree.focus_set()
 
+    def _golden_busy(self) -> bool:
+        """The golden copy's page while the program works for it (a profile's games are chosen, the export's dry
+        run, the export): Esc, g, q and Back do nothing until it is done (Merkliste 37)."""
+        return self.golden_panel is not None and (self._busy is not None or self._waiting)
+
     def _on_escape(self) -> None:
         if self._questions:
             self._answer(self._questions[-1][3])
+        elif self._golden_busy():
+            return
         elif self._merge_source is not None and self._overview_keys_work():
             self._merge_source = None
             self.status.set(tr("merge.cancelled"))

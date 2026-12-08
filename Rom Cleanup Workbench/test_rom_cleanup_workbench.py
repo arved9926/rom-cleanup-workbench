@@ -11245,7 +11245,7 @@ class LongWorkBannerTests(OverviewWindowBase):
 
         def banners():
             return [widget.cget("text") for widget in window.root.pack_slaves() if isinstance(widget, tk.Label)
-                    and "patient" in widget.cget("text")]
+                    and ("patient" in widget.cget("text") or "Dry run" in widget.cget("text"))]
 
         with mock.patch.object(module, name, slow), mock.patch("rom_cleanup_workbench_window.messagebox.showerror"):
             start()
@@ -11271,7 +11271,7 @@ class LongWorkBannerTests(OverviewWindowBase):
         self.run_slowly(window, workbench_db, "scan_all", window.scan_all, "Scanning all platforms can take")
         self.run_slowly(window, workbench_golden, "golden_plan", window.confirm_delete, "The golden copy can take")
         self.run_slowly(window, workbench_export, "export_plan", lambda: window.export_to("batocera"),
-                        "Exporting can take")
+                        "Dry run: nothing is copied yet")
 
 
 class LongWorkBannerTerminalTests(OverviewTerminalBase):
@@ -11956,6 +11956,53 @@ class ProfilePageTests(GoldenViewTests):
         window._g_key()
         return window
 
+    def test_while_the_page_works_its_controls_are_grey_and_esc_g_q_do_nothing(self):
+        """Merkliste 37, 38: a profile's games are chosen, the export's dry run or the export runs."""
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("All", "batocera"))
+        window = self.page()
+        panel = window.golden_panel
+        seen = {}
+        real = window._wait_for
+
+        def wait_for(work):  # looks at the page while the profile's games are chosen
+            window._waiting = True
+            seen["busy"] = window._golden_busy()
+            seen["grey"] = [widget.instate(["disabled"]) for widget in panel.controls]
+            window._waiting = False
+            return real(work)
+
+        with mock.patch.object(window, "_wait_for", wait_for):
+            window.choose_profile(0)
+        self.assertEqual((seen["busy"], set(seen["grey"])), (True, {True}))
+        self.assertEqual({widget.instate(["disabled"]) for widget in panel.controls}, {False})  # free again
+        self.assertTrue(panel.choice.instate(["readonly"]))
+        window._busy = "reading"  # as during the export's dry run
+        for key in (window._on_escape, window._g_key, window._quit_key, window.close_golden):
+            key()
+            self.assertIs(window.golden_panel, panel)
+        panel.tree.selection_set("nes")
+        panel.open()
+        self.assertIsNone(window.info_panel)
+        window._busy = None
+        window._on_escape()
+        self.assertIsNone(window.golden_panel)
+
+    def test_the_bar_is_yellow_on_the_page_and_the_dry_run_says_nothing_is_copied_yet(self):
+        """Merkliste 36, 39."""
+        import translations
+
+        window = self.page()
+        self.assertEqual(str(window.bottom_progress.cget("style")), "Golden.Horizontal.TProgressbar")
+        window._on_escape()  # back to the overview: green again
+        self.assertEqual(str(window.bottom_progress.cget("style")), "Horizontal.TProgressbar")
+        self.assertIn("nothing is copied yet", translations.tr("export.dry_run"))
+        with mock.patch.object(window, "_in_background") as background:
+            window._g_key()
+            window.export_to("batocera")
+        self.assertEqual(background.call_args.kwargs["banner"], translations.tr("export.dry_run"))
+
     def test_a_new_profile_is_saved_from_its_form_and_the_rows_show_what_it_takes(self):
         import workbench_profiles
 
@@ -11976,6 +12023,29 @@ class ProfilePageTests(GoldenViewTests):
         self.assertEqual(panel.tree.set("nes", "taken"), "0 of 2")
         self.assertEqual(panel.tree.set("snes", "taken"), "1 of 1")
         self.assertIn("Profile Only snes", panel.summary.cget("text"))
+
+    def test_platforms_and_genres_stand_side_by_side_as_wide_as_their_longest_entry(self):
+        """Merkliste 34: on a wide window the lists stay together on the left; the free room is on the right."""
+        from tkinter import font as tkfont
+
+        window = self.make_window(self.roms)
+        window.root.geometry("1800x900")
+        window.open_folder(self.roms)
+        window._g_key()
+        window.new_profile()
+        form = window.profile_form
+        window.root.update()
+        font = tkfont.nametofont("TkDefaultFont")
+        for tree in (form.platforms, form.genres):
+            longest = max(font.measure("☑ " + name) for name in tree.names.values())
+            self.assertGreaterEqual(tree.column("#0", "width"), longest)
+        platforms_end = form.platforms.winfo_rootx() + form.platforms.winfo_width()
+        gap = form.genres.winfo_rootx() - platforms_end
+        self.assertLess(gap, 60)  # the platform's scroll bar and a small margin between them
+        free = form.frame.winfo_rootx() + form.frame.winfo_width() - (form.genres.winfo_rootx()
+                                                                       + form.genres.winfo_width())
+        self.assertGreater(free, 300)  # the room left over stays on the right
+        window.close_profile_form()
 
     def test_the_form_ticks_the_metadata_a_game_must_have(self):
         import workbench_profiles
@@ -12102,6 +12172,26 @@ class ProfilePageTests(GoldenViewTests):
         self.assertEqual([text for text, _label in shown], ["Profile Snes: choosing the games of the golden copy ..."])
         self.assertFalse(shown[0][1].winfo_exists())  # gone when the work is done
         self.assertEqual(window.golden_panel.tree.set("snes", "taken"), "1 of 1")
+
+    def test_with_a_profile_every_column_fits_beside_from(self):
+        """The profile's column comes in: From gives way, so that gamelist and state are not cut off on the right."""
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("All", "batocera"))
+        window = self.page()
+        window.root.geometry("900x600")
+        window.root.update()
+        window.choose_profile(0)
+        window.root.update()
+        tree = window.golden_panel.tree
+        used = tree.column("#0", "width") + sum(tree.column(column, "width") for column in tree["displaycolumns"])
+        self.assertLessEqual(used, tree.winfo_width())
+        self.assertIn("taken", tree["displaycolumns"])
+        window.choose_profile(None)  # back to the whole golden copy: From takes the room again
+        window.root.update()
+        used = tree.column("#0", "width") + sum(tree.column(column, "width") for column in tree["displaycolumns"])
+        self.assertLessEqual(used, tree.winfo_width())
+        self.assertGreater(used, tree.winfo_width() - 10)
 
     def test_x_locks_a_game_light_grey_and_k_frees_it(self):
         """Merkliste 29 in the window: x and k on a folder's games of the golden copy."""
@@ -12311,6 +12401,21 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
         table = page.query_one("#golden-table")
         return str(table.get_cell(folder, "taken")).strip()
 
+    async def test_the_form_s_lists_stand_side_by_side_on_the_left(self):
+        """Merkliste 34: on a wide terminal platforms and genres stay together; the free room is on the right."""
+        app = self.app(self.roms)
+        async with app.run_test(size=(220, 40)) as pilot:
+            await self.golden_page(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            platforms = app.screen.query_one("#profile-platforms-box")
+            genres = app.screen.query_one("#profile-genres-box")
+            self.assertLess(genres.region.x - platforms.region.right, 4)
+            self.assertGreater(220 - genres.region.right, 60)
+            longest = max(len(option.prompt.plain) for option in
+                          app.screen.query_one("#profile-genres")._options)
+            self.assertGreaterEqual(genres.region.width, longest + 4)  # no entry is cut off
+
     async def test_plus_makes_a_profile_p_chooses_e_edits_and_del_deletes(self):
         import workbench_profiles
         from textual.widgets import Input, SelectionList
@@ -12396,6 +12501,40 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
         self.assertTrue((target / "roms" / "snes" / "Game (USA).sfc").is_file())
         self.assertFalse((target / "roms" / "nes").exists())
 
+    async def test_while_a_profile_is_chosen_no_key_acts(self):
+        """Merkliste 37, 38 in the terminal: the profile's games are chosen in the background; meanwhile Esc and the
+        other keys of the page do nothing and its button is greyed out."""
+        import threading
+
+        import workbench_profiles
+        from textual.widgets import Button
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("All", "batocera"))
+            page = await self.golden_page(app, pilot)
+            release, real = threading.Event(), workbench_profiles.select
+
+            def select(root, profile):
+                release.wait(10)
+                return real(root, profile)
+
+            with mock.patch.object(workbench_profiles, "select", select):
+                await pilot.press("p")
+                await pilot.pause()
+                self.assertTrue(page.busy)
+                self.assertTrue(page.query_one("#golden-back", Button).disabled)
+                await pilot.press("escape")
+                await pilot.press("g")
+                await pilot.pause()
+                self.assertIs(app.screen, page)
+                release.set()
+                await self.settle(app, pilot)
+            self.assertFalse(page.busy)
+            self.assertFalse(page.query_one("#golden-back", Button).disabled)
+            self.assertEqual(self.taken(page, "nes"), "1 of 1")
+            self.assertIs(app.screen, page)
+
     async def test_x_locks_a_game_and_k_frees_it(self):
         """Merkliste 29 in the terminal; the profile's figures are counted again on the way back."""
         import workbench_db
@@ -12430,10 +12569,9 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             with workbench_db.Collection(self.roms) as collection:
                 self.assertEqual(collection.locked_games(), set())
+            await pilot.press("escape")  # back to the rows: e there edits the profile (on the games: a game)
+            await self.settle(app, pilot)
             await pilot.press("e")  # the form has the stars as well
-            await pilot.press("escape")
-            await pilot.pause()
-            await pilot.press("e")
             await pilot.pause()
             self.assertEqual(app.screen.query_one("#profile-stars", Input).value, "")
 
