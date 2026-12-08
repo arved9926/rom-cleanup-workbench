@@ -529,6 +529,12 @@ def is_frontend_helper(name: str) -> bool:
     return bool(_FRONTEND_HELPER.match(Path(PurePosixPath(name).name).stem))
 
 
+def is_no_game_file(name: str, size: int | None = None) -> bool:
+    """A file among the games that is none: a helper file of a frontend (Scan_for_new_games.easyrpg) or an
+    empty file (menu.ldb, menu.scummvm of ArkOS: 0 bytes). Merkliste 45."""
+    return is_frontend_helper(name) or size == 0
+
+
 # Files an emulator writes next to the games: save games, save states, settings, the memory of an arcade board.
 SIDE_FILE_EXTENSIONS = frozenset({".srm", ".sav", ".eep", ".mpk", ".fla", ".sra", ".rtc", ".dsv", ".mcr",
                                   ".cfg", ".nv", ".hi", ".state", ".auto"})

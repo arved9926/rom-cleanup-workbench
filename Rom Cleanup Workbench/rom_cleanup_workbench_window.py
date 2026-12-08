@@ -1041,18 +1041,19 @@ class InfoPanel:
 class EditPanel:
     """The form for a game's information (e in the game view), in place of the list."""
 
-    def __init__(self, window: "ReviewWindow", result, entry, info: dict | None):
+    def __init__(self, window: "ReviewWindow", result, entry, info: dict | None, name: str | None = None):
         from workbench_view import EDIT_FIELDS, edit_label, form_values
 
         self.window = window
         self.result, self.entry = result, entry
+        self.golden = None  # a game of the golden copy (Merkliste 32): (game, the panel it was opened from)
         values = form_values(info)
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(1, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
-        ttk.Label(heading, text=tr("game.edit.title", name=entry.path.name), font=window.bold_font,
-                  foreground=_KEEP_TEXT).pack(side="left")
+        ttk.Label(heading, text=tr("game.edit.title", name=name or entry.path.name), font=window.bold_font,
+                  foreground=_CHANGED_TEXT if name else _KEEP_TEXT).pack(side="left")
         ttk.Button(heading, text=tr("settings.cancel"), command=window.close_edit).pack(side="right", padx=(8, 0))
         ttk.Button(heading, text=tr("settings.save"), command=window.save_edit).pack(side="right")
         ttk.Label(heading, text=tr("game.edit.hint"), foreground=_LIGHT_GRAY).pack(side="right", padx=(0, 16))
@@ -2447,6 +2448,8 @@ class ReviewWindow:
 
     def _g_key(self) -> None:
         """g: in the overview the golden copy (and back); in a platform the gamelist report."""
+        if self.edit_panel is not None:
+            return  # the form of a game: Esc or Cancel leave it
         if self.info_panel is not None and self.info_panel.kind in ("golden", "golden_game"):
             self.close_info()  # back to the games, or to the golden copy's rows
         elif self.golden_panel is not None:
@@ -2637,7 +2640,7 @@ class ReviewWindow:
             return
         title, subtitle, blocks = golden_game_blocks(game, page.golden)
         info = self.info_panel = InfoPanel(self, "golden_game", title, subtitle, blocks)
-        info.folder, info.back = page.folder, page
+        info.folder, info.back, info.game = page.folder, page, game
         page.frame.pack_forget()
         info.frame.pack(fill="both", expand=True)
         self._refresh_locks()
@@ -2646,6 +2649,8 @@ class ReviewWindow:
         """o in the view of the golden copy: its folder in Explorer."""
         from workbench_golden import open_in_file_manager
 
+        if self.edit_panel is not None:
+            return
         info = self.info_panel
         if info is not None and info.kind in ("golden", "golden_game"):
             folder = info.folder
@@ -2800,9 +2805,14 @@ class ReviewWindow:
             self.toggle_game_view()
 
     def _edit_key(self) -> None:
-        """e in the game view: the form for the game's information; on the golden copy's page: the profile's."""
+        """e in the game view: the form for the game's information; on the golden copy's page: the profile's; on
+        the games of a folder of the golden copy and in the view of one of them: the game's (Merkliste 32)."""
         if self._golden_page_free():
             self.edit_profile()
+            return
+        if (self.info_panel is not None and self.info_panel.kind in ("golden", "golden_game") and not self._questions
+                and self._busy is None and self.keys_panel is None and self.edit_panel is None):
+            self.open_golden_edit()
             return
         if (self.info_panel is not None and self.info_panel.kind == "game" and not self._questions
                 and self.keys_panel is None):
@@ -2822,9 +2832,54 @@ class ReviewWindow:
         self._show_panel(panel.frame)
         panel.first.focus_set()
 
+    def open_golden_edit(self) -> None:
+        """e on a game of the golden copy: the form, filled with what the database knows about its file in the
+        collection; saved there (Merkliste 32), the collection itself stays as it is."""
+        from workbench_golden import golden_game_info
+
+        panel = self.info_panel
+        game = panel.selected() if panel.kind == "golden" else getattr(panel, "game", None)
+        if game is None:
+            self.status.set(tr("game.no_selection"))
+            return
+        info = golden_game_info(self.collection_root, game)
+        if info is not None and info.get("kind") == "no_game":
+            self.status.set(tr("game.no_game"))
+            return
+        if info is None:  # nothing known yet: the form starts from what its gamelist.xml says
+            info = dict(game.info)
+        edit = self.edit_panel = EditPanel(self, None, None, info, name=game.file)
+        edit.golden = (game, panel)
+        panel.frame.pack_forget()
+        edit.frame.pack(fill="both", expand=True)
+        self._refresh_locks()
+        edit.first.focus_set()
+
+    def _close_golden_edit(self, saved: bool) -> None:
+        """Back from the form to the games of the golden copy or to the game's view, as it was opened."""
+        game, panel = self.edit_panel.golden
+        self.edit_panel.frame.destroy()
+        self.edit_panel = None
+        if panel.kind == "golden_game":  # its view again, with what was saved
+            back = panel.back
+            panel.frame.destroy()
+            self.info_panel = back
+            if saved:
+                back.show()
+            self.open_golden_game(game)
+            return
+        if saved:
+            panel.show()
+        panel.frame.pack(fill="both", expand=True)
+        self._refresh_locks()
+        panel.tree.focus_set()
+
     def close_edit(self, reopen: bool = True) -> None:
         """Back to the game view, without saving."""
         if self.edit_panel is None:
+            return
+        if self.edit_panel.golden is not None:
+            self._close_golden_edit(saved=False)
             return
         self.edit_panel.frame.destroy()
         self.edit_panel = None
@@ -2838,6 +2893,17 @@ class ReviewWindow:
 
         panel = self.edit_panel
         if panel is None:
+            return
+        if panel.golden is not None:
+            from workbench_golden import edit_golden_game
+
+            try:
+                changed = edit_golden_game(self.collection_root, panel.golden[0], panel.values())
+            except (OSError, ValueError) as error:
+                messagebox.showerror(tr("game.edit.error_title"), str(error), parent=self.root)
+                return
+            self._close_golden_edit(saved=True)
+            self.status.set(tr("game.edit.saved", count=len(changed)) if changed else tr("game.edit.unchanged"))
             return
         try:
             changed = edit_game(panel.entry.path.parent, panel.entry.path.name, panel.values())
@@ -3329,7 +3395,7 @@ class ReviewWindow:
     def _golden_games_page(self) -> bool:
         """The games of a folder of the golden copy are shown: x and k lock and free a game there."""
         return (self.info_panel is not None and self.info_panel.kind == "golden" and not self._questions
-                and self._busy is None)
+                and self._busy is None and self.edit_panel is None)
 
     def confirm_delete(self) -> None:
         """F12 and Clean up...: the golden copy of the game repository is brought up to date, after one

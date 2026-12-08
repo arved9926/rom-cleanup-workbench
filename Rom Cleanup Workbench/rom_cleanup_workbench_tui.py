@@ -1432,7 +1432,7 @@ class GoldenScreen(Screen):
     BINDINGS = [Binding("escape,q,Q,g,G", "close", show=False), Binding("o,O", "open_folder", show=False),
                 Binding("enter", "open", show=False, priority=True),
                 Binding("x,X", "lock", show=False), Binding("k,K", "unlock", show=False),
-                Binding("f1,question_mark", "show_keys", show=False)]
+                Binding("e,E", "edit", show=False), Binding("f1,question_mark", "show_keys", show=False)]
     COLUMNS = ("name", "media", "desc", "size", "rating", "players", "year")
     _FIRST_DOWN = ("media", "desc", "size", "rating", "players")  # the most or best first; name and year ascending
     FOLDER = "*folder*"  # + the folder's name: its heading row, if a platform has several
@@ -1562,7 +1562,48 @@ class GoldenScreen(Screen):
         if game is None:
             return
         title, subtitle, blocks = golden_game_blocks(game, self.golden)
-        self.app.push_screen(GoldenGameScreen(title, subtitle, blocks, self.folder))
+        self.app.push_screen(GoldenGameScreen(title, subtitle, blocks, self.folder, game, self))
+
+    def action_edit(self) -> None:
+        """e: the form for the highlighted game's information (Merkliste 32)."""
+        game = self.selected()
+        if game is not None:
+            self.edit_game(game)
+
+    def edit_game(self, game, view: "GoldenGameScreen | None" = None) -> None:
+        """The form for a game of the golden copy, filled with what the database knows about its file in the
+        collection; saved there, the collection itself stays as it is. view: its view, shown again afterwards."""
+        from workbench_golden import edit_golden_game, golden_game_info
+
+        if self.root_folder is None:
+            return
+        info = golden_game_info(self.root_folder, game)
+        if info is not None and info.get("kind") == "no_game":
+            self.app.notify(tr("game.no_game"), timeout=3)
+            return
+
+        def save(screen: EditScreen) -> None:
+            try:
+                changed = edit_golden_game(self.root_folder, game, screen.values())
+            except (OSError, ValueError) as error:
+                self.app.show_message("error", tr("game.edit.error_title"), str(error))
+                return
+            screen.dismiss(changed)
+
+        def closed(changed) -> None:
+            if changed is None:
+                return
+            self.fill()
+            self.app.notify(tr("game.edit.saved", count=len(changed)) if changed else tr("game.edit.unchanged"),
+                            timeout=3)
+            if view is not None:  # its view again, with what was saved
+                from workbench_golden import golden_game_blocks
+
+                view.dismiss()
+                title, subtitle, blocks = golden_game_blocks(game, self.golden)
+                self.app.push_screen(GoldenGameScreen(title, subtitle, blocks, self.folder, game, self))
+
+        self.app.push_screen(EditScreen(game.file, info if info is not None else dict(game.info), save), closed)
 
     def action_close(self) -> None:
         self.dismiss(self.changed)
@@ -1603,11 +1644,16 @@ class GoldenGameScreen(InfoScreen):
     or Esc go back to the games, o opens the folder."""
 
     BINDINGS = [Binding("escape,q,Q,g,G,enter", "close", show=False), Binding("o,O", "open_folder", show=False),
-                Binding("f1,question_mark", "show_keys", show=False)]
+                Binding("e,E", "edit_golden", show=False), Binding("f1,question_mark", "show_keys", show=False)]
 
-    def __init__(self, title: str, subtitle: str, blocks: list, folder):
+    def __init__(self, title: str, subtitle: str, blocks: list, folder, game=None, owner=None):
         super().__init__("golden_game", title, subtitle, blocks)
         self.folder = folder
+        self.game, self.owner = game, owner  # e: the form, through the games' page it was opened from
+
+    def action_edit_golden(self) -> None:
+        if self.game is not None and self.owner is not None:
+            self.owner.edit_game(self.game, self)
 
     def action_open_folder(self) -> None:
         GoldenScreen.action_open_folder(self)
@@ -1989,16 +2035,18 @@ class EditScreen(Screen):
 
     BINDINGS = [Binding("ctrl+s", "save", show=False, priority=True), Binding("escape", "cancel", show=False)]
 
-    def __init__(self, name: str, info: dict | None):
+    def __init__(self, name: str, info: dict | None, on_save=None):
         super().__init__()
         self.file_name = name
         self.info = info
+        self.on_save = on_save  # a game of the golden copy (Merkliste 32): saved there, not by the list
 
     def compose(self) -> ComposeResult:
         from workbench_view import EDIT_FIELDS, edit_label, form_values
 
         values = form_values(self.info)
-        green = _green(self.app)
+        green = _green(self.app) if self.on_save is None else (
+            "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341")  # the golden copy in yellow
         with Horizontal(id="keys-head"):
             yield Static(Text(tr("game.edit.title", name=self.file_name), style=f"bold {green}"), id="keys-title")
             yield Static(tr("game.edit.tui_hint"), id="keys-hint", markup=False)
@@ -2054,6 +2102,9 @@ class EditScreen(Screen):
             self.action_cancel()
 
     def action_save(self) -> None:
+        if self.on_save is not None:
+            self.on_save(self)
+            return
         self.app.save_edit(self)
 
     def action_cancel(self) -> None:
