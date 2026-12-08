@@ -11,7 +11,7 @@ Heute holt Ergänzen (`i`) aus einer anderen Sammlung nur Metadaten und Medien. 
 ## Grundregeln
 
 1. **Jede Quelle wird nur gelesen**, die eigene Sammlung wie jede eingebundene.
-2. **Eine Datenbank, eine Golden Copy, ein `Targets`**, alles im Game-Repository der Hauptsammlung. Ein eigenes Game-Repository der eingebundenen Sammlung wird nicht benutzt (siehe offene Frage 3).
+2. **Eine Datenbank, eine Golden Copy, ein `Targets`**, alles im Game-Repository der Hauptsammlung. Ein eigenes Game-Repository der eingebundenen Sammlung wird ignoriert (siehe Entscheidung 3).
 3. **Eine Quelle, die nicht erreichbar ist (NAS aus, Laufwerk fehlt), kostet nichts:** F12 löscht keine Spiele aus der Golden Copy, die von ihr stammen, und die Frage vor F12 nennt die fehlende Quelle.
 
 ## Ablauf für den Nutzer
@@ -76,8 +76,5 @@ Regeln:
 
 1. **Vorrang bei Gleichstand:** immer die Hauptsammlung. Die Reihenfolge der übrigen Sammlungen ist die der Liste.
 2. **Regeln:** Die eigenen Regeln, vor allem `delete_tags`, gelten für alle Sammlungen. Es gibt keine eigenen Regeln je Sammlung.
+3. **Eigenes Game-Repository der eingebundenen Sammlung:** wird ignoriert. Die Sammlung wird gelesen, als hätte sie nie jemand mit der Workbench bearbeitet. Handänderungen daraus zu übernehmen, lässt sich später nachrüsten.
 4. **Systeme, die nur die eingebundene Sammlung hat:** Sie kommen ohne Rückfrage dazu. Rückgängig macht man das über „Entfernen einer Sammlung“ (siehe oben).
-
-## Noch offen
-
-3. **Eigenes Game-Repository der eingebundenen Sammlung:** Bringt die neue Sammlung schon ein eigenes Game-Repository mit (eine Datenbank aus einer anderen Workbench, mit Handänderungen `✎` oder ausgeschlossenen Spielen), dann wird es entweder ignoriert, oder seine Handänderungen werden einmal übernommen (nur gelesen). Das betrifft nur Sammlungen, die schon jemand mit der Workbench bearbeitet hat. Eine Sammlung ohne eigenes Game-Repository betrifft es nicht.
