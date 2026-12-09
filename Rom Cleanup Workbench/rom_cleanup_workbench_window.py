@@ -1998,7 +1998,7 @@ class ReviewWindow:
 
         if self.collection_root in self._case_hints:
             return
-        message = case_hint(rows)
+        message = case_hint(rows, self.collection_root)
         if message is None:
             return
         self._case_hints.add(self.collection_root)

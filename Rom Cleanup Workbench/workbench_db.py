@@ -524,8 +524,16 @@ class Collection:
         """The subfolders that are platforms: not hidden, not the database, not gamelist...; first those of
         the own roms folder, then those of each included collection that can be reached."""
         folders = _platform_children(self.root)
-        for _name, path in self.sources():
-            folders += _platform_children(path)
+        twins = []
+        for name, path in self.sources():
+            children = _platform_children(path)
+            # Folders that differ only in case (MAME and mame on the NAS) stay out of an included collection
+            # until they are fixed there: Windows reads now the one, now the other (Merkliste 50, rule 5).
+            groups = case_twins(child.name for child in children)
+            twinned = {member for group in groups for member in group}
+            twins += [[shown_key(source_prefix(name) + member) for member in group] for group in groups]
+            folders += [child for child in children if child.name not in twinned]
+        _left_out_twins[_same_key(self.root)] = twins
         return folders
 
     def forget_missing(self) -> list[str]:
@@ -1492,6 +1500,7 @@ SOURCE_SIGNS = ("/", "\\", SOURCE_SEPARATOR, ":")  # not allowed in the short na
 _sources: dict[str, dict[str, Path]] = {}  # roms folder (as _same_key) -> name -> folder of an included collection
 
 
+_left_out_twins: dict[str, list[list[str]]] = {}  # roms folder -> twin folders left out of its included collections
 _included: dict[str, Path] = {}  # folder of an included collection (as _plain_key) -> the roms folder it is part of
 
 
@@ -1634,7 +1643,7 @@ def twins_text(twins: list[list[str]]) -> str:
 CASE_FILES_SHOWN = 8  # files named in the hint; the rest are counted
 
 
-def case_hint(rows) -> str | None:
+def case_hint(rows, root: Path | None = None) -> str | None:
     """The overview's hint on folders and files that differ only in case; None if there are none, and
     always outside Windows: there such names are two, and the golden copy gives them names of their own."""
     import sys
@@ -1646,6 +1655,8 @@ def case_hint(rows) -> str | None:
 
     parts = []
     folders = case_twins(row.folder for row in rows)
+    if root is not None:  # and those left out of its included collections
+        folders += _left_out_twins.get(_same_key(root), [])
     if folders:
         parts.append(tr("overview.case_twins", pairs=twins_text(folders)))
     files = [f"{row.folder}: {' / '.join(group)}" for row in rows for group in row.file_twins]
@@ -1969,7 +1980,8 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
             not_games |= collection.scraper_no_games(folder)
     order = {name: place for place, (name, _path) in enumerate(collection.sources(), start=1)}
     precedence = {directory: order.get(split_key(folder)[0], 0) for (directory, _facts), folder in zip(parts, folders)}
-    results = decide_parts(parts, config, unnumbered, titles, not_games, precedence)
+    labels = {directory: split_key(folder)[0] or directory.name for (directory, _facts), folder in zip(parts, folders)}
+    results = decide_parts(parts, config, unnumbered, titles, not_games, precedence, labels)
     info = members_info(collection, folders)
     prefer_known_twin(results, info)
     if is_arcade_folder(folders[0]) and len(folders) > 1:  # arcade gone into mame (Merkliste 44)

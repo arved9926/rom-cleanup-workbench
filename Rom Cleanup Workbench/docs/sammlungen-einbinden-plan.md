@@ -1,6 +1,6 @@
 # Weitere Sammlungen einbinden – Plan
 
-Stand: 2026-12-09, Merkliste 50. Abschnitte 1 und 2 gebaut (siehe „Stand der Bauabschnitte“); technische Befunde siehe unten.
+Stand: 2026-12-09, Merkliste 50. Abschnitte 1 bis 3 gebaut (siehe „Stand der Bauabschnitte“); technische Befunde siehe unten.
 
 ## Ziel
 
@@ -76,7 +76,8 @@ Regeln:
 
 - **Abschnitt 1, erledigt 2026-12-09.** Tabelle `sources` (Datenbank-Version 15). Schlüssel der Ordner einer eingebundenen Sammlung: `+Paket2|SFC`, Unterordner `+Paket2|SFC/Hacks`. Abweichend vom Vorschlag unten steht `|` statt `/` hinter dem Namen: `/` bedeutet im Programm schon „Unterordner“, und `|` kann unter Windows kein Ordnername sein. `folder_path` und `folder_key` lösen die Schlüssel in beide Richtungen auf. Die Übersicht zeigt `Paket2: SFC` eingerückt unter `snes`; ein System, das nur die eingebundene Sammlung hat, steht als eigene Zeile und heißt in der Golden Copy wie sein Ordner. Die Ordnernamen jeder Sammlung werden in ihrer eigenen Familie gelesen (`SFC`, `FC` der Standard-Firmware neben `snes`, `nes`). Fenster: Knopf `Sammlungen...` in der Übersicht (hinzufügen, entfernen). Schon mit drin aus Abschnitt 3 und 5: Ist eine Sammlung nicht erreichbar, bleiben ihre Plattformen in der Datenbank und ihre Dateien in der Golden Copy; Entfernen nimmt ihre Plattformen aus der Datenbank, der nächste F12 ihre Spiele aus der Golden Copy.
 - **Abschnitt 2, erledigt 2026-12-09.** Sehen die Regeln keinen Unterschied, gewinnt die eigene Sammlung, dann die eingebundenen in ihrer Reihenfolge (`Entry.precedence` in der Sortierung, vor der Ordnertiefe; die Tiefe allein hätte die Sammlung mit dem kürzeren Pfad gewinnen lassen). Gleicher Inhalt: Die Datei der vorrangigen Sammlung bleibt. Die Spielansicht zeigt eine Datei einer eingebundenen Sammlung als `Zelda (USA).sfc  [Paket2: SFC]`, auch wenn beide Sammlungen den Ordner gleich nennen. Befund 2 ist behoben: `collection_root` kennt die eingebundenen Ordner, so finden Spielansicht, `n`, Bearbeiten, Einstellungen je Plattform und Ergänzen die Datenbank der Hauptsammlung.
-- **Noch offen:** Abschnitt 3 (Namenskollisionen und Groß/klein in der Golden Copy, die Frage vor F12 nennt eine fehlende Sammlung), Abschnitt 4, Abschnitt 5 (Terminal-Version, Doku).
+- **Abschnitt 3, erledigt 2026-12-09.** Behalten beide Sammlungen eine Datei gleichen Namens und anderen Inhalts (bei Gleichstand markieren die Regeln die der eingebundenen; mit `k` bleiben beide), bekommt die der eingebundenen Sammlung deren Namen angehängt: `Zelda (USA) [Paket2].sfc`, in den Regeln wie in der Golden Copy. Vorher hätte die Golden Copy `[+Paket2|SFC]` angehängt, mit einem unter Windows verbotenen Zeichen. Namen in der Golden Copy werden ohne Groß/klein verglichen (Regel 3), die `gamelist.xml` nimmt den Namen der geschriebenen Datei (Regel 4). Die Frage vor F12 nennt eine Sammlung, die nicht erreichbar ist, mit ihrem Ordner (`GoldenPlan.away`). Zwillingsordner einer eingebundenen Sammlung (`MAME` und `mame`) bleiben draußen und stehen im Groß/klein-Hinweis der Übersicht (Regel 5). Nicht gebaut: Regel 2 (eine auf der NAS nur in der Schreibweise umbenannte Plattform wiedererkennen); das gilt heute auch für die eigene Sammlung.
+- **Noch offen:** Abschnitt 4, Abschnitt 5 (Terminal-Version, Doku).
 
 ## Entschieden (2026-12-08)
 
