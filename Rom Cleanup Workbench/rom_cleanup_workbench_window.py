@@ -3713,10 +3713,10 @@ class ReviewWindow:
             return
         games, media = enriched_from(root, donor)
         if games or media:
-            answer, _text = self.ask("question", tr("enrich.title"),
-                                     tr("enrich.again", donor=donor, games=games, media=media),
-                                     (("enrich.again_run", "run"), ("enrich.discard", "discard"),
-                                      ("settings.cancel", None)), "run")
+            answer = self.ask("question", tr("enrich.title"),  # no text field: the answer alone
+                              tr("enrich.again", donor=donor, games=games, media=media),
+                              (("enrich.again_run", "run"), ("enrich.discard", "discard"),
+                               ("settings.cancel", None)), "run")
             if answer is None:
                 return
             if answer == "discard":

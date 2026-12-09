@@ -8674,7 +8674,8 @@ class EnrichTests(OverviewWindowBase):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         window._enrich_key()
-        with mock.patch.object(window, "ask", return_value=("discard", None)) as ask:
+        # ask without a text field answers with the value alone (a pair here hid a crash: "run" unpacked)
+        with mock.patch.object(window, "ask", return_value="discard") as ask:
             window.folder_chosen(self.donor)
         self.assertIn("was enriched from", ask.call_args.args[2])
         self.assertEqual(window.status.get(), "Discarded what the other collection gave: information of 3 game(s), "
