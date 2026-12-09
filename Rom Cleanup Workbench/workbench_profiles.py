@@ -26,6 +26,7 @@ The selection reads the golden copy as it is: the database's list of its files a
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -284,6 +285,7 @@ class Choice:
     rating: float | None
     genre: int | None
     reason: str | None = None  # None: taken; locked, platform, year, genre, metadata, rating or size: left out
+    parent_of: str | None = None  # an arcade parent set taken only because this clone of it is (Merkliste 43)
 
 
 @dataclass
@@ -291,9 +293,14 @@ class Selection:
     profile: Profile
     choices: list  # [Choice]
     extra: dict  # folder -> its files that belong to no game (BIOS, helper files, .bin of a .cue not read)
+    orphans: list = field(default_factory=list)  # [(folder, clone)]: taken arcade clones whose parent set is missing
 
     def taken(self) -> list:
         return [choice for choice in self.choices if choice.reason is None]
+
+    def parents(self) -> list:
+        """The parent sets taken only for a clone of theirs."""
+        return [choice for choice in self.taken() if choice.parent_of]
 
     def files(self) -> dict[str, set]:
         """folder -> the relative paths the profile takes there: its games' files and, for a folder with at
@@ -352,6 +359,103 @@ def _referenced(folder: Path, rom: str) -> list[str]:
             names.append(line)
     base = PurePosixPath(rom).parent
     return [str(base / PurePosixPath(name.replace("\\", "/"))) for name in names]
+
+
+# Clones and their parents --------------------------------------------------------------------------------------
+
+_DAT_SUFFIXES = (".dat", ".xml")
+_XML_GAME = re.compile(r"<(?:game|machine)\s([^>]*)>")
+_XML_ATTRIBUTE = re.compile(r'(\w+)\s*=\s*"([^"]*)"')
+_TEXT_GAME = re.compile(r"^(?:game|machine)\s*\(", re.MULTILINE)
+_TEXT_FIELD = re.compile(r'^\s*(name|cloneof)\s+"?([^"\s)]+)"?', re.MULTILINE)
+_dat_cache: dict = {}  # path -> ((size, mtime), {clone: parent})
+
+
+def _read_dat(path: Path) -> dict[str, str]:
+    """clone -> parent (both in lower case) of one DAT file: Logiqx XML (game or machine with cloneof) or
+    clrmamepro's text format (game ( name ... cloneof ... ))."""
+    try:
+        stat = path.stat()
+        stamp = (stat.st_size, stat.st_mtime_ns)
+        if path in _dat_cache and _dat_cache[path][0] == stamp:
+            return _dat_cache[path][1]
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    found: dict[str, str] = {}
+    if "<" in text[:1000]:
+        for match in _XML_GAME.finditer(text):
+            attributes = dict(_XML_ATTRIBUTE.findall(match.group(1)))
+            if attributes.get("name") and attributes.get("cloneof"):
+                found[attributes["name"].casefold()] = attributes["cloneof"].casefold()
+    else:
+        starts = [match.start() for match in _TEXT_GAME.finditer(text)] + [len(text)]
+        for start, end in zip(starts, starts[1:]):
+            fields: dict[str, str] = {}
+            for key, value in _TEXT_FIELD.findall(text[start:end]):
+                fields.setdefault(key, value)
+            if fields.get("name") and fields.get("cloneof"):
+                found[fields["name"].casefold()] = fields["cloneof"].casefold()
+    _dat_cache[path] = (stamp, found)
+    return found
+
+
+def clone_parents(golden: Path, folders) -> dict[str, list[str]]:
+    """clone -> its possible parents (lower case, without .zip), from the DAT files (clrmamepro, Logiqx) in the
+    arcade folders of the golden copy (mame/clrmamepro/mame2003/mame2003.dat). Versions of MAME may name
+    another parent: every one the DATs know, the caller takes the one that is there."""
+    from workbench_enrich import is_arcade_folder
+    from workbench_golden import MEDIA_FOLDER
+
+    parents: dict[str, list[str]] = {}
+    for name in sorted(folders, key=str.casefold):
+        if not is_arcade_folder(name):
+            continue
+        dats = []
+        for folder, subfolders, files in os.walk(Path(golden) / name):
+            subfolders[:] = [sub for sub in subfolders if sub != MEDIA_FOLDER and not sub.startswith(".")]
+            dats += [Path(folder) / file for file in files if os.path.splitext(file)[1].casefold() in _DAT_SUFFIXES
+                     and file.casefold() != "gamelist.xml"]
+        for path in sorted(dats):
+            for clone, parent in _read_dat(path).items():
+                known = parents.setdefault(clone, [])
+                if parent not in known:
+                    known.append(parent)
+    return parents
+
+
+def _take_parents(golden: Path, choices: list) -> list[tuple[str, str]]:
+    """An arcade clone needs its parent set in the same folder (split sets): a taken clone takes its parent
+    along, whatever the profile asks and beyond its size (like a BIOS); a parent locked by hand stays out.
+    Returns the taken clones whose parent is not in the folder at all."""
+    from workbench_enrich import is_arcade_folder
+
+    folders = {choice.folder for choice in choices if is_arcade_folder(choice.folder)}
+    if not folders or not any(choice.reason is None for choice in choices if choice.folder in folders):
+        return []
+    parents = clone_parents(golden, folders)
+    if not parents:
+        return []
+    sets: dict[tuple[str, str], Choice] = {}
+    for choice in choices:
+        path = PurePosixPath(choice.rom)
+        if choice.folder in folders and path.suffix.casefold() in (".zip", ".7z") and len(path.parts) == 1:
+            sets[(choice.folder, path.stem.casefold())] = choice
+    orphans = []
+    for choice in choices:
+        if choice.reason is not None or choice.folder not in folders:
+            continue
+        stem = PurePosixPath(choice.rom).stem.casefold()
+        candidates = parents.get(stem)
+        if not candidates:
+            continue
+        parent = next((sets[(choice.folder, name)] for name in candidates if (choice.folder, name) in sets), None)
+        if parent is None:
+            orphans.append((choice.folder, choice.rom))
+        elif parent.reason not in (None, "locked"):
+            parent.reason = None
+            parent.parent_of = choice.rom
+    return orphans
 
 
 def _standard_folder(name: str) -> str | None:
@@ -450,6 +554,8 @@ def select(root: Path, profile: Profile) -> Selection:
                 continue
             used += cost
             opened.add(choice.folder)
+    if golden is not None:
+        selection.orphans = _take_parents(golden, choices)
     return selection
 
 

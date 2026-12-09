@@ -113,6 +113,8 @@ class ExportPlan:
     own: set = field(default_factory=set)  # the files an earlier export of the profile wrote (EXPORT_LIST)
     foreign: list = field(default_factory=list)  # [(target folder, games)]: games there no export of it wrote
     fresh: bool = False  # the gamelists are written anew, not mixed into what the target has
+    parents: int = 0  # arcade parent sets the profile takes only for a clone of theirs (Merkliste 43)
+    orphans: list = field(default_factory=list)  # [(folder, clone)]: taken clones whose parent set is missing
 
     @property
     def files(self) -> int:
@@ -153,6 +155,13 @@ class ExportPlan:
             lines.append(tr("export.renamed", count=len(renamed), example=PurePosixPath(renamed[0][1]).name))
         if self.skipped:
             lines.append(tr("export.skipped", folders="\n".join(f"{folder}: {reason}" for folder, reason in self.skipped)))
+        if self.parents:
+            lines.append(tr("export.parents", count=self.parents))
+        if self.orphans:
+            shown = [f"{folder}/{clone}" for folder, clone in self.orphans[:10]]
+            if len(self.orphans) > 10:
+                shown.append("…")
+            lines.append(tr("export.orphans", count=len(self.orphans), sets=", ".join(shown)))
         if self.deletions:
             lines.append(tr("export.no_longer", count=len(self.deletions)))
         if self.free is not None:
@@ -289,13 +298,14 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
 
     root = Path(root)
     golden = golden_folder(root)
-    chosen = None
+    chosen = selection = None
     locked: dict[str, set] = {}  # the whole golden copy: the games locked by hand stay out (Merkliste 29)
     if profile is not None:
         from workbench_profiles import select
 
         backend = profile.backend
-        chosen = select(root, profile).files() if golden is not None else {}
+        selection = select(root, profile) if golden is not None else None
+        chosen = selection.files() if selection is not None else {}
     elif golden is not None:
         from workbench_profiles import locked_files
 
@@ -307,6 +317,9 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     plan = ExportPlan(golden or root, backend, target or root, [], [])
     plan.profile = profile.name if profile is not None else None
     plan.fresh = fresh
+    if selection is not None:
+        plan.parents = len(selection.parents())
+        plan.orphans = selection.orphans
     plan.esde = (Path(profile.esde_dir) if profile is not None and profile.esde_dir
                  else plan.target.parent / "ES-DE")
     if profile is not None:

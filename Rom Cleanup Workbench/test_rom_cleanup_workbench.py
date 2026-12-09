@@ -12912,6 +12912,63 @@ class TargetProfileTests(OverviewWindowBase):
         self.assertNotIn("neogeo.zip", [choice.rom for choice in selection.choices])  # no game: never left out
         self.assertEqual(selection.files()["neogeo"], {"mslug.zip", "neogeo.zip"})
 
+    def test_a_clone_takes_its_parent_set_along(self):
+        """Merkliste 43: a clone does not start without its parent set; the DATs in the golden copy name it."""
+        import workbench_db
+        import workbench_export
+        import workbench_golden
+        import workbench_profiles
+
+        import zipfile
+
+        (self.roms / "mame").mkdir()
+        for name in ("puckman", "mspacman", "pacplus", "galaga", "galagab"):
+            with zipfile.ZipFile(self.roms / "mame" / f"{name}.zip", "w") as archive:
+                archive.writestr(f"{name}.rom", name * 50)
+        (self.roms / "mame" / "gamelist.xml").write_text(
+            "<gameList><game><path>./puckman.zip</path><name>Puck Man</name></game>"
+            "<game><path>./mspacman.zip</path><name>Ms. Pac-Man</name><desc>Maze.</desc></game>"
+            "<game><path>./pacplus.zip</path><name>Pac-Man Plus</name><desc>Maze.</desc></game>"
+            "<game><path>./galaga.zip</path><name>Galaga</name></game>"
+            "<game><path>./galagab.zip</path><name>Galaga bootleg</name><desc>Shooter.</desc></game>"
+            "</gameList>", encoding="utf-8")
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        golden = workbench_golden.golden_folder(self.roms)
+        (golden / "mame" / "clrmamepro").mkdir()
+        (golden / "mame" / "clrmamepro" / "mame.dat").write_text(  # Logiqx XML
+            '<?xml version="1.0"?><datafile><game name="puckman"><description>Puck Man</description></game>'
+            '<game name="pacplus" cloneof="pacman" romof="pacman"/>'  # a parent of another MAME version
+            '<game name="galagab" cloneof="galaga" romof="galaga"/></datafile>', encoding="utf-8")
+        (golden / "mame" / "clrmamepro" / "old.dat").write_text(  # clrmamepro's text format
+            'clrmamepro (\n\tname "old"\n)\n\ngame (\n\tname mspacman\n\tcloneof puckman\n'
+            '\trom ( name a size 1 crc 00000000 )\n)\n\ngame (\n\tname pacplus\n\tcloneof puckman\n)\n',
+            encoding="utf-8")
+        (golden / "mame" / "Media").mkdir(exist_ok=True)
+        (golden / "mame" / "Media" / "ignored.dat").write_text('<game name="galaga" cloneof="galagab"/>')
+        self.assertEqual(workbench_profiles.clone_parents(golden, ["mame"]),
+                         {"pacplus": ["pacman", "puckman"], "galagab": ["galaga"], "mspacman": ["puckman"]})
+        profile = workbench_profiles.Profile("Described", "anbernic_android", platforms=["mame"],
+                                             metadata=["description"])
+        selection = workbench_profiles.select(self.roms, profile)
+        reasons = {choice.rom: (choice.reason, choice.parent_of) for choice in selection.choices}
+        self.assertEqual(reasons["puckman.zip"], (None, "mspacman.zip"))
+        self.assertEqual(reasons["galaga.zip"], (None, "galagab.zip"))
+        self.assertEqual(len(selection.parents()), 2)
+        self.assertEqual(selection.orphans, [])
+        (golden / "mame" / "galaga.zip").unlink()
+        workbench_db.overview(self.roms, self.config)
+        with workbench_db.Collection(self.roms) as collection:
+            collection.drop_golden_file("mame/galaga.zip")
+        selection = workbench_profiles.select(self.roms, profile)
+        self.assertEqual(selection.orphans, [("mame", "galagab.zip")])  # its parent is not there at all
+        plan = workbench_export.export_plan(self.roms, "anbernic_android", self.config, profile=profile)
+        self.assertEqual(plan.parents, 1)
+        text = plan.message()
+        self.assertIn("1 arcade parent set(s) go along", text)
+        self.assertIn("1 clone(s) whose parent set is not in the golden copy", text)
+        self.assertIn("mame/galagab.zip", text)
+
     def test_genres_from_the_number_or_the_text(self):
         from workbench_profiles import genre_matches, genre_number
 
