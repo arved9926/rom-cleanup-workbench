@@ -10593,6 +10593,27 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertFalse(workbench_golden.consecutive_numbers(["1943 - A.zip", "B.zip", "C.zip"]))
         self.assertFalse(workbench_golden.consecutive_numbers(["001 - A.zip", "005 - B.zip", "009 - C.zip"]))
 
+    def test_a_subfolder_of_a_merged_platform_names_its_platform(self):
+        """Merkliste 49: sfc goes into snes; sfc/Featured Games and snes/Featured Games both stand under snes."""
+        import workbench_db
+
+        for folder in ("sfc/Featured Games", "snes/Featured Games"):
+            (self.roms / folder).mkdir(parents=True)
+            for name in ("Axelay (USA).sfc", "Contra III (USA).sfc"):
+                (self.roms / folder / name).write_bytes(folder.encode() + name.encode())
+        self.write("sfc", "F-Zero (Japan).sfc", b"fz")
+        self.write("snes", "Mario (USA).sfc", b"m")
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual(rows["sfc"].merged_into, "snes")
+        self.assertEqual(workbench_db.subfolder_label(rows["sfc/Featured Games"]),
+                         "sfc/Featured Games  (not integrated)")
+        self.assertEqual(workbench_db.subfolder_label(rows["snes/Featured Games"]), "Featured Games  (not integrated)")
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "sfc/Featured Games"), "snes")
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "snes/Featured Games"), "snes")
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual(workbench_db.subfolder_label(rows["sfc/Featured Games"]), "sfc/Featured Games  → snes")
+        self.assertEqual(workbench_db.subfolder_label(rows["snes/Featured Games"]), "Featured Games  → snes")
+
     def test_j_in_the_window_on_a_subfolder(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)

@@ -2082,6 +2082,7 @@ class OverviewRow:
     golden: str | None = None  # its golden copy: missing, current or outdated (workbench_golden); None: no games
     merged_into: str | None = None  # planned (j, v): the folder it goes into; its games are counted there
     parent: str | None = None  # a collection subfolder (famicom/# PT-BR #): the platform folder it lies in
+    parent_merged: bool = False  # a subfolder whose platform goes into another (sfc/Featured Games under snes)
     sources: list = field(default_factory=list)  # planned: the folders that go into this one
     file_twins: list = field(default_factory=list)  # files differing only in case (QIX.zip, Qix.zip)
     golden_name: str | None = None  # planned (F2): its name in the golden copy
@@ -2306,7 +2307,8 @@ def _subfolder_row(collection: "Collection", directory: Path, parent: OverviewRo
     state = collection.state(directory, stamps if stamps is not None else _stamps(directory))
     row = collection.platform(key)
     return OverviewRow(key, state, row.files if target else None, last_scan=row.last_scan if target else None,
-                       has_games=True, merged_into=target, parent=parent.folder)
+                       has_games=True, merged_into=target, parent=parent.folder,
+                       parent_merged=bool(parent.merged_into))
 
 
 def integrate_subfolder(root: Path, key: str, progress=None) -> str | None:
@@ -2507,10 +2509,12 @@ def rows_below(row, rows: dict) -> list:
 
 
 def subfolder_label(row) -> str:
-    """famicom/# PT-BR # -> "# PT-BR #  → famicom" when integrated, "# PT-BR #  (not integrated)" else."""
+    """famicom/# PT-BR # -> "# PT-BR #  → famicom" when integrated, "# PT-BR #  (not integrated)" else. A
+    subfolder of a platform that goes into another one keeps its platform's name: sfc/Featured Games and
+    snes/Featured Games both stand under snes (Merkliste 49)."""
     from translations import tr
 
-    name = row.folder.rsplit("/", 1)[-1]
+    name = row.folder if getattr(row, "parent_merged", False) else row.folder.rsplit("/", 1)[-1]
     return f"{name}  → {row.merged_into}" if row.merged_into else f"{name}  ({tr('overview.subfolder_off')})"
 
 
