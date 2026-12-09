@@ -1214,7 +1214,7 @@ def decide(directory: Path, facts: list[FileFacts], config: Config) -> list[Grou
 
 def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnumbered=(),
                  titles: dict[str, str] | None = None, not_games=frozenset(),
-                 precedence: dict[Path, int] | None = None) -> list[GroupResult]:
+                 precedence: dict[Path, int] | None = None, labels: dict[Path, str] | None = None) -> list[GroupResult]:
     """Applies the rules to the facts of several folders at once, as one platform: a planned merge
     (famicom into nes) finds the duplicates across the folders. Each entry keeps the path of its folder.
     unnumbered: folders numbered through (a "top 100" collection subfolder): the number in front of a name
@@ -1223,7 +1223,9 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
     unpacked ROMs have the same size are one game, even if their file names differ: "Adventure Island
     Classic (Europe)" and "Hudson's Adventure Island (USA)".
     not_games: file names a scraper marked as no game ("ZZZ(notgame)"); they are marked to go.
-    precedence: folder -> the precedence of its collection on a tie (Entry.precedence); missing: 0."""
+    precedence: folder -> the precedence of its collection on a tie (Entry.precedence); missing: 0.
+    labels: folder -> what its file gets where another folder's file has the same name and other content;
+    missing: the folder's name. A folder of an included collection gets the collection's name (Merkliste 50)."""
     groups: dict[str, list[Entry]] = {}
     marked_no_game: list[Entry] = []
     same_title: dict[str, list[tuple[str, bool]]] = {}  # (title, size, numbers) -> (group key, has a region)
@@ -1239,8 +1241,9 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
             if first[0] != directory and not _same_file(first[0] / first[1].name, first[1], entry.path, item):
                 # Same name, other content: in the golden copy it gets "[folder]" in its name (as merging
                 # did in 0.24), and the rules treat it so: "Gradius (Japan) [famicom].nes" ties with the other.
-                entry.tags.append(directory.name)
-                entry.tag_groups.append([directory.name])
+                label = (labels or {}).get(directory, directory.name)
+                entry.tags.append(label)
+                entry.tag_groups.append([label])
             key = game_key(entry.game)
             groups.setdefault(key, []).append(entry)
             if item.name in not_games:

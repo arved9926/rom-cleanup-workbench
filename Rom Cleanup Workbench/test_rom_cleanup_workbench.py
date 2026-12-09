@@ -13493,6 +13493,57 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
             collection.remove_source("Paket2")
         self.assertIsNone(workbench_db.root_of(self.other / "gb"))
 
+    def test_a_file_of_the_same_name_and_other_content_gets_the_collections_name_in_the_golden_copy(self):
+        import workbench_db
+        import workbench_golden
+
+        self.write("snes", "Zelda (USA).sfc", b"the own zelda")
+        self.include()
+        workbench_db.scan_all(self.roms)
+        self.rows()
+        results = workbench_db.open_platform(self.roms, self.roms / "snes", self.config)
+        zelda = next(result for result in results if result.title.startswith("Zelda"))
+        self.assertEqual([entry.path for entry in zelda.keep], [self.roms / "snes" / "Zelda (USA).sfc"])  # a tie
+        review = rf.Review(results, self.config, collection_root=self.roms, directory=self.roms / "snes")
+        for entry in list(zelda.marked):
+            review.promote(zelda, entry)  # k: both stay
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(outcome.errors, [])
+        golden = workbench_golden.golden_folder(self.roms) / "snes"
+        self.assertEqual((golden / "Zelda (USA).sfc").read_bytes(), b"the own zelda")
+        self.assertEqual((golden / "Zelda (USA) [Paket2].sfc").read_bytes(), b"zelda")
+
+    def test_the_question_before_f12_names_a_collection_that_cannot_be_reached(self):
+        import workbench_db
+        import workbench_golden
+
+        self.include()
+        workbench_db.scan_all(self.roms)
+        away = self.other.with_name("Paket2-away")
+        self.other.rename(away)
+        self.addCleanup(lambda: away.exists() and away.rename(self.other))
+        plan = workbench_golden.golden_plan(self.roms, self.config)
+        self.assertEqual(plan.away, [("Paket2", self.other)])
+        self.assertIn(f"Paket2 ({self.other})", plan.message())
+
+    def test_case_twins_of_an_included_collection_stay_out_and_are_named(self):
+        import workbench_db
+
+        self.include()
+        real = workbench_db._platform_children
+
+        def children(folder):
+            found = real(folder)
+            return found + [Path(folder) / "MAME", Path(folder) / "mame"] if Path(folder) == self.other else found
+
+        with mock.patch.object(workbench_db, "_platform_children", children), self.open() as collection:
+            folders = collection.platform_folders()
+        self.assertNotIn(self.other / "MAME", folders)
+        self.assertNotIn(self.other / "mame", folders)
+        self.assertIn(self.other / "gb", folders)
+        with mock.patch.object(sys, "platform", "win32"):
+            self.assertIn("Paket2: mame / Paket2: MAME", workbench_db.case_hint([], self.roms))
+
     def test_the_golden_copy_takes_the_games_of_an_included_collection_and_keeps_them_while_it_is_away(self):
         import workbench_db
         import workbench_golden

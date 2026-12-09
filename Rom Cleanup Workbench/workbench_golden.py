@@ -84,6 +84,7 @@ class GoldenPlan:
     problem: str | None = None
     adopted: list = field(default_factory=list)  # [Job]: a scraper's file there already, recorded as ours
     taken_back: "TakeBack | None" = None  # what a scraper added to the golden copy, now in the database
+    away: list = field(default_factory=list)  # [(name, folder)] included collections that cannot be reached now
 
     @property
     def files(self) -> int:
@@ -121,6 +122,8 @@ class GoldenPlan:
         if self.missing:
             folder, rom, category, path = self.missing[0]
             lines.append(tr("golden.missing_media", count=len(self.missing), example=f"{folder}/{rom} ({category}): {path}"))
+        if self.away:
+            lines.append(tr("golden.sources_away", sources=", ".join(f"{name} ({folder})" for name, folder in self.away)))
         lines += self.left_alone()
         lines.append(tr("golden.rules"))
         return "\n\n".join(lines)
@@ -298,8 +301,9 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
             # Another folder's file of that name gets [folder]; one of this folder that differs only in
             # case (QIX and Qix, possible on Linux) gets [2]: Windows and SD cards cannot hold both.
             path = PurePosixPath(destination)
-            # the folder's own name, never its path: gb/Featured Games gives "[Featured Games]"
-            label = PurePosixPath(folder).name if owner[0] != folder else None
+            # the folder's own name, never its path: gb/Featured Games gives "[Featured Games]"; a file of an
+            # included collection the collection's name: "Zelda (USA) [Paket2].sfc" (Merkliste 50)
+            label = _collision_label(folder) if owner[0] != folder else None
             number = 1 if label else 2
             while True:
                 tag = label if number == 1 else (f"{label} {number}" if label else str(number))
@@ -312,6 +316,14 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         jobs[path] = Job(path, folder, source=directory / relative)
         names[relative] = destination
     return names
+
+
+def _collision_label(folder: str) -> str:
+    """What a file of folder gets in its name where another folder's file has the same one."""
+    from workbench_db import split_key
+
+    source, plain = split_key(folder)
+    return source if source is not None else PurePosixPath(plain).name
 
 
 def _heirs(root: Path, results) -> dict[tuple[str, str], list[tuple[str, str]]]:
@@ -675,6 +687,7 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
     rows.sort(key=lambda row: (row.folder != row.system, row.folder.casefold()))
     with Collection(root) as collection:
         own_files = collection.golden_files()
+        plan.away = [(name, folder) for name, folder in collection.sources() if not folder.is_dir()]
         # What the planning asks the network drive, read beforehand and side by side (Merkliste 52): the game
         # files of every folder and the folders of their media.
         members = [folder for row in rows if row.state != NO_GAMES for folder in (row.folder, *row.sources)]
