@@ -57,7 +57,7 @@ def _same_system(first: str, second: str) -> bool:
 def pair_platforms(root: Path, donor: Path) -> tuple[list[tuple[Path, Path]], list[str]]:
     """(our platform folder, donor folder) for every donor folder with a gamelist.xml; and the donor
     folders without a partner."""
-    from workbench_db import Collection
+    from workbench_db import Collection, folder_path
     from workbench_gamelist import GAMELIST_NAME
 
     root = Path(root)
@@ -77,7 +77,8 @@ def pair_platforms(root: Path, donor: Path) -> tuple[list[tuple[Path, Path]], li
         head = merges.get(directory.name, directory.name)
         keys = [head, *sorted((key for key, target in merges.items() if target == head and key not in no_games),
                               key=str.casefold)]
-        return [directory] + [root / key for key in keys if key != directory.name and (root / key).is_dir()]
+        return [directory] + [folder_path(root, key) for key in keys
+                              if key != directory.name and folder_path(root, key).is_dir()]
 
     paired, unpaired, taken = [], [], set()
     for folder in donors:
@@ -546,7 +547,7 @@ def _plan_within(root: Path, config, report=None) -> EnrichPlan:
     from types import SimpleNamespace
 
     from rom_cleanup_workbench import save_file_stem
-    from workbench_db import Collection
+    from workbench_db import Collection, folder_path
     from workbench_gamelist import COLUMNS
 
     plan = EnrichPlan(root, root)
@@ -590,16 +591,16 @@ def _plan_within(root: Path, config, report=None) -> EnrichPlan:
                     continue
                 values = {column: theirs.get(column) for column in COLUMNS
                           if theirs.get(column) not in (None, "") and not (column == "name" and theirs.get("created"))}
-                media = [(category, path if Path(path).is_absolute() else str(root / other / path))
+                media = [(category, path if Path(path).is_absolute() else str(folder_path(root, other) / path))
                          for category, paths in (theirs.get("media") or {}).items() for path in paths]
                 entry = SimpleNamespace(rom=twin.name, values=values, extra=theirs.get("extra") or [], media=media)
-                found = _fill(item.name, entry, 1, ours, root / other, root / folder, COLUMNS)
+                found = _fill(item.name, entry, 1, ours, folder_path(root, other), folder_path(root, folder), COLUMNS)
                 if found.gives() and (best is None or _richer(found, best[1])):
                     best = (other, found)
             if best is not None:
                 chosen.setdefault(best[0], []).append(best[1])
         for other, matches in sorted(chosen.items()):
-            platform = PlatformPlan(root / folder, root / other, matches=matches, entries=len(facts[other]),
+            platform = PlatformPlan(folder_path(root, folder), folder_path(root, other), matches=matches, entries=len(facts[other]),
                                     key=folder, donor_key=other)
             plan.platforms.append(platform)
     return plan

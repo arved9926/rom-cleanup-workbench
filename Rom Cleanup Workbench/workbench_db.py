@@ -1377,6 +1377,13 @@ class Collection:
 
 # A platform of a collection ---------------------------------------------------------------------
 
+def folder_path(root: Path, key: str) -> Path:
+    """The folder of a key in the database (folder_key's way back): today always below the roms folder root.
+    Every path built from a key goes through here, so that folders of a collection included from elsewhere
+    (Merkliste 50) can lie outside it."""
+    return Path(root) / key
+
+
 def folder_key(root: Path, directory: Path) -> str:
     """A folder's key in the database: its path relative to the roms folder root, with "/"."""
     try:
@@ -1722,14 +1729,14 @@ def open_platform(root: Path, directory: Path, config: Config, progress=None,
 
             raise ValueError(tr("overview.no_games_locked", platform=name))
         members = [folder for folder in collection.members(name)
-                   if (root / folder).is_dir() and not collection.is_no_games(folder)]
+                   if folder_path(root, folder).is_dir() and not collection.is_no_games(folder)]
         parts = []
         for folder in members:
             facts = None if rescan else collection.load_facts(folder)
             if facts is None:
-                scan_platform(collection, root / folder, progress, full=full)
+                scan_platform(collection, folder_path(root, folder), progress, full=full)
                 facts = collection.load_facts(folder)
-            parts.append((root / folder, facts or []))
+            parts.append((folder_path(root, folder), facts or []))
         return _decide_members(collection, root, parts, config)
 
 
@@ -1879,7 +1886,7 @@ def find_mame_dat(root: Path, folders) -> Path | None:
 
 def _find_mame_dat(root: Path, folders) -> Path | None:
     for folder in folders:
-        base = Path(root) / folder
+        base = folder_path(root, folder)
         try:
             tops = [entry.name for entry in os.scandir(base) if entry.is_dir() and entry.name.casefold() in _DAT_FOLDERS]
         except OSError:
@@ -2324,7 +2331,7 @@ def integrate_subfolder(root: Path, key: str, progress=None) -> str | None:
         target = collection.merge_target(parent) or parent
         collection.plan_merge(key, target)
         if collection.platform(key).last_scan is None:
-            scan_platform(collection, Path(root) / key, progress)
+            scan_platform(collection, folder_path(root, key), progress)
         return target
 
 
@@ -2385,14 +2392,14 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
     state = collection.state(directory, stamps, gamelist_stamp)
     row = collection.platform(name)
     target = collection.merge_target(name)
-    if target is not None and (collection.root / target).is_dir():
+    if target is not None and folder_path(collection.root, target).is_dir():
         return OverviewRow(name, state, row.files, last_scan=row.last_scan, has_own_config=row.has_own_config,
                            has_games=has_game_files(stamps), merged_into=target)
     root = collection.root
     folders = [folder for folder in collection.members(name)
-               if (root / folder).is_dir() and not collection.is_no_games(folder)]
+               if folder_path(root, folder).is_dir() and not collection.is_no_games(folder)]
     listings = listings or {}
-    states = [state] + [collection.state(root / folder, listings.get(folder)) for folder in folders[1:]]
+    states = [state] + [collection.state(folder_path(root, folder), listings.get(folder)) for folder in folders[1:]]
     for worst in (NOT_SCANNED, CHANGED):
         if worst in states:
             state = worst
@@ -2400,7 +2407,7 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
     effective = with_own_settings(config, collection.own_config(name))
     key = members_summary_key(collection, folders, effective)
     if state != NOT_SCANNED and row.summary_key != key:
-        _decide_members(collection, root, [(root / folder, collection.load_facts(folder) or [])
+        _decide_members(collection, root, [(folder_path(root, folder), collection.load_facts(folder) or [])
                                             for folder in folders], effective)
         row = collection.platform(name)
     record = collection.gamelist_record(name)
@@ -2441,15 +2448,15 @@ def scan_all(root: Path, full: bool = False, progress=None, config: Config | Non
     finished = []
     with Collection(root) as collection:
         if only is not None:
-            folders = [Path(root) / key for key in collection.members(only) if (Path(root) / key).is_dir()]
+            folders = [folder_path(root, key) for key in collection.members(only) if folder_path(root, key).is_dir()]
         else:
             folders = [directory for directory in collection.platform_folders()
                        if not collection.is_no_games(directory.name)]
             # Integrated collection subfolders (famicom/# PT-BR #) are scanned right after their platform.
             integrated = sorted(key for key in collection.merges()
-                                if "/" in key and (Path(root) / key).is_dir())
+                                if "/" in key and folder_path(root, key).is_dir())
             folders = [path for directory in folders
-                       for path in (directory, *(Path(root) / key for key in integrated
+                       for path in (directory, *(folder_path(root, key) for key in integrated
                                                 if key.split("/", 1)[0] == directory.name))]
         for number, directory in enumerate(folders, 1):
             key = collection.key(directory)
@@ -2806,7 +2813,7 @@ def toggle_no_games(root: Path, folder: str, config: Config) -> OverviewRow:
                 if "/" not in member:
                     collection.plan_merge(member, None)
         collection.set_no_games(folder, no_games)
-        return _overview_row(collection, Path(root) / folder, config)
+        return _overview_row(collection, folder_path(root, folder), config)
 
 
 # Stage 3: the game view, "no game" by hand and the report ------------------------------------------
@@ -2892,7 +2899,7 @@ def assign_system(root: Path, folder: str, name: str, config: Config) -> tuple[O
         if name and system is None:
             return None, tr("system.unknown", name=name)
         collection.assign_system(folder, system)
-        row = _overview_row(collection, Path(root) / folder, config)
+        row = _overview_row(collection, folder_path(root, folder), config)
     if system is None:
         return row, tr("system.recognized", platform=folder, system=row.system or tr("system.none"))
     return row, tr("system.assigned", platform=folder, system=system)
@@ -2901,7 +2908,7 @@ def assign_system(root: Path, folder: str, name: str, config: Config) -> tuple[O
 def platform_row(root: Path, folder: str, config: Config) -> OverviewRow:
     """One platform's overview row, as it is now."""
     with Collection(root) as collection:
-        return _overview_row(collection, Path(root) / folder, config)
+        return _overview_row(collection, folder_path(root, folder), config)
 
 
 def edit_game(directory: Path, rom: str, form: dict) -> list[str]:

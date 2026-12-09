@@ -235,10 +235,10 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
     """The kept game files of one folder under name, with the planned renames. results may be those of a
     planned merge (several folders): only folder's own files are taken here."""
     from rom_cleanup_workbench import _FILE_NUMBER_RE, marked_paths, rename_plan
-    from workbench_db import _same_content
+    from workbench_db import _same_content, folder_path
     from workbench_gamelist import is_side_file
 
-    directory = root / folder
+    directory = folder_path(root, folder)
     marked = {_key(path) for path in marked_paths(results)}
     renames = {_key(entry.path): target.name for entry, target in rename_plan(results)[0]}
     files = _game_files(directory)
@@ -479,7 +479,9 @@ def _fill_from_twin(entry: dict, twin: dict) -> None:
 
 def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> None:
     """A folder marked "no games" (bios, say): every file, without hidden ones."""
-    directory = root / folder
+    from workbench_db import folder_path
+
+    directory = folder_path(root, folder)
     for current, folders, files in os.walk(directory):
         folders[:] = sorted(name for name in folders if not name.startswith("."))
         for file in sorted(files):
@@ -611,8 +613,8 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
     compared with the golden copy at the end."""
     from translations import tr
     from workbench_db import (
-        CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, golden_target, open_platform, overview, scan_all,
-        with_own_settings,
+        CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, folder_path, golden_target, open_platform, overview,
+        scan_all, with_own_settings,
     )
     from workbench_gamelist import build_gamelist
 
@@ -658,7 +660,7 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
             plan.platforms.append((row.folder, row.folder))
             built.add(row.folder)
             continue
-        if not row.has_games and not row.sources and not _real_game_files(root / row.folder):
+        if not row.has_games and not row.sources and not _real_game_files(folder_path(root, row.folder)):
             # an empty folder or only side files: nothing to copy (game folders such as DOS's count). What an
             # earlier build copied of it goes (easyrpg with only its Scan_for_new_games script, Merkliste 45).
             built.add(row.folder)
@@ -673,7 +675,7 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         name = golden_target(row)
         with Collection(root) as collection:
             effective = with_own_settings(config, collection.own_config(row.folder))
-        results = open_platform(root, root / row.folder, effective)
+        results = open_platform(root, folder_path(root, row.folder), effective)
         heirs = _heirs(root, results)
         for folder in members:
             names = _platform_jobs(root, folder, results, name, taken, jobs)
@@ -734,12 +736,14 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
              stamps: "_Stamps | None" = None) -> None:
     """Sorts the wanted files into new or changed (jobs), current, and ours no longer wanted (deletions).
     progress(done, total) counts the files; stamps: the folders' listings the planning read already."""
+    from workbench_db import folder_path
+
     stamps = stamps if stamps is not None else _Stamps()
     folders: dict[str, bool] = {}
 
     def is_folder(folder: str) -> bool:
         if folder not in folders:
-            folders[folder] = (plan.root / folder).is_dir()
+            folders[folder] = folder_path(plan.root, folder).is_dir()
         return folders[folder]
 
     total = len(jobs)
