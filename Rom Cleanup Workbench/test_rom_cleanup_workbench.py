@@ -9706,6 +9706,24 @@ class ExportTests(OverviewWindowBase):
     def exported(self):
         return sorted(path.relative_to(self.targets).as_posix() for path in self.targets.rglob("*") if path.is_file())
 
+    def test_a_game_the_frontend_does_not_start_is_left_out_and_named(self):
+        """Merkliste 47: ES-DE for Android starts OpenBOR games as .openbor only; a .pak is skipped there."""
+        import workbench_export
+
+        (self.roms / "openbor").mkdir()
+        self.write("openbor", "Castlevania.pak", b"pak")
+        self.write("openbor", "Streets.openbor", b"bor")
+        self.build()
+        plan = self.plan("anbernic_android")
+        self.assertEqual(plan.unsupported, [("openbor", "Castlevania.pak")])
+        openbor = next(platform for platform in plan.platforms if platform.folder == "openbor")
+        self.assertEqual([relative for relative, _destination in openbor.copies], ["Streets.openbor"])
+        self.assertIn("1 game(s) have a file extension Anbernic Android", plan.message())
+        self.assertIn("openbor/Castlevania.pak", plan.message())
+        gamelist = next(text for path, text in plan.gamelists if path.parent.name == "openbor")
+        self.assertNotIn("Castlevania", gamelist)
+        self.assertEqual(self.plan("batocera").unsupported, [])  # only ES-DE's list is known
+
     def test_a_snap_goes_along_and_the_gamelist_never_names_a_missing_file(self):
         """Merkliste 42: <snap> was written as it stood, but its video never went along."""
         import workbench_export
