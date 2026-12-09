@@ -562,6 +562,8 @@ class Entry:
     _sha256: str | None = None
     _size: int | None = None
     zip_read: bool = False  # True once the ZIP contents (or its error) are known
+    # The precedence of its collection on a tie: 0 the own one, then the included ones in their order (Merkliste 50).
+    precedence: int = 0
 
     def content_size(self) -> int | None:
         """Size of the content: For a ZIP the unpacked size, so that packing counts for nothing.
@@ -743,6 +745,8 @@ def _sort_key(entry: Entry, config: Config):
         not has_leading_number(entry.game),
         len(config.version_key(entry.tags)),
         entry.is_zip != config.prefer_zip,  # the preferred form first (prefer_zip)
+        # Where the rules see no difference, the own collection wins, then the included ones in their order.
+        entry.precedence,
         # The platform's own file before the copy in an integrated collection subfolder (famicom/top100).
         len(entry.path.parts),
         entry.path.name.casefold(),
@@ -1209,7 +1213,8 @@ def decide(directory: Path, facts: list[FileFacts], config: Config) -> list[Grou
 
 
 def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnumbered=(),
-                 titles: dict[str, str] | None = None, not_games=frozenset()) -> list[GroupResult]:
+                 titles: dict[str, str] | None = None, not_games=frozenset(),
+                 precedence: dict[Path, int] | None = None) -> list[GroupResult]:
     """Applies the rules to the facts of several folders at once, as one platform: a planned merge
     (famicom into nes) finds the duplicates across the folders. Each entry keeps the path of its folder.
     unnumbered: folders numbered through (a "top 100" collection subfolder): the number in front of a name
@@ -1217,7 +1222,8 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
     titles: file name -> its name in the gamelist.xml. Files whose names there are the same and whose
     unpacked ROMs have the same size are one game, even if their file names differ: "Adventure Island
     Classic (Europe)" and "Hudson's Adventure Island (USA)".
-    not_games: file names a scraper marked as no game ("ZZZ(notgame)"); they are marked to go."""
+    not_games: file names a scraper marked as no game ("ZZZ(notgame)"); they are marked to go.
+    precedence: folder -> the precedence of its collection on a tie (Entry.precedence); missing: 0."""
     groups: dict[str, list[Entry]] = {}
     marked_no_game: list[Entry] = []
     same_title: dict[str, list[tuple[str, bool]]] = {}  # (title, size, numbers) -> (group key, has a region)
@@ -1226,6 +1232,7 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
     for directory, facts in parts:
         for item in facts:
             entry = _entry_from_facts(directory, item, config)
+            entry.precedence = (precedence or {}).get(directory, 0)
             if directory in unnumbered:
                 entry.game = _FILE_NUMBER_RE.sub("", entry.game, count=1)
             first = seen.setdefault(PurePosixPath(item.name).name.casefold(), (directory, item))
