@@ -43,13 +43,14 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 14  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 15  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
 # 9: platforms.system; 10: golden_files, golden_platforms (the golden copy);
 # 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection);
 # 12: platforms.apart (a folder of a system that stays a platform of its own, taken back with j);
 # 13: profiles (what a target's profile takes from the golden copy, workbench_profiles);
-# 14: locked_games (games of the golden copy that go to no target)
+# 14: locked_games (games of the golden copy that go to no target);
+# 15: sources (other collections included in this one, Merkliste 50)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -169,6 +170,14 @@ CREATE TABLE IF NOT EXISTS profiles (
 -- the golden copy, but no export takes it.
 CREATE TABLE IF NOT EXISTS locked_games (
     path TEXT PRIMARY KEY
+);
+-- Another collection included in this one (Merkliste 50): only read, its folders are platforms of this
+-- database with the key "+<name>|<folder>". position: the order of the list (the precedence on a tie).
+CREATE TABLE IF NOT EXISTS sources (
+    name TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    last_seen TEXT
 );
 """
 
@@ -435,6 +444,10 @@ class Collection:
         if version < 14:  # the locked games: the table was created above
             with self._db:
                 self._db.execute("UPDATE schema_info SET version = 14")
+        if version < 15:  # the included collections: the table was created above
+            with self._db:
+                self._db.execute("UPDATE schema_info SET version = 15")
+        _register_sources(self.root, self.sources())
 
     def close(self) -> None:
         self._db.close()
@@ -450,35 +463,79 @@ class Collection:
     def __exit__(self, *exc) -> None:
         self.close()
 
+    # Included collections (Merkliste 50) ------------------------------------------------------
+
+    def sources(self) -> list[tuple[str, Path]]:
+        """The collections included in this one, in the order of their precedence: (name, folder)."""
+        return [(name, Path(path)) for name, path in
+                self._db.execute("SELECT name, path FROM sources ORDER BY position, name")]
+
+    def add_source(self, name: str, path: Path) -> None:
+        """Includes another roms folder under a short name; it is only read. Raises ValueError with a text
+        for the user where the name or the folder cannot be taken."""
+        name = (name or "").strip()
+        path = Path(path)
+        if not name or any(sign in name for sign in SOURCE_SIGNS):
+            raise ValueError(tr_error("sources.bad_name", name=name))
+        taken = {other.casefold() for other, _path in self.sources()}
+        if name.casefold() in taken:
+            raise ValueError(tr_error("sources.name_taken", name=name))
+        if not path.is_dir():
+            raise ValueError(tr_error("sources.missing", folder=path))
+        golden = self.repository.folder
+        for other in [self.root, golden, *(folder for _name, folder in self.sources())]:
+            if _inside(path, other) or _inside(other, path):
+                raise ValueError(tr_error("sources.overlaps", folder=path, other=other))
+        with self._db:
+            position = self._db.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM sources").fetchone()[0]
+            self._db.execute("INSERT INTO sources (name, path, position) VALUES (?, ?, ?)", (name, str(path), position))
+        _register_sources(self.root, self.sources())
+
+    def remove_source(self, name: str) -> int:
+        """Takes an included collection out again: its platforms leave the database (the next F12 takes their
+        games out of the golden copy). The folder itself is not touched. Returns the platforms dropped."""
+        prefix = source_prefix(name)
+        keys = [key for (key,) in self._db.execute("SELECT folder FROM platforms") if key.startswith(prefix)]
+        with self._db:
+            self._db.execute("DELETE FROM sources WHERE name = ?", (name,))
+            self._db.executemany("DELETE FROM platforms WHERE folder = ?", [(key,) for key in keys])
+            self._db.executemany("UPDATE platforms SET merge_into = NULL, summary_key = NULL WHERE merge_into = ?",
+                                 [(key,) for key in keys])
+        _register_sources(self.root, self.sources())
+        return len(keys)
+
     # Platforms ------------------------------------------------------------------------------
 
     def platform_folders(self) -> list[Path]:
-        """The subfolders that are platforms: not hidden, not the database, not gamelist..."""
-        folders = []
-        try:
-            children = list(self.root.iterdir())
-        except OSError:
-            return []
-        for child in children:
-            if not child.is_dir() or child.name == DATABASE_FOLDER or _is_hidden(child):
-                continue
-            if child.name.casefold().startswith("gamelist"):
-                continue
-            folders.append(child)
-        return sorted(folders, key=lambda path: path.name.casefold())
+        """The subfolders that are platforms: not hidden, not the database, not gamelist...; first those of
+        the own roms folder, then those of each included collection that can be reached."""
+        folders = _platform_children(self.root)
+        for _name, path in self.sources():
+            folders += _platform_children(path)
+        return folders
 
     def forget_missing(self) -> list[str]:
         """The folder is what counts: drops every platform whose folder is gone, with its files, its
         changes by hand, its confirmed saves, its own settings and its "no games" mark. Nothing is
-        dropped while the roms folder itself cannot be reached (a share that is offline, say)."""
+        dropped while the roms folder itself cannot be reached (a share that is offline, say); the same
+        holds for each included collection on its own."""
         if not self.root.is_dir():
             return []
         listings: dict[Path, set[str]] = {}
+        sources = dict(self.sources())
+        reached = {name: path.is_dir() for name, path in sources.items()}
 
         def present(folder: str) -> bool:
             """By its exact name, part by part: on Windows SFC would otherwise be found as sfc (a folder
             moved into sfc on Linux), and its files counted twice."""
             parent = self.root
+            source, folder = split_key(folder)
+            if source is not None:
+                if source not in sources:
+                    return False  # the collection was taken out
+                if not reached[source]:
+                    return True  # unreachable: its platforms stay
+                parent = sources[source]
             for part in folder.split("/"):
                 if parent not in listings:
                     try:
@@ -1377,19 +1434,90 @@ class Collection:
 
 # A platform of a collection ---------------------------------------------------------------------
 
+SOURCE_MARK = "+"  # a key of a folder of an included collection: "+Paket2|SFC", "+Paket2|sfc/Featured Games"
+SOURCE_SEPARATOR = "|"  # never part of a folder's name on Windows, so no such key is ever a real folder
+SOURCE_SIGNS = ("/", "\\", SOURCE_SEPARATOR, ":")  # not allowed in the short name of a collection
+_sources: dict[str, dict[str, Path]] = {}  # roms folder (as _same_key) -> name -> folder of an included collection
+
+
+def _register_sources(root: Path, sources) -> None:
+    _sources[_same_key(root)] = {name: Path(path) for name, path in sources}
+
+
+def source_prefix(name: str) -> str:
+    return f"{SOURCE_MARK}{name}{SOURCE_SEPARATOR}"
+
+
+def split_key(key: str) -> tuple[str | None, str]:
+    """(collection, folder in it) of a key; collection None for one of the own roms folder."""
+    if key.startswith(SOURCE_MARK) and SOURCE_SEPARATOR in key:
+        source, folder = key[len(SOURCE_MARK):].split(SOURCE_SEPARATOR, 1)
+        return source, folder
+    return None, key
+
+
+def plain_name(key: str) -> str:
+    """The folder's own name of a key, without its collection: "+Paket2|SFC" -> "SFC"."""
+    return split_key(key)[1]
+
+
+def shown_key(key: str) -> str:
+    """How a key is shown to the user: "+Paket2|SFC" as "Paket2: SFC", an own folder as it is."""
+    source, folder = split_key(key)
+    return folder if source is None else f"{source}: {folder}"
+
+
+def source_unreachable(root: Path, key: str) -> bool:
+    """The key belongs to an included collection whose folder cannot be reached now (NAS off): what came from
+    it stays where it is (Merkliste 50, rule 3)."""
+    source = split_key(key)[0]
+    if source is None:
+        return False
+    base = _sources.get(_same_key(root), {}).get(source)
+    return base is not None and not base.is_dir()
+
+
 def folder_path(root: Path, key: str) -> Path:
-    """The folder of a key in the database (folder_key's way back): today always below the roms folder root.
-    Every path built from a key goes through here, so that folders of a collection included from elsewhere
-    (Merkliste 50) can lie outside it."""
-    return Path(root) / key
+    """The folder of a key in the database (folder_key's way back): below the roms folder root, or below
+    an included collection (Merkliste 50). Every path built from a key goes through here."""
+    source, folder = split_key(key)
+    if source is not None:
+        base = _sources.get(_same_key(root), {}).get(source)
+        if base is not None:
+            return base / folder
+    return Path(root) / key  # an unknown collection: a key that is no folder, so nothing is found there
 
 
 def folder_key(root: Path, directory: Path) -> str:
-    """A folder's key in the database: its path relative to the roms folder root, with "/"."""
+    """A folder's key in the database: its path relative to the roms folder root, with "/"; for a folder of
+    an included collection the same with "+<name>|" in front."""
+    directory = Path(directory)
     try:
-        return Path(directory).relative_to(root).as_posix()
+        return directory.relative_to(root).as_posix()
     except ValueError:
-        return Path(directory).name
+        pass
+    for name, base in _sources.get(_same_key(root), {}).items():
+        try:
+            return source_prefix(name) + directory.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return directory.name
+
+
+def _platform_children(folder: Path) -> list[Path]:
+    """The subfolders of a roms folder that are platforms: not hidden, not the database, not gamelist..."""
+    try:
+        children = list(Path(folder).iterdir())
+    except OSError:
+        return []
+    found = []
+    for child in children:
+        if not child.is_dir() or child.name == DATABASE_FOLDER or _is_hidden(child):
+            continue
+        if child.name.casefold().startswith("gamelist"):
+            continue
+        found.append(child)
+    return sorted(found, key=lambda path: path.name.casefold())
 
 
 def root_of(directory: Path) -> Path | None:
@@ -1697,8 +1825,8 @@ def gamelist_summary(directory: Path | None) -> str:
     if root is None:
         return ""
     with Collection(root) as collection:
-        record = collection.gamelist_record(directory.name)
-        assigned, unassigned = collection.media_counts(directory.name)
+        record = collection.gamelist_record(collection.key(directory))
+        assigned, unassigned = collection.media_counts(collection.key(directory))
     parts = []
     if record is not None and record["entries"] is None:
         line = next((item.get("line") for item in record["problems"] if item.get("kind") == "xml_error"), None)
@@ -2097,7 +2225,7 @@ class OverviewRow:
     @property
     def shown_system(self) -> str | None:
         """The system to show after the folder's name: only where it differs from that name."""
-        if self.system is None or self.system == self.folder.strip().casefold():
+        if self.system is None or self.system == plain_name(self.folder).strip().casefold():
             return None
         return self.system
 
@@ -2145,19 +2273,20 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
         # On a NAS with 170 platforms one after the other took over 5 s, and the window froze meanwhile.
         with ThreadPoolExecutor(max_workers=8) as pool:
             stamps = list(pool.map(lambda directory: (_stamps(directory), _gamelist_stamp(directory)), folders))
-        family = family_of(directory.name for directory in folders)
+        keys = [collection.key(directory) for directory in folders]
+        family = families(keys)
         join_systems(collection, folders, family, [has_game_files(stamp[0]) for stamp in stamps])
         # Every folder is listed once, side by side; the rows share the listings (a platform's row also
         # needs those of the folders that go into it). Listing them again cost seconds on a NAS.
-        listings = {directory.name: stamp[0] for directory, stamp in zip(folders, stamps)}
-        no_games = {directory.name for directory in folders if collection.is_no_games(directory.name)}
+        listings = {key: stamp[0] for key, stamp in zip(keys, stamps)}
+        no_games = {key for key in keys if collection.is_no_games(key)}
         with ThreadPoolExecutor(max_workers=8) as pool:
-            found = list(pool.map(lambda directory: [] if directory.name in no_games
-                                  else collection_subfolders(directory), folders))
-        subfolders = [(directory, Path(root) / directory.name / name)
-                      for directory, names in zip(folders, found) for name in names]
-        for directory, subfolder in subfolders:
-            _join_subfolder(collection, subfolder, directory.name)  # before the rows: they count it
+            found = list(pool.map(lambda pair: [] if pair[0] in no_games
+                                  else collection_subfolders(pair[1]), zip(keys, folders)))
+        subfolders = [(key, directory / name)
+                      for key, directory, names in zip(keys, folders, found) for name in names]
+        for key, subfolder in subfolders:
+            _join_subfolder(collection, subfolder, key)  # before the rows: they count it
         with ThreadPoolExecutor(max_workers=8) as pool:
             for (_directory, subfolder), listing in zip(subfolders, pool.map(
                     lambda pair: _stamps(pair[1]), subfolders)):
@@ -2165,8 +2294,8 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
         rows = [_overview_row(collection, directory, config, *stamp, family=family, listings=listings)
                 for directory, stamp in zip(folders, stamps)]
         by_folder = {row.folder: row for row in rows}
-        for directory, subfolder in subfolders:
-            rows.append(_subfolder_row(collection, subfolder, by_folder[directory.name], config, listings))
+        for key, subfolder in subfolders:
+            rows.append(_subfolder_row(collection, subfolder, by_folder[key], config, listings))
         for row in rows:
             row.file_twins = case_twins(listings.get(row.folder) or {})
         return rows
@@ -2178,7 +2307,7 @@ def _join_subfolder(collection: "Collection", directory: Path, platform: str) ->
     collection subfolder (gb/Featured Games, snes/HACKS) stays out until j integrates it: that is the user's
     decision, folder by folder."""
     key = collection.key(directory)
-    if (directory.name.casefold() != Path(platform).name.casefold() or collection.merge_target(key)
+    if (directory.name.casefold() != Path(plain_name(platform)).name.casefold() or collection.merge_target(key)
             or collection.is_apart(key)):
         return
     collection.plan_merge(key, collection.merge_target(platform) or platform)
@@ -2196,16 +2325,16 @@ def join_systems(collection: "Collection", folders, family: str, has_games=None)
     groups: dict[str, list[str]] = {}
     empty: set[str] = set()  # folders without games: they only receive, and only under the standard name
     for number, directory in enumerate(folders):
-        name = directory.name
+        name = collection.key(directory)
         games = has_games[number] if has_games is not None else has_game_files(_stamps(directory))
         if collection.is_no_games(name) or collection.golden_name(name):
             continue
-        system = collection.assigned_system(name) or system_of(name, family)
+        system = collection.assigned_system(name) or system_of(plain_name(name), family_for(family, name))
         if system is None:
             continue
         standard = (target_name(system, BATOCERA) or system).casefold()
         if not games:
-            if name.casefold() != standard:
+            if name != plain_name(name) or name.casefold() != standard:
                 continue  # tg16cd with only a gamelist.xml: nothing to give, and not the folder that receives
             empty.add(name)
         groups.setdefault(standard, []).append(name)
@@ -2215,7 +2344,9 @@ def join_systems(collection: "Collection", folders, family: str, has_games=None)
         if len(names) < 2 or all(name in empty for name in names):
             continue
         names = [name for name in names if not collection.is_apart(name)]
-        names.sort(key=lambda name: (name.casefold() != standard, name != standard, name.casefold()))
+        # the own folder of the standard name first, then the own folders, then those of included collections
+        names.sort(key=lambda name: (name.casefold() != standard, name != standard, name != plain_name(name),
+                                     name.casefold()))
         heads = [name for name in names if not collection.merge_target(name)]
         if not heads:
             continue
@@ -2341,6 +2472,23 @@ def family_of(names) -> str:
     return family(names)
 
 
+def families(keys) -> dict[str | None, str]:
+    """The family of the folder names (see family_of) of each collection: the own (None) and every included
+    one, each by its own folders (one may use the stock names SFC, FC, the other sfc, nes)."""
+    names: dict[str | None, list[str]] = {}
+    for key in keys:
+        source, folder = split_key(key)
+        names.setdefault(source, []).append(folder)
+    return {source: family_of(found) for source, found in names.items()}
+
+
+def family_for(family, key: str) -> str | None:
+    """The family a folder's name is read in: family is one for all, or one per collection (families)."""
+    if isinstance(family, dict):
+        return family.get(split_key(key)[0]) or family.get(None)
+    return family
+
+
 def _set_system(collection: "Collection", row: OverviewRow, family: str | None) -> OverviewRow:
     """Gives the row the system its folder holds: as assigned by hand, else recognized by its name within
     the family of the collection (stock firmware or EmulationStation). Folders without games have none."""
@@ -2349,9 +2497,9 @@ def _set_system(collection: "Collection", row: OverviewRow, family: str | None) 
     if row.has_games:
         assigned = collection.assigned_system(row.folder)
         if family is None:
-            family = family_of(directory.name for directory in collection.platform_folders())
+            family = families(collection.key(directory) for directory in collection.platform_folders())
         row.system_by_hand = assigned is not None
-        row.system = assigned or system_of(row.folder, family)
+        row.system = assigned or system_of(plain_name(row.folder), family_for(family, row.folder))
     return row
 
 
@@ -2384,7 +2532,7 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
     """The numbers of a platform. A folder that goes into another (planned merge) has only its files and
     its state: its games are counted with the folder that receives it, which shows the whole platform
     and the worst state of its folders."""
-    name = directory.name
+    name = collection.key(directory)
     if collection.is_no_games(name):
         return OverviewRow(name, NO_GAMES, has_own_config=collection.own_config(name) is not None, has_games=False)
     if stamps is None:
@@ -2451,13 +2599,13 @@ def scan_all(root: Path, full: bool = False, progress=None, config: Config | Non
             folders = [folder_path(root, key) for key in collection.members(only) if folder_path(root, key).is_dir()]
         else:
             folders = [directory for directory in collection.platform_folders()
-                       if not collection.is_no_games(directory.name)]
+                       if not collection.is_no_games(collection.key(directory))]
             # Integrated collection subfolders (famicom/# PT-BR #) are scanned right after their platform.
             integrated = sorted(key for key in collection.merges()
                                 if "/" in key and folder_path(root, key).is_dir())
             folders = [path for directory in folders
                        for path in (directory, *(folder_path(root, key) for key in integrated
-                                                if key.split("/", 1)[0] == directory.name))]
+                                                if key.split("/", 1)[0] == collection.key(directory)))]
         for number, directory in enumerate(folders, 1):
             key = collection.key(directory)
 
@@ -2521,7 +2669,7 @@ def subfolder_label(row) -> str:
     snes/Featured Games both stand under snes (Merkliste 49)."""
     from translations import tr
 
-    name = row.folder if getattr(row, "parent_merged", False) else row.folder.rsplit("/", 1)[-1]
+    name = shown_key(row.folder) if getattr(row, "parent_merged", False) else row.folder.rsplit("/", 1)[-1]
     return f"{name}  → {row.merged_into}" if row.merged_into else f"{name}  ({tr('overview.subfolder_off')})"
 
 
@@ -2533,8 +2681,8 @@ def golden_target(row) -> str:
     if getattr(row, "golden_name", None):
         return row.golden_name
     if row.system:
-        return target_name(row.system, BATOCERA) or row.folder
-    return row.folder
+        return target_name(row.system, BATOCERA) or plain_name(row.folder)
+    return plain_name(row.folder)
 
 
 # j in the overview: planning a merge -------------------------------------------------------------
@@ -2694,10 +2842,10 @@ def confirmed_saves_of(root: Path, directory: Path, from_settings: dict[str, int
     older = {Path(key).name: size for key, size in from_settings.items()
              if os.path.normcase(os.path.dirname(key)) == own}
     with Collection(root) as collection:
-        known = collection.confirmed(directory.name)
+        known = collection.confirmed(collection.key(directory))
         new = {name: size for name, size in older.items() if name not in known}
         if new:
-            collection.add_confirmed(directory.name, new)
+            collection.add_confirmed(collection.key(directory), new)
             known.update(new)
     return {save_file_key(directory / name): size for name, size in known.items()}
 
@@ -2718,7 +2866,7 @@ def with_own_settings(config: Config, own: dict | None) -> Config:
 
 def platform_config(root: Path, directory: Path, config: Config) -> Config:
     with Collection(root) as collection:
-        return with_own_settings(config, collection.own_config(Path(directory).name))
+        return with_own_settings(config, collection.own_config(collection.key(Path(directory))))
 
 
 def settings_for(config_file, root: Path | None, platform: str | None, own: bool | None = None) -> tuple[dict, bool]:
@@ -2786,18 +2934,21 @@ def platform_label(directory: Path | None) -> str:
     if root is None:
         return directory.name
     with Collection(root) as collection:
-        own = collection.own_config(directory.name) is not None
+        own = collection.own_config(collection.key(directory)) is not None
     return directory.name + (" *" if own else "")
 
 
 def sort_rows(rows: list, column: str, descending: bool) -> list:
     """The overview's rows in the chosen order; rows without numbers (never scanned) always come last."""
+    def name(row):  # a platform of an included collection among the own ones ("+Paket2|gb" as gb)
+        return (plain_name(row.folder).casefold(), row.folder.casefold())
+
     if column == "platform":
-        return sorted(rows, key=lambda row: row.folder.casefold(), reverse=descending)
+        return sorted(rows, key=name, reverse=descending)
     known = [row for row in rows if getattr(row, column) is not None]
     unknown = [row for row in rows if getattr(row, column) is None]
-    known.sort(key=lambda row: (getattr(row, column), row.folder.casefold()), reverse=descending)
-    return known + sorted(unknown, key=lambda row: row.folder.casefold())
+    known.sort(key=lambda row: (getattr(row, column), name(row)), reverse=descending)
+    return known + sorted(unknown, key=name)
 
 
 def toggle_no_games(root: Path, folder: str, config: Config) -> OverviewRow:
@@ -2858,9 +3009,9 @@ def gamelist_report(directory: Path | None) -> dict | None:
     if root is None:
         return None
     with Collection(root) as collection:
-        record = collection.gamelist_record(directory.name)
-        info = collection.game_info(directory.name)
-        platform_id = collection._platform_id(directory.name, create=False)
+        record = collection.gamelist_record(collection.key(directory))
+        info = collection.game_info(collection.key(directory))
+        platform_id = collection._platform_id(collection.key(directory), create=False)
         unassigned = [] if platform_id is None else collection._db.execute(
             "SELECT category, path FROM media WHERE platform_id = ? AND rom IS NULL ORDER BY path",
             (platform_id,)).fetchall()
@@ -2935,7 +3086,7 @@ def gamelist_path(directory: Path) -> Path:
     root = collection_root(directory)
     if root is not None:
         with Collection(root) as collection:
-            record = collection.gamelist_record(directory.name)
+            record = collection.gamelist_record(collection.key(directory))
         if record and record.get("source"):
             return Path(record["source"])
     return find_gamelist(directory) or directory / GAMELIST_NAME

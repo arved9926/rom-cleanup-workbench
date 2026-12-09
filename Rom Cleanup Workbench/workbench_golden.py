@@ -736,8 +736,10 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
              stamps: "_Stamps | None" = None) -> None:
     """Sorts the wanted files into new or changed (jobs), current, and ours no longer wanted (deletions).
     progress(done, total) counts the files; stamps: the folders' listings the planning read already."""
-    from workbench_db import folder_path
+    from workbench_db import Collection, folder_path, source_unreachable
 
+    with Collection(plan.root):
+        pass  # the included collections are known (folder_path, source_unreachable)
     stamps = stamps if stamps is not None else _Stamps()
     folders: dict[str, bool] = {}
 
@@ -779,6 +781,8 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
     for path, (folder, _source, _size, _mtime) in sorted(own_files.items()):
         if path in jobs:
             continue
+        if source_unreachable(plan.root, folder):
+            continue  # from an included collection that cannot be reached now: it stays
         if folder in built or not is_folder(folder):
             plan.deletions.append(path)
 

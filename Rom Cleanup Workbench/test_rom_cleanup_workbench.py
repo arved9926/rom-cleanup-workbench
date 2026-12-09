@@ -1322,7 +1322,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 14)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 15)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -2018,7 +2018,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 14)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 15)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -9134,7 +9134,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 14)
+        self.assertEqual(version, 15)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9152,7 +9152,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 14)
+        self.assertEqual(version, 15)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -13341,3 +13341,132 @@ class ExportFolderTests(TargetProfileTests):
         self.assertEqual(asked, [("warning", ["clear", "go", None]), ("warning", [True, False])])
         self.assertFalse(self.card("roms", "nes", "Other (USA).nes").exists())
         self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
+
+
+class IncludedCollectionsTests(CollectionDatabaseBase):
+    """Merkliste 50, step 1: another collection is included in the own one, only in the database; its folders
+    are platforms with the key "+<name>|<folder>", scanned and shown like the own ones."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("snes", "Mario (USA).sfc", b"mario")
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        self.other = Path(other.name) / "Paket2"
+        (self.other / "SFC").mkdir(parents=True)
+        (self.other / "SFC" / "Zelda (USA).sfc").write_bytes(b"zelda")
+        (self.other / "gb").mkdir()
+        (self.other / "gb" / "Tetris (World).gb").write_bytes(b"tetris")
+        (self.other / "gb" / "Kirby (USA).gb").write_bytes(b"kirby")
+
+    def include(self):
+        with self.open() as collection:
+            collection.add_source("Paket2", self.other)
+
+    def rows(self):
+        import workbench_db
+
+        return {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+
+    def test_a_folder_of_an_included_collection_goes_into_the_own_platform_of_its_system(self):
+        import workbench_db
+
+        before, other_before = CollectionSnapshot(self.roms), CollectionSnapshot(self.other)
+        self.include()
+        workbench_db.scan_all(self.roms)
+        rows = self.rows()
+        self.assertEqual(rows["+Paket2|SFC"].merged_into, "snes")
+        self.assertEqual(rows["+Paket2|SFC"].files, 1)
+        self.assertEqual(rows["snes"].files, 2)  # its own and the one of Paket2
+        self.assertEqual(rows["snes"].games, 2)
+        self.assertEqual(workbench_db.shown_key("+Paket2|SFC"), "Paket2: SFC")
+        assert_collection_unchanged(self, before)
+        assert_collection_unchanged(self, other_before)
+
+    def test_a_system_only_the_included_collection_has_comes_in_with_its_own_name(self):
+        import workbench_db
+
+        self.include()
+        workbench_db.scan_all(self.roms)
+        row = self.rows()["+Paket2|gb"]
+        self.assertIsNone(row.merged_into)
+        self.assertEqual(row.games, 2)
+        self.assertEqual(workbench_db.golden_target(row), "gb")
+
+    def test_keys_and_paths_go_both_ways_also_after_opening_again(self):
+        import workbench_db
+
+        self.include()
+        workbench_db.forget_repositories()
+        workbench_db._sources.clear()
+        with self.open() as collection:
+            self.assertEqual(collection.key(self.other / "SFC"), "+Paket2|SFC")
+            self.assertEqual(collection.key(self.other / "SFC" / "Hacks"), "+Paket2|SFC/Hacks")
+            self.assertEqual(workbench_db.folder_path(self.roms, "+Paket2|SFC/Hacks"), self.other / "SFC" / "Hacks")
+            self.assertEqual(workbench_db.folder_path(self.roms, "snes"), self.roms / "snes")
+            self.assertEqual(collection.sources(), [("Paket2", self.other)])
+
+    def test_an_unreachable_collection_keeps_its_platforms_and_removing_it_drops_them(self):
+        import workbench_db
+
+        self.include()
+        workbench_db.scan_all(self.roms)
+        away = self.other.with_name("Paket2-away")
+        self.other.rename(away)
+        self.assertNotIn("+Paket2|gb", self.rows())  # not shown while it cannot be reached ...
+        with self.open() as collection:
+            self.assertEqual(collection.platform("+Paket2|gb").files, 2)  # ... but nothing is forgotten
+        away.rename(self.other)
+        self.assertEqual(self.rows()["+Paket2|gb"].games, 2)
+        with self.open() as collection:
+            self.assertEqual(collection.remove_source("Paket2"), 2)
+            self.assertEqual(collection.sources(), [])
+            self.assertIsNone(collection.platform("+Paket2|gb").last_scan)
+        self.assertEqual(sorted(self.rows()), ["nes", "snes"])
+        self.assertTrue((self.other / "gb" / "Tetris (World).gb").is_file())  # the folder itself stays
+
+    def test_a_collection_that_cannot_be_included_is_refused(self):
+        with self.open() as collection:
+            for name, folder in (("", self.other), ("a|b", self.other), ("a/b", self.other),
+                                 ("Own", self.roms / "nes"), ("Repo", self.repository.folder),
+                                 ("Gone", self.other / "missing")):
+                with self.subTest(name=name, folder=folder), self.assertRaises(ValueError):
+                    collection.add_source(name, folder)
+            collection.add_source("Paket2", self.other)
+            with self.assertRaises(ValueError):
+                collection.add_source("paket2", self.other.parent / "elsewhere")
+            with self.assertRaises(ValueError):
+                collection.add_source("Inner", self.other / "gb")
+
+    def test_each_collection_is_read_in_its_own_family_of_folder_names(self):
+        import workbench_db
+
+        for name in ("FC", "MD", "GBA"):
+            (self.other / name).mkdir()
+            (self.other / name / f"Game {name} (USA).zip").write_bytes(name.encode())
+        self.include()
+        families = workbench_db.families(["nes", "snes", "+Paket2|SFC", "+Paket2|FC", "+Paket2|MD", "+Paket2|GBA"])
+        self.assertEqual(families[None], "es")
+        self.assertEqual(families["Paket2"], "stock")
+        workbench_db.scan_all(self.roms)
+        rows = self.rows()
+        self.assertEqual(rows["+Paket2|FC"].merged_into, "nes")
+        self.assertEqual(rows["+Paket2|MD"].system, "megadrive")
+
+    def test_the_golden_copy_takes_the_games_of_an_included_collection_and_keeps_them_while_it_is_away(self):
+        import workbench_db
+        import workbench_golden
+
+        self.include()
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        golden = workbench_golden.golden_folder(self.roms)
+        self.assertTrue((golden / "snes" / "Zelda (USA).sfc").is_file())
+        self.assertTrue((golden / "snes" / "Mario (USA).sfc").is_file())
+        self.assertTrue((golden / "gb" / "Tetris (World).gb").is_file())
+        away = self.other.with_name("Paket2-away")
+        self.other.rename(away)
+        self.addCleanup(lambda: away.exists() and away.rename(self.other))
+        plan = workbench_golden.golden_plan(self.roms, self.config)
+        self.assertFalse([path for path in plan.deletions if "Zelda" in path or path.startswith("gb/")],
+                         plan.deletions)

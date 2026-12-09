@@ -1,6 +1,6 @@
 # Weitere Sammlungen einbinden – Plan
 
-Stand: 2026-12-09, Merkliste 50. Noch nicht gebaut; technische Befunde siehe unten.
+Stand: 2026-12-09, Merkliste 50. Abschnitt 1 gebaut (siehe „Stand der Bauabschnitte“); technische Befunde siehe unten.
 
 ## Ziel
 
@@ -71,6 +71,11 @@ Regeln:
 3. Golden Copy aus mehreren Quellen: Namenskollisionen, Groß/klein, Schutz bei fehlender Quelle.
 4. Metadaten zusammenführen.
 5. Entfernen einer Quelle, Doku, Terminal.
+
+### Stand der Bauabschnitte
+
+- **Abschnitt 1, erledigt 2026-12-09.** Tabelle `sources` (Datenbank-Version 15). Schlüssel der Ordner einer eingebundenen Sammlung: `+Paket2|SFC`, Unterordner `+Paket2|SFC/Hacks`. Abweichend vom Vorschlag unten steht `|` statt `/` hinter dem Namen: `/` bedeutet im Programm schon „Unterordner“, und `|` kann unter Windows kein Ordnername sein. `folder_path` und `folder_key` lösen die Schlüssel in beide Richtungen auf. Die Übersicht zeigt `Paket2: SFC` eingerückt unter `snes`; ein System, das nur die eingebundene Sammlung hat, steht als eigene Zeile und heißt in der Golden Copy wie sein Ordner. Die Ordnernamen jeder Sammlung werden in ihrer eigenen Familie gelesen (`SFC`, `FC` der Standard-Firmware neben `snes`, `nes`). Fenster: Knopf `Sammlungen...` in der Übersicht (hinzufügen, entfernen). Schon mit drin aus Abschnitt 3 und 5: Ist eine Sammlung nicht erreichbar, bleiben ihre Plattformen in der Datenbank und ihre Dateien in der Golden Copy; Entfernen nimmt ihre Plattformen aus der Datenbank, der nächste F12 ihre Spiele aus der Golden Copy.
+- **Noch offen:** Abschnitt 2 (Vorrang der Hauptsammlung bei Gleichstand, Herkunft in der Spielansicht; die Regeln wirken über die Sammlungen hinweg schon, weil ihre Ordner wie eigene zusammengehen), Abschnitt 3 (Namenskollisionen und Groß/klein in der Golden Copy, die Frage vor F12 nennt eine fehlende Sammlung), Abschnitt 4, Abschnitt 5 (Terminal-Version, Doku). Offen auch: Spielansicht, Einstellungen je Plattform und Ergänzen finden die Datenbank noch über den Ordner darüber (Befund 2) und gehen bei einem Ordner einer eingebundenen Sammlung noch nicht.
 
 ## Entschieden (2026-12-08)
 
