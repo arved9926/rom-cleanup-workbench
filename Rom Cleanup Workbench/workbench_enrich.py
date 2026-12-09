@@ -255,11 +255,14 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
     if facts is None:
         plan.problem = tr("enrich.not_scanned")
         return plan
-    try:
-        donor_roms = {path.name: path for path in donor.iterdir() if path.is_file()}
+    try:  # one listing gives size and time of every file (no question per file on a network drive)
+        with os.scandir(donor) as listing:
+            donor_stamps = {item.name: (item.stat().st_size, item.stat().st_mtime_ns)
+                            for item in listing if item.is_file()}
     except OSError as error:
         plan.problem = str(error)
         return plan
+    donor_roms = {name: donor / name for name in donor_stamps}
     gamelist = read_gamelist(donor / GAMELIST_NAME, donor, donor_roms, any_rom=True)
     if gamelist.unreadable:
         plan.problem = tr("enrich.unreadable")
@@ -281,32 +284,61 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
     sizes = {item.size for item in ours if not item.is_zip and item.size is not None}
     sizes |= {member.size for item in ours if item.members for member in item.members}
 
-    # Step 1: the donor's ROM contents, read only where a size matches one of ours.
+    # Step 1: the donor's ROM contents, read only where a size matches one of ours. What was read once is kept
+    # in the database (Merkliste 53): the next run, and the next of our folders paired with the same donor
+    # folder (psp, psp/PSP-, pspminis), read only files that are new or changed.
     by_content: dict[str, list] = {}  # checksum -> the donor entries holding such a file
     content_sizes: set[int] = set()  # sizes of the donor contents read: only ours of these sizes are hashed
+    cache_key = os.path.normcase(os.path.abspath(donor))
+    with Collection(root) as collection:
+        known = collection.donor_checksums(cache_key)
+    learned: dict[str, tuple[tuple[int, int], dict[str, tuple]]] = {}
     for number, entry in enumerate(entries, 1):
         if report:
             report(plan.name, number, len(entries), "reading")
         path = donor / entry.rom
         if "/" in entry.rom or entry.rom not in donor_roms:
             continue
+        stamp = donor_stamps[entry.rom]
+        old = known.get(entry.rom)
+        members = dict(old[1]) if old is not None and old[0] == stamp else None
         try:
             if path.suffix.casefold() == ".zip":
-                with zipfile.ZipFile(path) as archive:
-                    if not any(info_.file_size in sizes for info_ in archive.infolist()):
-                        continue
-                    for member in archive.infolist():
-                        if member.file_size in sizes and not member.is_dir():
+                archive = None
+                try:
+                    if members is None:
+                        archive = zipfile.ZipFile(path)
+                        members = {info_.filename: (info_.file_size, None) for info_ in archive.infolist()
+                                   if not info_.is_dir()}
+                        learned[entry.rom] = (stamp, members)
+                    for member, (size, digest) in members.items():
+                        if size not in sizes:
+                            continue
+                        if digest is None:
+                            if archive is None:
+                                archive = zipfile.ZipFile(path)
                             digest = hashlib.sha256(archive.read(member)).hexdigest()
-                            _add_content(by_content, digest, entry)
-                            content_sizes.add(member.file_size)
-            elif path.stat().st_size in sizes:
-                digest = _sha256(path)
+                            members[member] = (size, digest)
+                            learned[entry.rom] = (stamp, members)
+                        _add_content(by_content, digest, entry)
+                        content_sizes.add(size)
+                finally:
+                    if archive is not None:
+                        archive.close()
+            elif stamp[0] in sizes:
+                digest = (members or {}).get("", (None, None))[1]
+                if digest is None:
+                    digest = _sha256(path)
+                    if digest:
+                        learned[entry.rom] = (stamp, {"": (stamp[0], digest)})
                 if digest:
                     _add_content(by_content, digest, entry)
-                    content_sizes.add(path.stat().st_size)
-        except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
+                    content_sizes.add(stamp[0])
+        except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError, KeyError):
             continue
+    if learned:
+        with Collection(root) as collection:
+            collection.save_donor_checksums(cache_key, learned)
     by_name = {}
     by_game: dict[tuple, list] = {}
     for entry in entries:
