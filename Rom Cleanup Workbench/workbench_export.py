@@ -623,8 +623,10 @@ def can_convert() -> bool:
 
 
 def _source_of(root: Path, folder: str, path: str) -> Path:
+    from workbench_db import folder_path
+
     path = Path(path)
-    return path if path.is_absolute() else root / folder / path
+    return path if path.is_absolute() else folder_path(root, folder) / path
 
 
 def _plan_information(plan: ExportPlan) -> None:

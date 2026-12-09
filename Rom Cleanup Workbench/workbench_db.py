@@ -1162,6 +1162,21 @@ class Collection:
                 "VALUES (?, ?, ?, ?, 'equivalent', ?, ?)",
                 [(platform_id, rom, category, path, *stamp) for rom, category, path, stamp in found.equivalent])
 
+    def media_folders(self, folders) -> set[Path]:
+        """The folders the media of these platform folders lie in (for reading their listings beforehand)."""
+        from workbench_export import _source_of
+
+        found: set[Path] = set()
+        for folder in folders:
+            platform_id = self._platform_id(folder, create=False)
+            if platform_id is None:
+                continue
+            # relative to the folder (./images/x.png) or absolute (a medium of another collection, of Scraped)
+            parents = {os.path.dirname(path) for (path,) in self._db.execute(
+                "SELECT DISTINCT path FROM media WHERE platform_id = ?", (platform_id,))}
+            found |= {_source_of(self.root, folder, os.path.join(parent, "x")).parent for parent in parents}
+        return found
+
     def media_counts(self, folder: str) -> tuple[int, int]:
         """(media files assigned to a ROM, media files without one)."""
         platform_id = self._platform_id(folder, create=False)

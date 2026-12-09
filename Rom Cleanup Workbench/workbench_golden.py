@@ -38,6 +38,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 GOLDEN_FOLDER = "Golden Copy"
+_THREADS = 16  # folders listed side by side on a network drive (Merkliste 52)
 MEDIA_FOLDER = "Media"  # the one folder of a platform in the golden copy that holds its media
 GAMELIST = "gamelist"  # the source of a gamelist.xml the golden copy writes itself
 
@@ -168,13 +169,35 @@ def _key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
+_walks: dict[str, list[str]] | None = None  # while a plan is made: folder -> its game files, read beforehand
+
+
 def _game_files(directory: Path) -> list[str]:
     """A folder's game files; the collection subfolders of a platform folder are no part of it (they go in on
     their own when integrated, else not at all)."""
     from workbench_db import collection_subfolders
     from workbench_export import _game_files as game_files
 
+    if _walks is not None and str(directory) in _walks:
+        return list(_walks[str(directory)])
     return game_files(directory, skip=set(collection_subfolders(directory)))
+
+
+def _read_walks(directories) -> dict[str, list[str]]:
+    """The game files of many folders, read side by side (Merkliste 52): each walk waits on the network drive,
+    not on Python, and one after the other they took some 25 s of an F12 on the NAS."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    directories = sorted({str(directory) for directory in directories})
+
+    def walk(directory: str):
+        try:
+            return directory, _game_files(Path(directory))
+        except OSError:
+            return directory, None
+
+    with ThreadPoolExecutor(max_workers=_THREADS) as pool:
+        return {directory: files for directory, files in pool.map(walk, directories) if files is not None}
 
 
 def _real_game_files(directory: Path) -> list[str]:
@@ -652,6 +675,35 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
     rows.sort(key=lambda row: (row.folder != row.system, row.folder.casefold()))
     with Collection(root) as collection:
         own_files = collection.golden_files()
+        # What the planning asks the network drive, read beforehand and side by side (Merkliste 52): the game
+        # files of every folder and the folders of their media.
+        members = [folder for row in rows if row.state != NO_GAMES for folder in (row.folder, *row.sources)]
+        media_folders = collection.media_folders(members)
+    global _walks
+    _walks = _read_walks(folder_path(root, folder) for folder in members)
+    stamps.prefetch(media_folders)
+    try:
+        _plan_rows(plan, root, config, rows, progress, jobs, taken, gamelists, built, stamps)
+    finally:
+        _walks = None
+    for name, entries in sorted(gamelists.items()):
+        path = f"{name}/gamelist.xml"
+        jobs[path] = Job(path, entries[0][0], text=build_gamelist(_distinct_names(_one_entry_per_file(
+            [entry for _folder, entry in entries]), name), None, name))
+    _compare(plan, jobs, own_files, built | left_out, comparing, stamps)
+    plan.free = _free_space(golden)
+    if plan.free is not None and plan.needed > plan.free:
+        plan.problem = tr("golden.no_space", needed=megabytes(plan.needed), free=megabytes(plan.free))
+    return plan
+
+
+def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict, taken: dict, gamelists: dict,
+               built: set, stamps: "_Stamps") -> None:
+    """The jobs of every platform (golden_plan's main part)."""
+    from workbench_db import (
+        CHANGED, NO_GAMES, NOT_SCANNED, Collection, folder_path, golden_target, open_platform, with_own_settings,
+    )
+
     for number, row in enumerate(rows, 1):
         if progress:
             progress(row.folder, number, len(rows))
@@ -685,15 +737,6 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
             built.add(folder)
         with Collection(root) as collection:
             plan.keys[row.folder] = collection.members_golden_key(row.folder, effective)
-    for name, entries in sorted(gamelists.items()):
-        path = f"{name}/gamelist.xml"
-        jobs[path] = Job(path, entries[0][0], text=build_gamelist(_distinct_names(_one_entry_per_file(
-            [entry for _folder, entry in entries]), name), None, name))
-    _compare(plan, jobs, own_files, built | left_out, comparing, stamps)
-    plan.free = _free_space(golden)
-    if plan.free is not None and plan.needed > plan.free:
-        plan.problem = tr("golden.no_space", needed=megabytes(plan.needed), free=megabytes(plan.free))
-    return plan
 
 
 class _Stamps:
@@ -707,22 +750,37 @@ class _Stamps:
     def _key(self, name: str) -> str:
         return name.casefold() if self._fold else name
 
+    def _list(self, folder: str) -> dict | None:
+        found: dict | None = {}
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_file():
+                            status = entry.stat()  # Windows: from the folder's listing, no extra question
+                            found[self._key(entry.name)] = (status.st_size, status.st_mtime_ns)
+                    except OSError:
+                        continue
+        except OSError:
+            found = None  # no such folder (yet)
+        return found
+
+    def prefetch(self, folders) -> None:
+        """Lists the folders not listed yet side by side (Merkliste 52): a network drive answers several
+        questions at once almost as fast as one, and one after the other they took most of an F12's time."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        wanted = sorted({str(folder) for folder in folders} - set(self._folders))
+        if not wanted:
+            return
+        with ThreadPoolExecutor(max_workers=_THREADS) as pool:
+            for folder, found in zip(wanted, pool.map(self._list, wanted)):
+                self._folders[folder] = found
+
     def stamp(self, path: Path) -> tuple[int, int] | None:
         folder = str(path.parent)
         if folder not in self._folders:
-            found: dict | None = {}
-            try:
-                with os.scandir(folder) as entries:
-                    for entry in entries:
-                        try:
-                            if entry.is_file():
-                                status = entry.stat()  # Windows: from the folder's listing, no extra question
-                                found[self._key(entry.name)] = (status.st_size, status.st_mtime_ns)
-                        except OSError:
-                            continue
-            except OSError:
-                found = None  # no such folder (yet)
-            self._folders[folder] = found
+            self._folders[folder] = self._list(folder)
         known = self._folders[folder]
         return None if known is None else known.get(self._key(path.name))
 
@@ -742,6 +800,8 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
         pass  # the included collections are known (folder_path, source_unreachable)
     stamps = stamps if stamps is not None else _Stamps()
     folders: dict[str, bool] = {}
+    stamps.prefetch({(plan.golden / path).parent for path in jobs} | {(plan.golden / path).parent for path in own_files}
+                    | {job.source.parent for job in jobs.values() if job.text is None and job.source is not None})
 
     def is_folder(folder: str) -> bool:
         if folder not in folders:
@@ -788,10 +848,14 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
 
 
 def _source_key(root: Path, source: Path) -> str:
-    try:
-        return source.relative_to(root).as_posix()
-    except ValueError:
-        return str(source)
+    """The source of a golden file as the database keeps it: relative to the roms folder, else whole. As
+    Path.relative_to, by the strings (120,000 calls of relative_to took some 9 s of an F12, Merkliste 52)."""
+    text, base = str(source), str(root)
+    if os.path.normcase(text[:len(base)]) == os.path.normcase(base) and len(text) > len(base) and text[len(base)] in "\\/":
+        return text[len(base) + 1:].replace(os.sep, "/")
+    if text == base:
+        return "."
+    return text
 
 
 def _same_stamp(source: Path, target: Path) -> bool:
