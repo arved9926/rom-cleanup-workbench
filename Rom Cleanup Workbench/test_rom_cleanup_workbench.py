@@ -8540,6 +8540,34 @@ class EnrichTests(OverviewWindowBase):
         self.assertEqual([(ours.name, donor.name) for ours, donor in pairs], [("megadrive", "genesis"), ("nes", "nes")])
         self.assertEqual(unpaired, ["unknown"])
 
+    def test_a_donor_folder_fills_the_folders_merged_into_its_partner(self):
+        """Merkliste 51: pspminis and psp/PSP- go into psp; the donor's psp fills them too."""
+        import workbench_db
+        import workbench_enrich
+
+        (self.roms / "famicom").mkdir()
+        (self.roms / "nes" / "top").mkdir()
+        self.write("famicom", "Mario Copy (Japan).nes", b"mario-2")
+        self.write("nes/top", "Contra Again (USA).nes", b"contra")
+        self.write("nes/top", "Other (USA).nes", b"other")
+        workbench_db.scan_all(self.roms)
+        with workbench_db.Collection(self.roms) as collection:
+            collection.plan_merge("famicom", "nes")
+        self.assertEqual(workbench_db.integrate_subfolder(self.roms, "nes/top"), "nes")
+        pairs, _unpaired = workbench_enrich.pair_platforms(self.roms, self.donor)
+        self.assertEqual([(ours.relative_to(self.roms).as_posix(), donor.name) for ours, donor in pairs],
+                         [("nes", "nes"), ("famicom", "nes"), ("nes/top", "nes")])
+        plan = self.plan()
+        found = {platform.name: sorted(match.rom for match in platform.matches) for platform in plan.platforms}
+        self.assertEqual(found["famicom"], ["Mario Copy (Japan).nes"])
+        self.assertEqual(found["nes/top"], ["Contra Again (USA).nes"])
+        workbench_enrich.apply_enrich(plan)
+        self.assertEqual(workbench_db.load_game_info(self.roms / "famicom")["Mario Copy (Japan).nes"]["genre"],
+                         "Platform")
+        with workbench_db.Collection(self.roms) as collection:
+            info = collection.game_info("nes/top")
+        self.assertEqual(info["Contra Again (USA).nes"]["description"], "Run and gun")
+
     def test_i_in_the_window_chooses_the_donor_and_asks(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
