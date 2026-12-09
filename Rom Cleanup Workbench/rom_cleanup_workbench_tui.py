@@ -766,6 +766,7 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
+            yield Button(tr("overview.sources"), id="overview-sources", compact=True)
             yield Button(tr("golden.view_button"), id="overview-golden-view", compact=True)
             yield Button(tr("golden.button"), id="overview-golden", compact=True)
             yield Button(tr("export.button"), id="overview-export", compact=True)
@@ -1008,6 +1009,7 @@ class OverviewScreen(Screen):
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
                    "overview-merge": self.action_merge, "overview-enrich": self.action_enrich,
+                   "overview-sources": self.action_sources,
                    "overview-rename": self.action_rename,
                    "overview-golden": self.action_cleanup_all, "overview-export": self.action_export,
                    "overview-golden-view": self.action_golden_view}
@@ -1095,6 +1097,11 @@ class OverviewScreen(Screen):
         """i or Enrich...: choose the other roms folder; the dry run asks afterwards."""
         if not self._waiting():
             self.dismiss("enrich")
+
+    def action_sources(self) -> None:
+        """Collections...: include another roms folder, only in the database, or take one out (Merkliste 50)."""
+        if not self._waiting():
+            self.dismiss("sources")
 
     def action_merge(self) -> None:
         """j or Merge...: first on the platform to merge, then on the target."""
@@ -1186,7 +1193,7 @@ class OverviewScreen(Screen):
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
         for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-export",
-                          "#overview-enrich", "#overview-golden", "#overview-full"):
+                          "#overview-enrich", "#overview-sources", "#overview-golden", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         if not scanning:
             self.refresh_export()
@@ -3417,6 +3424,8 @@ class WorkbenchApp(App):
             self._open_folder_choice()
         elif choice == "enrich":
             self.push_screen(FolderScreen(self.collection_root.parent), self._donor_chosen)
+        elif choice == "sources":
+            self.manage_sources()
         elif isinstance(choice, tuple) and choice[0] == "reload":  # n changed a merge: every row anew
             self._show_overview(choice[2], select=choice[1])
         elif choice:
@@ -3645,6 +3654,71 @@ class WorkbenchApp(App):
             self.show_message("warning", tr("export.title"), message)
         else:
             self.show_message("info", tr("export.title"), message)
+
+    def manage_sources(self) -> None:
+        """Collections... (Merkliste 50): another roms folder becomes part of the own collection, only in the
+        database, under a short name; or one is taken out again. Its folders are only read."""
+        from workbench_db import Collection
+
+        title = tr("sources.title")
+        root = self.collection_root
+        with Collection(root) as collection:
+            sources = collection.sources()
+        listed = "\n".join(f"{name}: {folder}" for name, folder in sources) or tr("sources.none")
+        buttons = (("sources.add", "add"),) + ((("sources.remove", "remove"),) if sources else ()) \
+            + (("settings.cancel", None),)
+
+        def back(message: str | None = None) -> None:
+            self._show_overview(message)
+
+        def named(folder: Path, name) -> None:
+            if name is None:
+                back()
+                return
+            try:
+                with Collection(root) as collection:
+                    collection.add_source(name, folder)
+            except ValueError as error:
+                self.show_message("info", title, str(error), then=lambda _answer: back())
+                return
+            back(tr("sources.added", name=name.strip()))
+
+        def chosen(folder) -> None:
+            if folder is None:
+                back()
+                return
+            folder = Path(folder)
+            self.push_screen(NameScreen(title, tr("sources.name_prompt", folder=folder), folder.name),
+                             lambda name: named(folder, name))
+
+        def removed(name, yes) -> None:
+            if not yes:
+                back()
+                return
+            with Collection(root) as collection:
+                count = collection.remove_source(name)
+            back(tr("sources.removed", name=name, count=count))
+
+        def to_remove(name) -> None:
+            name = (name or "").strip()
+            if not name:
+                back()
+            elif name not in dict(sources):
+                self.show_message("info", title, tr("sources.unknown", name=name), then=lambda _answer: back())
+            else:
+                self.ask("warning", title, tr("sources.remove_confirm", name=name),
+                         (("sources.remove", True), ("settings.cancel", False)), False,
+                         then=lambda yes: removed(name, yes))
+
+        def answered(choice) -> None:
+            if choice == "add":
+                self.push_screen(FolderScreen(root.parent), chosen)
+            elif choice == "remove":
+                self.push_screen(NameScreen(title, tr("sources.remove_prompt"), sources[0][0]), to_remove)
+            else:
+                back()
+
+        self.ask("question", title, tr("sources.intro", list=listed), buttons, "add", then=answered)
 
     def _donor_chosen(self, folder: Path | None) -> None:
         self.action_overview()
