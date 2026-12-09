@@ -115,6 +115,7 @@ class ExportPlan:
     fresh: bool = False  # the gamelists are written anew, not mixed into what the target has
     parents: int = 0  # arcade parent sets the profile takes only for a clone of theirs (Merkliste 43)
     orphans: list = field(default_factory=list)  # [(folder, clone)]: taken clones whose parent set is missing
+    unsupported: list = field(default_factory=list)  # [(folder, game)]: an extension the frontend does not start
 
     @property
     def files(self) -> int:
@@ -162,6 +163,12 @@ class ExportPlan:
             if len(self.orphans) > 10:
                 shown.append("…")
             lines.append(tr("export.orphans", count=len(self.orphans), sets=", ".join(shown)))
+        if self.unsupported:
+            shown = [f"{folder}/{game}" for folder, game in self.unsupported[:10]]
+            if len(self.unsupported) > 10:
+                shown.append("…")
+            lines.append(tr("export.unsupported", count=len(self.unsupported), backend=backend_label(self.backend),
+                            games=", ".join(shown)))
         if self.deletions:
             lines.append(tr("export.no_longer", count=len(self.deletions)))
         if self.free is not None:
@@ -340,6 +347,9 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         plan.problem = tr("export.no_golden", golden=str(golden))
         return plan
     planned: dict[str, dict[str, str]] = {}  # target folder -> {relative path casefolded: source folder}
+    from workbench_extensions import ES_DE_ANDROID, unsupported
+
+    extensions = ES_DE_ANDROID if backend == ANBERNIC_ANDROID else None  # what the frontend starts per system
     # The folder of the standard name first: its files keep their names where two share a target folder.
     platforms.sort(key=lambda item: (item[0] != item[1], item[0].casefold()))
     for number, (folder, system) in enumerate(platforms, 1):
@@ -359,10 +369,15 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             continue
         platform = ExportPlatform(folder, system, name)
         taken = planned.setdefault(name.casefold(), {})
+        games = ({item["rom"].removeprefix("./") for item in _golden_info(source_dir) if item["kind"] == "game"}
+                 if extensions and name.casefold() in extensions else set())
         for relative in _game_files(source_dir):
             if _left_out(relative):
                 continue
             if chosen is not None and relative not in chosen[folder]:
+                continue
+            if relative in games and unsupported(extensions, name, relative):
+                plan.unsupported.append((folder, relative))  # the frontend would skip it (Merkliste 47)
                 continue
             emulator = emulator_file(relative)
             if relative in locked.get(folder, ()):
