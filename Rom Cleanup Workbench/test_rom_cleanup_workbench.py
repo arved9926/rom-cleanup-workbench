@@ -13513,6 +13513,35 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
         self.assertEqual((golden / "Zelda (USA).sfc").read_bytes(), b"the own zelda")
         self.assertEqual((golden / "Zelda (USA) [Paket2].sfc").read_bytes(), b"zelda")
 
+    def test_when_the_included_collections_file_wins_the_own_information_goes_with_it(self):
+        import workbench_db
+        import workbench_golden
+
+        self.write("snes", "Zelda (Japan).sfc", b"japan")  # loses to Paket2's USA file by the region
+        (self.roms / "snes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Zelda (Japan).sfc</path><name>The Legend of Zelda</name>"
+            "<desc>A long description of the own collection, written with care.</desc><genre>Adventure</genre>"
+            "</game></gameList>", encoding="utf-8")
+        (self.other / "SFC" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Zelda (USA).sfc</path><name>Zelda</name><desc>Short.</desc>"
+            "<publisher>Nintendo</publisher><genre>Action</genre></game></gameList>", encoding="utf-8")
+        self.include()
+        workbench_db.scan_all(self.roms)
+        self.rows()
+        workbench_db.edit_game(self.roms / "snes", "Zelda (Japan).sfc", {  # the form, only the genre changed by hand
+            "name": "The Legend of Zelda", "description": "A long description of the own collection, written with care.",
+            "genre": "Action RPG"})
+        results = workbench_db.open_platform(self.roms, self.roms / "snes", self.config)
+        zelda = next(result for result in results if result.title.startswith("Zelda"))
+        self.assertEqual([entry.path for entry in zelda.keep], [self.other / "SFC" / "Zelda (USA).sfc"])
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        text = (workbench_golden.golden_folder(self.roms) / "snes" / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<path>./Zelda (USA).sfc</path>", text)
+        self.assertIn("A long description of the own collection", text)  # the longer one wins
+        self.assertIn("<publisher>Nintendo</publisher>", text)  # Paket2's own fields stay
+        self.assertIn("<genre>Action RPG</genre>", text)  # a change by hand wins
+        self.assertIn("<name>Zelda</name>", text)  # a field both have and nobody changed: the winner's
+
     def test_the_question_before_f12_names_a_collection_that_cannot_be_reached(self):
         import workbench_db
         import workbench_golden
