@@ -28,7 +28,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 
 from rom_cleanup_workbench import (
     Config, FileFacts, GroupResult, ZipMember, _is_hidden, decide, known_checksums, read_facts, rom_files,
@@ -1492,8 +1492,34 @@ SOURCE_SIGNS = ("/", "\\", SOURCE_SEPARATOR, ":")  # not allowed in the short na
 _sources: dict[str, dict[str, Path]] = {}  # roms folder (as _same_key) -> name -> folder of an included collection
 
 
+_included: dict[str, Path] = {}  # folder of an included collection (as _plain_key) -> the roms folder it is part of
+
+
+def _plain_key(path: Path) -> str:
+    """A path to compare, without asking the drive (resolve can be slow on a network drive)."""
+    return os.path.normcase(os.path.abspath(path))
+
+
 def _register_sources(root: Path, sources) -> None:
-    _sources[_same_key(root)] = {name: Path(path) for name, path in sources}
+    root_key = _same_key(root)
+    for base_key in [key for key, owner in _included.items() if _same_key(owner) == root_key]:
+        del _included[base_key]
+    _sources[root_key] = {name: Path(path) for name, path in sources}
+    for _name, path in sources:
+        _included[_plain_key(path)] = Path(root)
+
+
+def origin_label(folder: Path) -> str:
+    """How a file's folder is shown in the game list: its name; one of an included collection as "Paket2: SFC"
+    (Merkliste 50), so the origin shows even where both collections call the folder the same."""
+    path = os.path.abspath(folder)
+    key = os.path.normcase(path)
+    for sources in _sources.values():
+        for name, base in sources.items():
+            base_key = _plain_key(base)
+            if key.startswith(base_key + os.sep):
+                return f"{name}: {PurePath(path[len(base_key) + 1:]).as_posix()}"
+    return Path(folder).name
 
 
 def source_prefix(name: str) -> str:
@@ -1581,6 +1607,9 @@ def root_of(directory: Path) -> Path | None:
 def collection_root(directory: Path) -> Path | None:
     """The roms folder of a game repository this platform folder belongs to; None for a folder on its own."""
     parent = Path(directory).parent
+    main = _included.get(_plain_key(parent))  # a folder of an included collection: part of the one including it
+    if main is not None:
+        return main
     return parent if repository_of(parent) is not None else None
 
 
@@ -1938,7 +1967,9 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
         for folder in reversed(folders):
             titles.update(collection.game_names(folder))
             not_games |= collection.scraper_no_games(folder)
-    results = decide_parts(parts, config, unnumbered, titles, not_games)
+    order = {name: place for place, (name, _path) in enumerate(collection.sources(), start=1)}
+    precedence = {directory: order.get(split_key(folder)[0], 0) for (directory, _facts), folder in zip(parts, folders)}
+    results = decide_parts(parts, config, unnumbered, titles, not_games, precedence)
     info = members_info(collection, folders)
     prefer_known_twin(results, info)
     if is_arcade_folder(folders[0]) and len(folders) > 1:  # arcade gone into mame (Merkliste 44)

@@ -13466,6 +13466,33 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
         self.assertEqual(rows["+Paket2|FC"].merged_into, "nes")
         self.assertEqual(rows["+Paket2|MD"].system, "megadrive")
 
+    def test_on_a_tie_the_own_collection_wins_and_the_game_view_names_the_origin(self):
+        import workbench_db
+        from workbench_view import shown_name
+
+        self.write("snes", "Zelda (USA).sfc", b"zelda")  # the same content as Paket2's, whose folder is less deep
+        self.include()
+        workbench_db.scan_all(self.roms)
+        self.rows()  # the overview joins Paket2's SFC into snes
+        results = workbench_db.open_platform(self.roms, self.roms / "snes", self.config)
+        zelda = next(result for result in results if result.title.startswith("Zelda"))
+        self.assertEqual([entry.path for entry in zelda.keep], [self.roms / "snes" / "Zelda (USA).sfc"])
+        self.assertEqual([entry.path for entry in zelda.marked], [self.other / "SFC" / "Zelda (USA).sfc"])
+        self.assertEqual(shown_name(zelda.marked[0], self.roms / "snes"), "Zelda (USA).sfc  [Paket2: SFC]")
+        self.assertEqual(shown_name(zelda.keep[0], self.roms / "snes"), "Zelda (USA).sfc")
+
+    def test_a_folder_of_an_included_collection_finds_the_database_of_the_own_one(self):
+        import workbench_db
+
+        self.include()
+        workbench_db.scan_all(self.roms)
+        self.assertEqual(workbench_db.root_of(self.other / "gb"), self.roms)
+        self.assertEqual(workbench_db.root_of(self.other / "SFC" / "Hacks"), self.roms)
+        self.assertIn("Tetris (World).gb", workbench_db.load_game_info(self.other / "gb"))
+        with self.open() as collection:
+            collection.remove_source("Paket2")
+        self.assertIsNone(workbench_db.root_of(self.other / "gb"))
+
     def test_the_golden_copy_takes_the_games_of_an_included_collection_and_keeps_them_while_it_is_away(self):
         import workbench_db
         import workbench_golden

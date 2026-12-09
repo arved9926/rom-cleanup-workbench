@@ -72,9 +72,14 @@ def _value(column: str, value) -> str | None:
 
 def shown_name(entry, directory=None) -> str:
     """A file's name in the list; a file of another folder of a planned merge with that folder after it."""
+    import os
+
+    from workbench_db import origin_label
+
     name = entry.path.name
-    if directory is not None and entry.path.parent.name != Path(directory).name:
-        return f"{name}  [{entry.path.parent.name}]"
+    folder = entry.path.parent
+    if directory is not None and os.path.normcase(os.path.abspath(folder)) != os.path.normcase(os.path.abspath(directory)):
+        return f"{name}  [{origin_label(folder)}]"
     return name
 
 
