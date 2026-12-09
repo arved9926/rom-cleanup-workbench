@@ -375,10 +375,16 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
     # The same file in another folder of a planned merge (0.24 deleted it when merging and kept its information
     # with this one): what it knows fills what this one lacks; if only it is known, its entry is taken.
     items = {fold(item["rom"].removeprefix("./")): item for item in info.values()}
+
+    def hands_over(other: str, marked: str, own: str) -> bool:
+        """A marked file whose information goes to the kept one: the same file in another folder, or any copy
+        of the game in another collection (Merkliste 50: the own file lost to Paket2's, its entry stays)."""
+        return other != folder and (marked == own or _other_collection(other, folder))
+
     for (heir_folder, own), twins in (heirs or {}).items():
         if heir_folder == folder and own not in items:
             known = next((by_rom(other)[marked] for other, marked in twins
-                          if other != folder and marked == own and marked in by_rom(other)), None)
+                          if hands_over(other, marked, own) and marked in by_rom(other)), None)
             if known is not None:
                 items[own] = dict(known, rom=f"./{own}", media={})
     for own, item in items.items():
@@ -398,8 +404,8 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
             twin = by_rom(other).get(marked) or {}
             for category, paths in (twin.get("media") or {}).items():
                 media.setdefault(category, [(other, path) for path in paths])
-            if other != folder and marked == own:
-                _fill_from_twin(entry, twin)
+            if hands_over(other, marked, own):
+                _fill_from_twin(entry, twin, _other_collection(other, folder))
         for category, paths in sorted(media.items()):
             found = next(((owner, path) for owner, path in paths
                           if stamps.stamp(_source_of(root, owner, path)) is not None), None)
@@ -494,9 +500,19 @@ def _distinct_names(entries: list[dict], folder: str = "") -> list[dict]:
     return entries
 
 
-def _fill_from_twin(entry: dict, twin: dict) -> None:
+def _other_collection(folder: str, other: str) -> bool:
+    """The two folders belong to different collections (the own one or an included one)."""
+    from workbench_db import split_key
+
+    return split_key(folder)[0] != split_key(other)[0]
+
+
+def _fill_from_twin(entry: dict, twin: dict, enrich: bool = False) -> None:
     """A marked copy of the game hands over what the kept file's entry lacks; favorite, play count and play
-    time take the larger value (as merging two platforms did in 0.24)."""
+    time take the larger value (as merging two platforms did in 0.24).
+    enrich: a copy in another collection (Merkliste 50) hands over by the rules of enriching as well: its
+    changes by hand win, and its longer description replaces a shorter one not changed by hand."""
+    from workbench_enrich import LONGER_WINS
     from workbench_gamelist import COLUMNS
 
     if twin.get("kind") != "game":
@@ -504,12 +520,20 @@ def _fill_from_twin(entry: dict, twin: dict) -> None:
     if entry.get("created") and not twin.get("created"):
         entry["name"] = None  # an empty entry's name is only the file name: the twin's real one counts
         entry["created"] = 0
+    edited, twin_edited = set(entry.get("edited") or ()), set(twin.get("edited") or ())
     for column in COLUMNS:
+        mine, theirs = entry.get(column), twin.get(column)
         if column in ("favorite", "playcount", "playtime", "last_played"):
-            values = [value for value in (entry.get(column), twin.get(column)) if value is not None]
+            values = [value for value in (mine, theirs) if value is not None]
             entry[column] = max(values) if values else None
-        elif entry.get(column) in (None, "") and twin.get(column) not in (None, ""):
-            entry[column] = twin[column]
+        elif mine in (None, "") and theirs not in (None, ""):
+            entry[column] = theirs
+        elif not enrich or column in edited or theirs in (None, ""):
+            continue
+        elif column in twin_edited or (column in LONGER_WINS and len(str(theirs).strip()) > len(str(mine).strip())):
+            entry[column] = theirs
+    if enrich and twin_edited - edited:
+        entry["edited"] = edited | twin_edited  # still marked as changed by hand (✎) where it shows
 
 
 def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> None:
