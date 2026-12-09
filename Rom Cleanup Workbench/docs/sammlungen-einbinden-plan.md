@@ -1,6 +1,6 @@
 # Weitere Sammlungen einbinden – Plan
 
-Stand: 2026-12-08, Merkliste 50. Noch nicht gebaut.
+Stand: 2026-12-09, Merkliste 50. Noch nicht gebaut; technische Befunde siehe unten.
 
 ## Ziel
 
@@ -78,3 +78,15 @@ Regeln:
 2. **Regeln:** Die eigenen Regeln, vor allem `delete_tags`, gelten für alle Sammlungen. Es gibt keine eigenen Regeln je Sammlung.
 3. **Eigenes Game-Repository der eingebundenen Sammlung:** wird ignoriert. Die Sammlung wird gelesen, als hätte sie nie jemand mit der Workbench bearbeitet. Handänderungen daraus zu übernehmen, lässt sich später nachrüsten.
 4. **Systeme, die nur die eingebundene Sammlung hat:** Sie kommen ohne Rückfrage dazu. Rückgängig macht man das über „Entfernen einer Sammlung“ (siehe oben).
+
+## Technische Befunde (2026-12-09)
+
+Beim Durchsehen des Codes vor dem Bau; sie bestimmen, wie Bauabschnitt 1 aussehen muss.
+
+1. **Ordner werden überall als `root / Schlüssel` gebildet.** Der Schlüssel eines Ordners in der Datenbank ist sein Pfad relativ zum `roms`-Ordner (`nes`, `famicom/top100`; `folder_key`). Rund 50 Stellen in `workbench_db`, `workbench_golden`, `workbench_enrich`, `workbench_export` und beiden Oberflächen setzen den Pfad so zusammen. Vorschlag: Ordner einer eingebundenen Sammlung bekommen einen Schlüssel mit Vorsilbe, etwa `+Paket2/SFC`, und **eine** Funktion `folder_path(root, key)` löst jeden Schlüssel in seinen Pfad auf (ohne Vorsilbe wie heute `root / key`, mit Vorsilbe über die Tabelle `sources`). Alle Stellen gehen dann über diese Funktion; das ist der größte, aber rein mechanische Teil. Kein `:` im Schlüssel: Unter Windows wäre `root / "Paket2:SFC"` ein anderer Pfad.
+2. **`root_of` findet die Datenbank über den Ordner darüber.** Funktionen, die nur einen Plattformordner bekommen (`open_platform`, `load_game_info` …), suchen die Sammlung, indem sie vom Ordner nach oben gehen. Ein Ordner einer eingebundenen Sammlung liegt woanders; diese Funktionen brauchen die Hauptsammlung ausdrücklich als Argument.
+3. **`forget_missing` verwirft Plattformen, deren Ordner fehlt**, mit ihren Handänderungen. Geschützt ist heute nur der Fall, dass der ganze `roms`-Ordner fehlt. Für jede eingebundene Sammlung braucht es denselben Schutz: Ist ihr Ordner nicht erreichbar, bleiben ihre Plattformen stehen (Grundregel 3).
+4. **Die Golden Copy löscht, was kein Spiel mehr liefert.** Dieselbe Prüfung muss vor F12 laufen: Fehlt eine Quelle, bleiben ihre Dateien in der Golden Copy, und die Frage nennt sie.
+5. **Was sich schon fügt:** Ordner desselben Systems gehen heute von selbst zusammen (`join_systems`), Doppel werden über alle Ordner eines Systems gesucht, und gleichnamige verschiedene Dateien bekommen in der Golden Copy den Namen ihres Ordners angehängt (`Adventure Island 2 [Featured Games].gb`). Sobald Schlüssel und Pfade aufgelöst werden, tragen diese Teile die eingebundenen Sammlungen ohne eigene Logik.
+
+Reihenfolge daraus: zuerst `folder_path` einführen und alle Stellen umstellen, ohne dass sich etwas ändert (die ganze Testreihe bleibt grün); dann die Tabelle `sources`, die Einstellungen und der Schutz bei fehlender Quelle (Befunde 3 und 4) in einem Schritt, damit es nie einen Stand gibt, in dem eine fehlende Quelle Daten kostet.
