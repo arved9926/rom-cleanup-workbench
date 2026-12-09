@@ -11199,6 +11199,52 @@ class GameRepositoryTerminalTests(OverviewTerminalBase):
         assert_collection_unchanged(self, before)
 
 
+class IncludedCollectionsTerminalTests(OverviewTerminalBase):
+    """Merkliste 50, step 5: Collections... in the terminal version, as in the window."""
+
+    async def test_a_collection_is_included_and_taken_out_again(self):
+        import workbench_db
+
+        apart = tempfile.TemporaryDirectory()  # apart from the own collection and its game repository
+        self.addCleanup(apart.cleanup)
+        other = Path(apart.name) / "Paket2"
+        (other / "SFC").mkdir(parents=True)
+        (other / "SFC" / "Zelda (USA).sfc").write_bytes(b"zelda")
+        before = CollectionSnapshot(other)
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            app.screen.action_sources()
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
+            app.screen.dismiss("add")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.FolderScreen)
+            app.screen.dismiss(other)
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.NameScreen)  # the short name, proposed from the folder
+            self.assertEqual(app.screen.query_one("#question-input").value, "Paket2")
+            app.screen.dismiss("Paket2")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            with workbench_db.Collection(self.roms) as collection:
+                self.assertEqual(collection.sources(), [("Paket2", other)])
+            app.screen.action_sources()
+            await self.settle(app, pilot)
+            app.screen.dismiss("remove")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.NameScreen)
+            app.screen.dismiss("Paket2")
+            await self.settle(app, pilot)
+            app.screen.dismiss(True)  # yes, take it out
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            with workbench_db.Collection(self.roms) as collection:
+                self.assertEqual(collection.sources(), [])
+        assert_collection_unchanged(self, before)
+
+
 class GoldenCopyTests(OverviewWindowBase):
     """Step 2: cleaning up builds the golden copy; the collection is only read."""
 

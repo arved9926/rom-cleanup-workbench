@@ -1,6 +1,6 @@
 # Weitere Sammlungen einbinden – Plan
 
-Stand: 2026-12-09, Merkliste 50. Abschnitte 1 bis 4 gebaut (siehe „Stand der Bauabschnitte“); technische Befunde siehe unten.
+Stand: 2026-12-09, Merkliste 50. alle fünf Abschnitte gebaut (siehe „Stand der Bauabschnitte“); technische Befunde siehe unten.
 
 ## Ziel
 
@@ -78,7 +78,7 @@ Regeln:
 - **Abschnitt 2, erledigt 2026-12-09.** Sehen die Regeln keinen Unterschied, gewinnt die eigene Sammlung, dann die eingebundenen in ihrer Reihenfolge (`Entry.precedence` in der Sortierung, vor der Ordnertiefe; die Tiefe allein hätte die Sammlung mit dem kürzeren Pfad gewinnen lassen). Gleicher Inhalt: Die Datei der vorrangigen Sammlung bleibt. Die Spielansicht zeigt eine Datei einer eingebundenen Sammlung als `Zelda (USA).sfc  [Paket2: SFC]`, auch wenn beide Sammlungen den Ordner gleich nennen. Befund 2 ist behoben: `collection_root` kennt die eingebundenen Ordner, so finden Spielansicht, `n`, Bearbeiten, Einstellungen je Plattform und Ergänzen die Datenbank der Hauptsammlung.
 - **Abschnitt 3, erledigt 2026-12-09.** Behalten beide Sammlungen eine Datei gleichen Namens und anderen Inhalts (bei Gleichstand markieren die Regeln die der eingebundenen; mit `k` bleiben beide), bekommt die der eingebundenen Sammlung deren Namen angehängt: `Zelda (USA) [Paket2].sfc`, in den Regeln wie in der Golden Copy. Vorher hätte die Golden Copy `[+Paket2|SFC]` angehängt, mit einem unter Windows verbotenen Zeichen. Namen in der Golden Copy werden ohne Groß/klein verglichen (Regel 3), die `gamelist.xml` nimmt den Namen der geschriebenen Datei (Regel 4). Die Frage vor F12 nennt eine Sammlung, die nicht erreichbar ist, mit ihrem Ordner (`GoldenPlan.away`). Zwillingsordner einer eingebundenen Sammlung (`MAME` und `mame`) bleiben draußen und stehen im Groß/klein-Hinweis der Übersicht (Regel 5). Nicht gebaut: Regel 2 (eine auf der NAS nur in der Schreibweise umbenannte Plattform wiedererkennen); das gilt heute auch für die eigene Sammlung.
 - **Abschnitt 4, erledigt 2026-12-09.** Gewinnt die Datei einer Sammlung über die einer anderen (etwa `Paket2: SFC/Zelda (USA).sfc` über die eigene `snes/Zelda (Japan).sfc`), gibt die verlorene in der Golden Copy ihre Metadaten mit, nach den Regeln des Ergänzens: leere Felder füllen, die längere Beschreibung gewinnt (`LONGER_WINS` aus `workbench_enrich`), Handänderungen `✎` gewinnen. Hat die gewinnende Datei gar keinen Eintrag, übernimmt sie den der verlorenen. Gebaut in `_fill_from_twin` der Golden Copy, das bisher nur gleichnamige Dateien eines anderen Ordners zusammenführte; innerhalb einer Sammlung bleibt es dabei. Die Datenbank ändert sich nicht: F12 führt jedes Mal neu zusammen, darum bekommt nach dem Entfernen einer Sammlung ein wieder gewinnendes eigenes Spiel seine Metadaten von selbst zurück. Die Vereinheitlichung mit dem Ergänzen steht als Merkliste 54.
-- **Noch offen:** Abschnitt 5 (Terminal-Version, Doku).
+- **Abschnitt 5, erledigt 2026-12-09.** Entfernen war schon in Abschnitt 1 gebaut. Die Terminal-Version hat denselben Knopf `Sammlungen...` (Ordnerwahl, Kurzname getippt, Entfernen mit Rückfrage). README und Benutzerhandbuch (Deutsch) beschreiben das Einbinden; die übrigen Sprachen folgen mit dem Push.
 
 ## Entschieden (2026-12-08)
 
