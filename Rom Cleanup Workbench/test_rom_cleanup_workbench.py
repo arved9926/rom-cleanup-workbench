@@ -2365,7 +2365,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
                 await self.settle(app, pilot)
                 row = app.screen.query_one("#overview-buttons")
                 shown = [widget for widget in row.children if widget.display]
-                self.assertEqual(len(shown), 11)  # nine buttons and two switches; Cancel only while scanning
+                self.assertEqual(len(shown), 12)  # ten buttons and two switches; Cancel only while scanning
                 for widget in shown:
                     region = widget.region
                     self.assertGreaterEqual(region.x, row.region.x, (width, widget.id))
