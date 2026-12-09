@@ -8287,6 +8287,28 @@ class EnrichTests(OverviewWindowBase):
 
         return workbench_enrich.enrich_plan(self.roms, self.donor, self.config)
 
+    def test_the_donors_checksums_are_kept_for_the_next_run(self):
+        """Merkliste 53: a donor is never scanned; what was read of its files once is not read again."""
+        import zipfile
+
+        import workbench_enrich
+
+        with zipfile.ZipFile(self.donor / "nes" / "Mario (World) [zip].zip", "w") as archive:
+            archive.writestr("Mario (World).nes", b"mario-1")  # the content of our Mario
+        first = self.plan()
+        matches = sorted((match.rom, match.step) for platform in first.platforms for match in platform.matches)
+        self.assertIn(("Contra (USA).nes", 1), matches)
+        with mock.patch.object(workbench_enrich, "_sha256", side_effect=AssertionError("read again")),                 mock.patch.object(workbench_enrich.zipfile, "ZipFile", side_effect=AssertionError("opened again")):
+            again = self.plan()
+        self.assertEqual(sorted((match.rom, match.step) for platform in again.platforms for match in platform.matches),
+                         matches)
+        donor_file = self.donor / "nes" / "Contra (U) [!].nes"
+        donor_file.write_bytes(b"other!")  # another file under the old name: read anew, no longer the same
+        os.utime(donor_file, ns=(donor_file.stat().st_atime_ns, donor_file.stat().st_mtime_ns + 5_000_000_000))
+        changed = self.plan()
+        self.assertNotIn(("Contra (USA).nes", 1),
+                         [(match.rom, match.step) for platform in changed.platforms for match in platform.matches])
+
     def test_our_contents_compared_show_progress_and_are_kept_for_the_next_run(self):
         import workbench_db
         import workbench_enrich

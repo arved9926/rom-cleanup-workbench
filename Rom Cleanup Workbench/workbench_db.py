@@ -50,7 +50,7 @@ SCHEMA_VERSION = 15  # 2: platforms.no_games; 3: game_info, media, gamelist_file
 # 12: platforms.apart (a folder of a system that stays a platform of its own, taken back with j);
 # 13: profiles (what a target's profile takes from the golden copy, workbench_profiles);
 # 14: locked_games (games of the golden copy that go to no target);
-# 15: sources (other collections included in this one, Merkliste 50)
+# 15: sources (other collections included in this one, Merkliste 50), donor_checksums (Merkliste 53)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -173,6 +173,20 @@ CREATE TABLE IF NOT EXISTS locked_games (
 );
 -- Another collection included in this one (Merkliste 50): only read, its folders are platforms of this
 -- database with the key "+<name>|<folder>". position: the order of the list (the precedence on a tie).
+-- Checksums of a donor's files, read while enriching (Merkliste 53): a donor is never scanned, and its large
+-- files (CD images) were read again on every run. folder: the donor folder (normcase'd absolute path); member:
+-- '' for a plain file, else the ZIP member (every member is listed, sha256 NULL where none was needed yet).
+-- size and mtime_ns are those of the file: another file there makes the rows of the old one worthless.
+CREATE TABLE IF NOT EXISTS donor_checksums (
+    folder TEXT NOT NULL,
+    name TEXT NOT NULL,
+    member TEXT NOT NULL,
+    member_size INTEGER,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    sha256 TEXT,
+    PRIMARY KEY (folder, name, member)
+);
 CREATE TABLE IF NOT EXISTS sources (
     name TEXT PRIMARY KEY,
     path TEXT NOT NULL,
@@ -639,6 +653,29 @@ class Collection:
         if stamps != self.file_stamps(key):
             return CHANGED
         return CHANGED if gamelist_changed(self, directory, gamelist_stamp) else CURRENT
+
+    def donor_checksums(self, folder: str) -> dict[str, tuple[tuple[int, int], dict[str, tuple]]]:
+        """What is known of a donor folder's files: name -> ((size, mtime_ns), member -> (size, sha256 or None))."""
+        known: dict[str, tuple[tuple[int, int], dict[str, tuple]]] = {}
+        for name, member, member_size, size, mtime_ns, sha256 in self._db.execute(
+                "SELECT name, member, member_size, size, mtime_ns, sha256 FROM donor_checksums WHERE folder = ?",
+                (folder,)):
+            known.setdefault(name, ((size, mtime_ns), {}))[1][member] = (member_size, sha256)
+        return known
+
+    def save_donor_checksums(self, folder: str, files: dict[str, tuple[tuple[int, int], dict[str, tuple]]]) -> None:
+        """Keeps what was read of a donor's files (see donor_checksums); a file's old rows go."""
+        if not files:
+            return
+        with self._db:
+            self._db.executemany("DELETE FROM donor_checksums WHERE folder = ? AND name = ?",
+                                 [(folder, name) for name in files])
+            self._db.executemany(
+                "INSERT INTO donor_checksums (folder, name, member, member_size, size, mtime_ns, sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(folder, name, member, member_size, stamp[0], stamp[1], sha256)
+                 for name, (stamp, members) in files.items()
+                 for member, (member_size, sha256) in members.items()])
 
     def update_checksums(self, folder: str, checksums: dict[str, str]) -> None:
         """Keeps checksums of plain files that were computed while deciding."""
