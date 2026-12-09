@@ -1279,7 +1279,8 @@ class OverviewPanel:
                              ("overview.scan", self.scan),
                              ("overview.scan_all", window.scan_all), ("overview.merge", window._merge_key),
                              ("overview.rename", window._rename_key),
-                             ("overview.enrich", window._enrich_key), ("golden.view_button", window._view_golden),
+                             ("overview.enrich", window._enrich_key), ("overview.sources", window._sources_key),
+                             ("golden.view_button", window._view_golden),
                              ("golden.button", window.confirm_delete),
                              ("export.button", window._export_key)):
             button = ttk.Button(self.controls, text=tr(key), command=command)
@@ -1415,8 +1416,10 @@ class OverviewPanel:
             from workbench_db import subfolder_label
 
             return subfolder_label(row)
+        from workbench_db import shown_key
+
         target = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
-        return row.folder + (f"  → {target}" if target else "") + (" *" if row.has_own_config else "")
+        return shown_key(row.folder) + (f"  → {target}" if target else "") + (" *" if row.has_own_config else "")
 
     @staticmethod
     def _values(row) -> tuple:
@@ -2095,7 +2098,9 @@ class ReviewWindow:
 
     def open_platform(self, folder: str, rescan: bool = False, full: bool = False) -> None:
         self.close_overview()
-        self.directory = self.collection_root / folder
+        from workbench_db import folder_path
+
+        self.directory = folder_path(self.collection_root, folder)
         self._refresh_overview_button()
         self.start_analysis(rescan=rescan, full=full)
 
@@ -4001,6 +4006,57 @@ class ReviewWindow:
         new = new.strip()
         self.status.set(tr("rename.planned", old=old, new=new) if new and new != old else
                         tr("rename.taken_back", old=old))
+
+    def _sources_key(self) -> None:
+        """Collections... in the overview (Merkliste 50): includes another roms folder in the own collection,
+        only in the database, or takes one out again. Its folders are only read."""
+        from tkinter import filedialog
+
+        from workbench_db import Collection
+
+        if not self._overview_keys_work() or self._batch is not None:
+            return
+        title = tr("sources.title")
+        with Collection(self.collection_root) as collection:
+            sources = collection.sources()
+        listed = "\n".join(f"{name}: {folder}" for name, folder in sources) or tr("sources.none")
+        buttons = [("sources.add", "add")] + ([("sources.remove", "remove")] if sources else [])
+        choice = self.ask("question", title, tr("sources.intro", list=listed), [*buttons, ("settings.cancel", None)],
+                          "add")
+        if choice == "add":
+            chosen = filedialog.askdirectory(parent=self.root, initialdir=str(self.collection_root.parent),
+                                             mustexist=True, title=title)
+            if not chosen:
+                return
+            folder = Path(chosen)
+            ok, name = self.ask("question", title, tr("sources.name_prompt", folder=folder),
+                                (("dialog.ok", True), ("settings.cancel", False)), True, text=folder.name)
+            if not ok:
+                return
+            try:
+                with Collection(self.collection_root) as collection:
+                    collection.add_source(name, folder)
+            except ValueError as error:
+                messagebox.showinfo(title, str(error), parent=self.root)
+                return
+            self.show_overview()
+            self.status.set(tr("sources.added", name=name.strip()))
+        elif choice == "remove":
+            ok, name = self.ask("question", title, tr("sources.remove_prompt"),
+                                (("dialog.ok", True), ("settings.cancel", False)), True, text=sources[0][0])
+            name = (name or "").strip()
+            if not ok or not name:
+                return
+            if name not in dict(sources):
+                messagebox.showinfo(title, tr("sources.unknown", name=name), parent=self.root)
+                return
+            if not self.ask("warning", title, tr("sources.remove_confirm", name=name),
+                            (("sources.remove", True), ("settings.cancel", False)), False):
+                return
+            with Collection(self.collection_root) as collection:
+                count = collection.remove_source(name)
+            self.show_overview()
+            self.status.set(tr("sources.removed", name=name, count=count))
 
     def merge_platforms(self, source: str, target: str) -> None:
         """j on the target: plans that source goes into target in the golden copy; both are analysed as one

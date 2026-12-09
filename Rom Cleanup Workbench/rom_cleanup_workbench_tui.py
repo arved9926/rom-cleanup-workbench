@@ -870,8 +870,10 @@ class OverviewScreen(Screen):
             from workbench_db import subfolder_label
 
             return subfolder_label(row)
+        from workbench_db import shown_key
+
         system = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
-        return row.folder + (f"  → {system}" if system else "") + (" *" if row.has_own_config else "")
+        return shown_key(row.folder) + (f"  → {system}" if system else "") + (" *" if row.has_own_config else "")
 
     def _platform_cell(self, row, below: bool = False) -> Text:
         """The platform cell: the system after the arrow in gray; a folder that goes into another one step
@@ -880,7 +882,9 @@ class OverviewScreen(Screen):
         cell = _padded(indent + self._platform_label(row))
         system = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
         if system:
-            start = 1 + len(indent) + len(row.folder)
+            from workbench_db import shown_key
+
+            start = 1 + len(indent) + len(shown_key(row.folder))
             cell.stylize("#888888", start, start + len(f"  → {system}"))
         return cell
 
@@ -3417,7 +3421,9 @@ class WorkbenchApp(App):
             self._show_overview(choice[2], select=choice[1])
         elif choice:
             platform, rescan, full = choice
-            self.directory = self.collection_root / platform
+            from workbench_db import folder_path
+
+            self.directory = folder_path(self.collection_root, platform)
             self.query_one("#folder", Static).update(self._folder_text())
             self.query_one("#games", GameTable).focus()
             self.start_analysis(rescan=rescan, full=full)
