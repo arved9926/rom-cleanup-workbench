@@ -60,21 +60,43 @@ def pair_platforms(root: Path, donor: Path) -> tuple[list[tuple[Path, Path]], li
     from workbench_db import Collection
     from workbench_gamelist import GAMELIST_NAME
 
+    root = Path(root)
     with Collection(root) as collection:
         ours = [directory for directory in collection.platform_folders() if not collection.is_no_games(directory.name)]
+        merges = collection.merges()
+        no_games = {key for key in merges if collection.is_no_games(key)}
     try:
         donors = sorted((folder for folder in Path(donor).iterdir()
                          if folder.is_dir() and (folder / GAMELIST_NAME).is_file()), key=lambda folder: folder.name.casefold())
     except OSError:
         donors = []
-    pairs, unpaired = [], []
+
+    def group(directory: Path) -> list[Path]:
+        """The folder with those it goes into or that go into it (j, v, Merkliste 51): pspminis and psp/PSP-
+        go into psp, so the donor's psp fills them too."""
+        head = merges.get(directory.name, directory.name)
+        keys = [head, *sorted((key for key, target in merges.items() if target == head and key not in no_games),
+                              key=str.casefold)]
+        return [directory] + [root / key for key in keys if key != directory.name and (root / key).is_dir()]
+
+    paired, unpaired, taken = [], [], set()
     for folder in donors:
         exact = [directory for directory in ours if directory.name.casefold() == folder.name.casefold()]
         partner = exact or [directory for directory in ours if _same_system(directory.name, folder.name)]
         if partner:
-            pairs.append((partner[0], folder))
+            paired.append((folder, partner))
+            taken.add(partner[0])
         else:
             unpaired.append(folder.name)
+    # Each of ours takes from one donor folder: the one paired with it by name first, then the one paired
+    # with a folder of its group.
+    pairs = []
+    for folder, partner in paired:
+        pairs.append((partner[0], folder))
+        for directory in [*partner[1:], *(item for directory in partner for item in group(directory))]:
+            if directory not in taken:
+                taken.add(directory)
+                pairs.append((directory, folder))
     return pairs, unpaired
 
 
@@ -224,8 +246,11 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
 
     plan = PlatformPlan(directory, donor)
     with Collection(root) as collection:
-        facts = collection.load_facts(directory.name)
-        info = collection.game_info(directory.name)
+        key = collection.key(directory)
+        if key != directory.name:  # a collection subfolder (psp/PSP-)
+            plan.key = key
+        facts = collection.load_facts(key)
+        info = collection.game_info(key)
     if facts is None:
         plan.problem = tr("enrich.not_scanned")
         return plan
@@ -260,7 +285,7 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
     content_sizes: set[int] = set()  # sizes of the donor contents read: only ours of these sizes are hashed
     for number, entry in enumerate(entries, 1):
         if report:
-            report(directory.name, number, len(entries), "reading")
+            report(plan.name, number, len(entries), "reading")
         path = donor / entry.rom
         if "/" in entry.rom or entry.rom not in donor_roms:
             continue
@@ -293,7 +318,7 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
     computed: dict[str, str] = {}
     for number, item in enumerate(unknown, 1):
         if report:
-            report(directory.name, number, len(unknown), "comparing")
+            report(plan.name, number, len(unknown), "comparing")
         path = directory / item.name
         try:
             before = path.stat()
@@ -307,7 +332,7 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
             computed[item.name] = digest  # the file the scan saw, unchanged: worth keeping
     if computed:
         with Collection(root) as collection:
-            collection.update_checksums(directory.name, computed)
+            collection.update_checksums(plan.name, computed)
 
     # A plain file whose content two of our games share (the same audio track in Crazy Taxi 2 and Dead or Alive
     # 2) says nothing about which game it belongs to: it is matched by name only.
