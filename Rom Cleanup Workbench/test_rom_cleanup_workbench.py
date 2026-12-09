@@ -11990,23 +11990,14 @@ class SideFileTests(GoldenViewTests):
         import workbench_golden
 
         counted = []
-        listed = []  # the folders _Stamps lists (os.walk and others list folders too)
-        real_scandir, real_stamp = os.scandir, workbench_golden._Stamps.stamp
-        inside = []
+        listed = []  # the folders _Stamps lists, beforehand side by side or when first asked (Merkliste 52)
+        real_list = workbench_golden._Stamps._list
 
-        def scandir(path):
-            if inside:
-                listed.append(str(path))
-            return real_scandir(path)
+        def list_folder(self, folder):
+            listed.append(str(folder))
+            return real_list(self, folder)
 
-        def stamp(self, path):
-            inside.append(1)
-            try:
-                return real_stamp(self, path)
-            finally:
-                inside.pop()
-
-        with mock.patch.object(workbench_golden.os, "scandir", scandir),                 mock.patch.object(workbench_golden._Stamps, "stamp", stamp),                 mock.patch.object(workbench_golden, "_stamp", side_effect=AssertionError("one question per file")):
+        with mock.patch.object(workbench_golden._Stamps, "_list", list_folder),                 mock.patch.object(workbench_golden, "_stamp", side_effect=AssertionError("one question per file")):
             plan = workbench_golden.golden_plan(self.roms, self.config, comparing=lambda done, total: counted.append(
                 (done, total)))
         self.assertEqual(plan.jobs, [])  # all current, as built in setUp
