@@ -2537,11 +2537,37 @@ def _subfolder_row(collection: "Collection", directory: Path, parent: OverviewRo
     key = collection.key(directory)
     target = collection.merge_target(key)
     stamps = (listings or {}).get(key)
-    state = collection.state(directory, stamps if stamps is not None else _stamps(directory))
+    if stamps is None:
+        stamps = _stamps(directory)
+    state = collection.state(directory, stamps)
     row = collection.platform(key)
-    return OverviewRow(key, state, row.files if target else None, last_scan=row.last_scan if target else None,
+    # Not integrated: not scanned, but its game files counted from the listing, so that one sees what it
+    # holds before j (Merkliste 57: R36Ultra sfc/GAMES with 3,406 files looked empty).
+    files = row.files if target else game_file_count(stamps)
+    return OverviewRow(key, state, files, last_scan=row.last_scan if target else None,
                        has_games=True, merged_into=target, parent=parent.folder,
                        parent_merged=bool(parent.merged_into))
+
+
+def subfolder_contents(root: Path, key: str, limit: int = 60) -> str:
+    """Enter on a collection subfolder that is not integrated (Merkliste 55): what it holds, without
+    integrating or scanning it. Its game files by name; a check mark where the platform it would go into has a
+    file of that name already (# MK # in R36Ultra mame: all three)."""
+    from translations import tr
+
+    with Collection(root) as collection:
+        parent = key.rsplit("/", 1)[0]
+        target = collection.merge_target(parent) or parent
+        members = [member for member in collection.members(target) if member != key]
+    names = sorted((name for name in _stamps(folder_path(root, key)) if game_file_count([name])), key=str.casefold)
+    there = {Path(name).name.casefold() for member in members if folder_path(root, member).is_dir()
+             for name in _stamps(folder_path(root, member))}
+    known = sum(Path(name).name.casefold() in there for name in names)
+    lines = [f"{'✓' if Path(name).name.casefold() in there else '  '} {name}" for name in names[:limit]]
+    if len(names) > limit:
+        lines.append(tr("enrich.more", count=len(names) - limit))
+    return tr("subfolder.contents", folder=shown_key(key), count=len(names), known=known,
+              platform=shown_key(target)) + "\n\n" + "\n".join(lines)
 
 
 def integrate_subfolder(root: Path, key: str, progress=None) -> str | None:
@@ -2662,6 +2688,15 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
                        None if state == NOT_SCANNED else sum(collection.info_count(folder) for folder in folders),
                        None if record is None else len(record["problems"]), row.removed,
                        None if state == NOT_SCANNED else row.info_points, sources=folders[1:])
+
+
+def game_file_count(names) -> int:
+    """How many of the files are game files in the sense of has_game_files (side files do not count)."""
+    from workbench_gamelist import is_no_game_file
+
+    sizes = names if isinstance(names, dict) else {}
+    return sum(1 for name in names if Path(name).suffix.casefold() not in PLATFORM_SIDE_EXTENSIONS
+               and not is_no_game_file(name, (sizes.get(name) or (None,))[0]))
 
 
 def has_game_files(names) -> bool:

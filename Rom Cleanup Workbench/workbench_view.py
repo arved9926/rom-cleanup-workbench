@@ -281,6 +281,12 @@ def game_heading(result, info_by_rom: dict) -> str:
     return result.title
 
 
+def name_sort_key(result, info_by_rom: dict) -> str:
+    """The list's order by name: the name it shows, not the file name (Merkliste 59). 000501.chd that the
+    gamelist.xml calls "Speed Racer" stands under S, not before "007 - ..."."""
+    return game_heading(result, info_by_rom or {}).casefold()
+
+
 FACT_COLUMNS = ("rating", "players", "year")  # columns of their own in the list, where a platform has them
 
 
