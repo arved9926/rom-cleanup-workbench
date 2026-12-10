@@ -10656,6 +10656,18 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertEqual(workbench_db.subfolder_label(rows["sfc/Featured Games"]), "sfc/Featured Games  → snes")
         self.assertEqual(workbench_db.subfolder_label(rows["snes/Featured Games"]), "Featured Games  → snes")
 
+    def test_an_emulator_subfolder_goes_in_by_itself_only_with_roms(self):
+        (self.roms / "famicom" / "fbneo").mkdir()
+        self.write("famicom", "fbneo/Gradius (Japan).nes", b"gradius")
+        self.write("famicom", "fbneo/Twinbee (Japan).nes", b"twinbee")
+        (self.roms / "famicom" / "fba").mkdir()
+        self.write("famicom", "fba/aburner.fs", b"FB1 FS1" * 300)  # only save states and NVRAM: stays out
+        self.write("famicom", "fba/sf2.nv", b"nvram" * 300)
+        rows = self.rows()
+        self.assertEqual(rows["famicom/fbneo"].merged_into, "famicom")  # Merkliste 58
+        self.assertFalse(getattr(rows.get("famicom/fba"), "merged_into", None))
+        self.assertIsNone(rows["famicom/top100"].merged_into)  # any other name stays the user's decision
+
     def test_enter_on_a_subfolder_not_integrated_shows_what_it_holds(self):
         import rom_cleanup_workbench_window as wm
         import workbench_db
