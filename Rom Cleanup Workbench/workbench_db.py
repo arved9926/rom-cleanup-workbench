@@ -2402,10 +2402,27 @@ def _join_subfolder(collection: "Collection", directory: Path, platform: str) ->
     collection subfolder (gb/Featured Games, snes/HACKS) stays out until j integrates it: that is the user's
     decision, folder by folder."""
     key = collection.key(directory)
-    if (directory.name.casefold() != Path(plain_name(platform)).name.casefold() or collection.merge_target(key)
-            or collection.is_apart(key)):
+    if collection.merge_target(key) or collection.is_apart(key):
+        return
+    if (directory.name.casefold() != Path(plain_name(platform)).name.casefold()
+            and not (directory.name.casefold() in EMULATOR_SUBFOLDERS and holds_roms(_stamps(directory)))):
         return
     collection.plan_merge(key, collection.merge_target(platform) or platform)
+
+
+# Subfolders named after an emulator (neogeo/fba, mame/fbneo): ROMs in them go in by themselves, but often they
+# hold only the emulator's save states and NVRAM, and then they stay out (Merkliste 58).
+EMULATOR_SUBFOLDERS = {"fba", "fbneo", "fbalpha", "finalburn", "finalburnneo", "mame2000", "mame2003",
+                       "mame2003-plus", "mame2010", "mame2015", "mame2016", "advmame", "mame4all"}
+EMULATOR_STATE_EXTENSIONS = {".fs", ".nv", ".nvram", ".state", ".hi", ".cfg", ".ini", ".opt"}  # FBNeo, MAME
+
+
+def holds_roms(listing) -> bool:
+    """A game file that is no save state, NVRAM or setting (aburner.fs, cps2 .nv files are none)."""
+    from rom_cleanup_workbench import SAVE_FILE_EXTENSIONS, save_file_stem
+
+    return any(Path(name).suffix.casefold() not in EMULATOR_STATE_EXTENSIONS | SAVE_FILE_EXTENSIONS
+               and save_file_stem(Path(name)) is None and game_file_count([name]) for name in listing)
 
 
 def join_systems(collection: "Collection", folders, family: str, has_games=None) -> list[tuple[str, str]]:
