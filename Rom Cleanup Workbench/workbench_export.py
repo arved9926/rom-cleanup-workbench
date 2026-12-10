@@ -274,14 +274,14 @@ def _unchanged(source: Path, target: Path) -> bool:
 def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], list[str]]:
     """The platform folders of the golden copy with their systems, and the platform folders of the collection
     whose golden copy is missing or out of date."""
-    from workbench_db import NO_GAMES, golden_target, overview
+    from workbench_db import NO_GAMES_STATES, golden_target, overview
     from workbench_golden import GOLDEN_MISSING, GOLDEN_OUTDATED
     from workbench_platforms import system_of
 
     platforms: dict[str, str | None] = {}
     outdated = []
     for row in overview(root, config):
-        if row.merged_into or row.parent or row.state == NO_GAMES:
+        if row.merged_into or row.parent or row.state in NO_GAMES_STATES:
             continue
         if row.golden in (GOLDEN_MISSING, GOLDEN_OUTDATED):
             outdated.append(row.folder)
@@ -777,14 +777,18 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
             outcome.removed += 1
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
+    from workbench_golden import TimeLeft
+
     total, done = plan.files, 0
+    left = TimeLeft(plan.size)
     for platform in plan.platforms:
         source_dir, target_dir = plan.root / platform.folder, plan.target / platform.target
         jobs = [(source_dir / relative, target_dir / destination, False) for relative, destination in platform.copies]
         for source, target, convert in jobs + platform.media:
             done += 1
             if progress:
-                progress(tr("export.copying", platform=platform.folder, done=done, total=total), done, total)
+                progress(tr("export.copying", platform=platform.folder, done=done, total=total) + left.text(),
+                         done, total)
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if target.exists():
@@ -798,6 +802,7 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                     continue
                 shutil.copy2(source, target)
                 outcome.copied += 1
+                left.add(target.stat().st_size)
             except Exception as error:  # OSError, or a picture Pillow cannot read
                 outcome.errors.append(f"{platform.folder}: {source.name}: {error}")
     for path, text in plan.gamelists:

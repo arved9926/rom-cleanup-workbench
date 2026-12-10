@@ -1467,7 +1467,7 @@ class OverviewPanel:
         texts["complete"].append(_percent(100))
         texts["last_scan"].append("2026-11-24 13:15")
         texts["state"] += [tr(f"overview.state.{state}") for state in ("not_scanned", "current", "changed",
-                                                                        "no_games")]
+                                                                        "no_games", "omitted")]
         texts["golden"] += [tr(f"overview.golden.{state}") for state in ("missing", "current", "outdated")]
         texts["#0"] += indent
         widths = {column: max(font.measure(text) for text in values) + 32 for column, values in texts.items()}
@@ -1544,7 +1544,7 @@ class OverviewPanel:
         folder = self.selected()
         if folder is None or (self.window._batch is not None or self.window._busy is not None):
             return
-        if self.rows[folder].state == "no_games":  # never scanned, never opened
+        if self.rows[folder].state in ("no_games", "omitted"):  # never scanned, never opened
             self.window.status.set(tr("overview.no_games_locked", platform=folder))
             return
         row = self.rows[folder]
@@ -1568,7 +1568,7 @@ class OverviewPanel:
         folder = self.selected()
         if folder is None or (self.window._batch is not None or self.window._busy is not None):
             return
-        if self.rows[folder].state == "no_games":
+        if self.rows[folder].state in ("no_games", "omitted"):
             self.window.status.set(tr("overview.no_games_locked", platform=folder))
             return
         if self.rows[folder].parent:  # a collection subfolder: its platform, with it if integrated
@@ -1588,8 +1588,8 @@ class OverviewPanel:
         row = toggle_no_games(self.window.collection_root, folder, self.window.config_loader())
         # Hidden at once where Hide empty is on: the status line says where it went and how to get it back.
         note = (tr("overview.no_games_hidden", platform=folder)
-                if row.state == "no_games" and self.hide_empty.get() else "")
-        if row.state != "no_games" or self.rows[folder].merged_into or any(
+                if row.state in ("no_games", "omitted") and self.hide_empty.get() else "")
+        if row.state not in ("no_games", "omitted") or self.rows[folder].merged_into or any(
                 other.merged_into == folder for other in self.rows.values()):
             # A merge changed with it, or it may join one again (sms into mastersystem): the rows anew.
             window = self.window
@@ -4050,14 +4050,13 @@ class ReviewWindow:
         only in the database, or takes one out again. Its folders are only read."""
         from tkinter import filedialog
 
-        from workbench_db import Collection
+        from workbench_db import METADATA, Collection, listed_sources
 
         if not self._overview_keys_work() or self._batch is not None:
             return
         title = tr("sources.title")
         with Collection(self.collection_root) as collection:
-            sources = collection.sources()
-        listed = "\n".join(f"{name}: {folder}" for name, folder in sources) or tr("sources.none")
+            sources, listed = listed_sources(collection)
         buttons = [("sources.add", "add")] + ([("sources.remove", "remove")] if sources else [])
         choice = self.ask("question", title, tr("sources.intro", list=listed), [*buttons, ("settings.cancel", None)],
                           "add")
@@ -4071,14 +4070,19 @@ class ReviewWindow:
                                 (("dialog.ok", True), ("settings.cancel", False)), True, text=folder.name)
             if not ok:
                 return
+            kind = self.ask("question", title, tr("sources.kind_prompt", name=(name or "").strip()),
+                            (("sources.kind_whole", "whole"), ("sources.kind_metadata", METADATA),
+                             ("settings.cancel", None)), "whole")
+            if kind is None:
+                return
             try:
                 with Collection(self.collection_root) as collection:
-                    collection.add_source(name, folder)
+                    collection.add_source(name, folder, kind)
             except ValueError as error:
                 messagebox.showinfo(title, str(error), parent=self.root)
                 return
             self.show_overview()
-            self.status.set(tr("sources.added", name=name.strip()))
+            self.status.set(tr("sources.added_metadata" if kind == METADATA else "sources.added", name=name.strip()))
         elif choice == "remove":
             ok, name = self.ask("question", title, tr("sources.remove_prompt"),
                                 (("dialog.ok", True), ("settings.cancel", False)), True, text=sources[0][0])

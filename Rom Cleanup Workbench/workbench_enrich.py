@@ -540,6 +540,52 @@ def _apply_platform(collection, platform, source: str, outcome, progress, total:
             progress(done, total)
 
 
+def donor_stamp(collection, donor: Path) -> str:
+    """What a donor and the own collection look like now, in short: the size and time of every gamelist.xml
+    of the donor and the own files' number and size. Equal to the stamp of the last enrichment: nothing
+    new to fill (Merkliste 54)."""
+    from workbench_gamelist import GAMELIST_NAME
+
+    parts = []
+    try:
+        folders = sorted((folder for folder in Path(donor).iterdir() if folder.is_dir()),
+                         key=lambda folder: folder.name.casefold())
+    except OSError:
+        folders = []
+    for folder in folders:
+        try:
+            stat = (folder / GAMELIST_NAME).stat()
+        except OSError:
+            continue
+        parts.append(f"{folder.name}={stat.st_size}:{stat.st_mtime_ns}")
+    return collection.files_stamp() + "|" + ";".join(parts)
+
+
+def enrich_from_donors(root: Path, config, progress=None) -> list[tuple[str, int]]:
+    """F12 enriches from every collection included only for its information and media (Merkliste 54),
+    where it or the own collection changed since the last time: [(name, games enriched)]. One that cannot
+    be reached is left for the next time. progress(text, done, total) per platform read."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        donors = [(name, folder, collection.donor_stamp(name)) for name, folder in collection.donors()]
+    done = []
+    for name, folder, before in donors:
+        if not folder.is_dir():
+            continue
+        with Collection(root) as collection:
+            stamp = donor_stamp(collection, folder)
+        if stamp == before:
+            continue
+        plan = enrich_plan(root, folder, config, None if progress is None else (
+            lambda platform, number, total, _phase, name=name: progress(f"{name}: {platform}", number, total)))
+        outcome = apply_enrich(plan) if plan.games() else EnrichOutcome()
+        with Collection(root) as collection:
+            collection.set_donor_stamp(name, donor_stamp(collection, folder))
+        done.append((name, outcome.games))
+    return done
+
+
 def enriched_from(root: Path, donor: Path) -> tuple[int, int]:
     """What an earlier enrichment from donor left in the database: (games with its fields, its media)."""
     from workbench_db import Collection
