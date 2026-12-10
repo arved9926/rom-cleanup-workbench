@@ -881,6 +881,11 @@ class OverviewScreen(Screen):
         further in, below that one."""
         indent = self._INDENT + (self._INDENT if below else "")
         cell = _padded(indent + self._platform_label(row))
+        if getattr(row, "parent", None) and not getattr(row, "merged_into", None):
+            # a collection subfolder not integrated: yellow and italic (Merkliste 56)
+            yellow = "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
+            cell.stylize(f"italic {yellow}", 1 + len(indent), len(cell.plain))
+            return cell
         system = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
         if system:
             from workbench_db import shown_key

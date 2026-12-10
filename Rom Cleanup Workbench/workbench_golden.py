@@ -536,18 +536,24 @@ def _fill_from_twin(entry: dict, twin: dict, enrich: bool = False) -> None:
         entry["edited"] = edited | twin_edited  # still marked as changed by hand (✎) where it shows
 
 
-def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> None:
-    """A folder marked "no games" (bios, say): every file, without hidden ones."""
-    from workbench_db import folder_path
+def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> str:
+    """A folder marked "no games" (bios, say): every file, without hidden ones. One of an included collection
+    goes under its own name (+R36Ultra|bios into bios: "|" is no name on Windows); a file the own folder of
+    that name has too stays the own one. Returns the folder's name in the golden copy."""
+    from workbench_db import folder_path, split_key
 
+    source, name = split_key(folder)
     directory = folder_path(root, folder)
     for current, folders, files in os.walk(directory):
         folders[:] = sorted(name for name in folders if not name.startswith("."))
         for file in sorted(files):
             if file.startswith("."):
                 continue
-            relative = (Path(current) / file).relative_to(directory).as_posix()
-            jobs[f"{folder}/{relative}"] = Job(f"{folder}/{relative}", folder, source=Path(current) / file)
+            path = f"{name}/{(Path(current) / file).relative_to(directory).as_posix()}"
+            if source is not None and path in jobs:
+                continue
+            jobs[path] = Job(path, folder, source=Path(current) / file)
+    return name
 
 
 SCRAPED_FOLDER = "Scraped"  # in the game repository: media a scraper put into the golden copy, kept for its builds
@@ -745,8 +751,7 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
         if progress:
             progress(row.folder, number, len(rows))
         if row.state == NO_GAMES:
-            _whole_folder_jobs(root, row.folder, jobs)
-            plan.platforms.append((row.folder, row.folder))
+            plan.platforms.append((row.folder, _whole_folder_jobs(root, row.folder, jobs)))
             built.add(row.folder)
             continue
         if not row.has_games and not row.sources and not _real_game_files(folder_path(root, row.folder)):
