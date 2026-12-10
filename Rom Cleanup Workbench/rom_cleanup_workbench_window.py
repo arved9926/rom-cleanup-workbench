@@ -1665,6 +1665,7 @@ class ReviewWindow:
         self._waiting = False  # _wait_for: a short job runs in a thread, the window only redraws meanwhile
         # The roms folder of the collection; None while a folder is open on its own.
         self.collection_root = None
+        self._overview_rows = None  # (roms folder, rows) of the last overview: kept for the way back (Merkliste 61)
         self.config_loader = config_loader
         self.analyze = analyze
         self.directory = directory
@@ -1970,14 +1971,21 @@ class ReviewWindow:
 
     # The overview -----------------------------------------------------------------------------
 
-    def show_overview(self) -> None:
-        """The platforms of the collection in place of the list; the numbers come from the database."""
-        from workbench_db import overview
+    def back_to_overview(self) -> None:
+        """Esc or Overview in a platform: the overview, with only that platform computed again (Merkliste 61)."""
+        self.show_overview(back_from=self.directory)
+
+    def show_overview(self, back_from: Path | None = None) -> None:
+        """The platforms of the collection in place of the list; the numbers come from the database. back_from:
+        the platform shown so far; the rows of the last overview are kept and only its own computed again."""
+        from workbench_db import overview, refresh_rows
 
         if self.collection_root is None or self._questions:
             return
         if self.review is not None and not self._may_discard_changes(tr("window.discard_folder")):
             return
+        cached = self._overview_rows if self._overview_rows and self._overview_rows[0] == self.collection_root \
+            else None
         self._analysis = None  # a running analysis no longer counts
         self._merge_source = None
         self.progress_bar.place_forget()
@@ -1992,7 +2000,11 @@ class ReviewWindow:
         try:
             config = self.config_loader()
             root = self.collection_root
-            rows = self._wait_for(lambda: overview(root, config))
+            if cached is not None and back_from is not None and back_from != root:
+                rows = self._wait_for(lambda: refresh_rows(root, config, cached[1], back_from))
+            else:
+                rows = self._wait_for(lambda: overview(root, config))
+            self._overview_rows = (root, rows)
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
             return
@@ -2026,6 +2038,8 @@ class ReviewWindow:
     def close_overview(self) -> None:
         if self.overview_panel is None:
             return
+        # The rows as shown, with what scanning in the overview changed: the way back starts from them.
+        self._overview_rows = (self.collection_root, list(self.overview_panel.rows.values()))
         self.close_keys()
         self.overview_panel.frame.destroy()
         self.overview_panel = None
@@ -2367,7 +2381,7 @@ class ReviewWindow:
         # In a platform of a collection the overview chooses the folders: Overview takes Folder's place.
         folder = self.folder_button = ttk.Button(bottom, text=tr("window.button.folder"), command=self.choose_directory)
         folder.pack(side="right")
-        self.overview_button = ttk.Button(bottom, text=tr("window.button.overview"), command=self.show_overview)
+        self.overview_button = ttk.Button(bottom, text=tr("window.button.overview"), command=self.back_to_overview)
         self.settings_button = ttk.Button(bottom, text=tr("window.button.settings"), command=self.toggle_settings)
         if self.config_file is not None:
             self.settings_button.pack(side="right")
@@ -3688,6 +3702,7 @@ class ReviewWindow:
             if not messagebox.askyesno(title, plan.message(), parent=self.root):
                 back()
                 return
+            self._overview_rows = None  # every platform may change: the overview is computed anew
             self._in_background(lambda report: run_golden(plan, report),
                                 lambda outcome, error: built(plan, outcome, error), writing=True,
                                 banner=tr("golden.patience"))
@@ -3763,6 +3778,7 @@ class ReviewWindow:
                 return
             if not messagebox.askyesno(tr("enrich.title"), plan.message(), default="no", parent=self.root):
                 return
+            self._overview_rows = None  # every platform may change: the overview is computed anew
             self._in_background(lambda report: apply_enrich(plan, lambda done, total: report(
                 tr("enrich.progress", done=done, total=total), done, total)), enriched, writing=True,
                 banner=tr("enrich.patience"))
@@ -3915,6 +3931,7 @@ class ReviewWindow:
                     self.status.set(tr("export.cancelled"))
                     return
                 if answer == "update":
+                    self._overview_rows = None  # every platform may change: the overview is computed anew
                     self._in_background(lambda report: run_golden(golden_plan(root, config, scan=True), report),
                                         lambda _outcome, error: self.export_to(backend, asked=True, profile=profile)
                                         if error is None
@@ -4140,6 +4157,8 @@ class ReviewWindow:
         rules_changed = (regions != before["region_priority"] or tags != before["delete_tags"]
                          or prefer_zip != before["prefer_zip"] or prefer_played != before["prefer_played"]
                          or own != panel.own_before)
+        if rules_changed:
+            self._overview_rows = None  # other rules: every platform's numbers change
         if rules_changed and not self._may_discard_changes(tr("settings.discard")):
             return
         try:
@@ -4312,7 +4331,7 @@ class ReviewWindow:
         elif self.settings_panel is not None:
             self.close_settings()
         elif self.collection_root is not None and self.overview_panel is None:
-            self.show_overview()  # a platform of a collection: back to the overview; Esc there closes
+            self.back_to_overview()  # a platform of a collection: back to the overview; Esc there closes
         else:
             self.close()
 

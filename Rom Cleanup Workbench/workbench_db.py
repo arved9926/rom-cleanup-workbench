@@ -2396,6 +2396,31 @@ def overview(root: Path, config: Config) -> list[OverviewRow]:
         return rows
 
 
+def refresh_rows(root: Path, config: Config, rows: list[OverviewRow], directory: Path) -> list[OverviewRow]:
+    """Back from a platform into the overview (Merkliste 61): only the rows of that platform, of the folders
+    analysed with it and of its subfolders are computed again; the others are taken as they were. The whole
+    overview lists every folder on the drive and took 19 s on a NAS with 390 folders."""
+    with Collection(root) as collection:
+        key = collection.key(Path(directory))
+        target = collection.merge_target(key) or key
+        members = {target, key, *collection.members(target)}
+        family = families([row.folder for row in rows if not row.parent])
+        fresh: dict[str, OverviewRow] = {}
+        for row in rows:
+            if row.folder in members and not row.parent and folder_path(root, row.folder).is_dir():
+                listing = _stamps(folder_path(root, row.folder))
+                fresh[row.folder] = _overview_row(collection, folder_path(root, row.folder), config, listing,
+                                                  family=family)
+                fresh[row.folder].file_twins = case_twins(listing)
+        parents = {row.folder: fresh.get(row.folder, row) for row in rows if not row.parent}
+        for row in rows:
+            if row.parent and (row.parent in members or row.folder in members) and row.parent in parents \
+                    and folder_path(root, row.folder).is_dir():
+                fresh[row.folder] = _subfolder_row(collection, folder_path(root, row.folder), parents[row.parent],
+                                                   config)
+    return [fresh.get(row.folder, row) for row in rows]
+
+
 def _join_subfolder(collection: "Collection", directory: Path, platform: str) -> None:
     """A subfolder named like its platform (mame/MAME, gb/GB, left over from moving one folder into the other)
     is no collection of its own: it goes into its platform by itself, unless j took it out. Every other

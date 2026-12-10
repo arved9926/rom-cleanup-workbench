@@ -1793,6 +1793,41 @@ class OverviewWindowTests(OverviewWindowBase):
             window._on_escape()
             close.assert_called_once()
 
+    def test_back_from_a_platform_only_its_row_is_computed_again(self):
+        import workbench_db
+
+        self.fill()
+        workbench_db.scan_all(self.roms)
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.open()  # nes
+        self.wait(window)
+        self.write("snes", "Other (USA).sfc", b"o")  # changed behind the overview's back
+        self.write("nes", "Third (USA).nes", b"t")
+        with mock.patch.object(workbench_db, "overview", side_effect=AssertionError("all again")):
+            window._on_escape()  # Merkliste 61
+        rows = window.overview_panel.rows
+        self.assertEqual(rows["nes"].state, "changed")  # the platform it came from: computed again
+        self.assertEqual(rows["snes"].state, "current")  # the others: as they were
+        window.show_overview()  # anything else: the whole overview
+        self.assertEqual(window.overview_panel.rows["snes"].state, "changed")
+
+    def test_refresh_rows_computes_only_the_platform_and_its_folders(self):
+        import workbench_db
+
+        self.fill()
+        (self.roms / "famicom").mkdir()
+        self.write("famicom", "Famicom Game (Japan).nes", b"f")
+        workbench_db.scan_all(self.roms)
+        rows = workbench_db.overview(self.roms, self.config)
+        self.write("snes", "Other (USA).sfc", b"o")
+        self.write("famicom", "Second (Japan).nes", b"s")
+        fresh = {row.folder: row for row in workbench_db.refresh_rows(self.roms, self.config, rows, self.roms / "nes")}
+        self.assertEqual([row.folder for row in rows], list(fresh))  # the same rows in the same order
+        self.assertEqual(fresh["famicom"].merged_into, "nes")
+        self.assertEqual(fresh["famicom"].state, "changed")  # goes into nes: computed with it
+        self.assertEqual(fresh["snes"].state, "current")
+
     def test_the_short_key_line_follows_the_view(self):
         def shown(window):
             return [label.cget("text") for label in window.short_keys.winfo_children()]
