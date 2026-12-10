@@ -10643,12 +10643,14 @@ class CollectionSubfolderTests(OverviewWindowBase):
         panel = window.overview_panel
         self.assertEqual(panel.tree.parent("famicom/top100"), "famicom")
         self.assertEqual(panel.tree.item("famicom/top100", "text"), "top100  (not integrated)")
+        self.assertIn("left_out", panel.tree.item("famicom/top100", "tags"))  # yellow and italic
         panel.tree.selection_set("famicom/top100")
         window._merge_key()
         self.finish(window)
         self.assertEqual(window.status.get(), "famicom/top100 goes into famicom: its games are analysed with it and "
                                               "reach the golden copy. j takes it back.")
         self.assertEqual(window.overview_panel.tree.item("famicom/top100", "text"), "top100  → famicom")
+        self.assertNotIn("left_out", window.overview_panel.tree.item("famicom/top100", "tags"))
         window.overview_panel.tree.selection_set("famicom/top100")
         window._system_key()
         self.assertIn("is a collection subfolder", window.status.get())
@@ -10664,6 +10666,8 @@ class CollectionSubfolderTerminalTests(OverviewTerminalBase):
             await self.settle(app, pilot)
             self.assertEqual(self.overview_rows(app)["nes/top100"][0], "top100  (not integrated)")
             table = app.screen.query_one("#overview-table")
+            cell = table.get_row("nes/top100")[0]  # yellow and italic (Merkliste 56)
+            self.assertTrue(any("italic" in str(span.style) for span in cell.spans))
             table.move_cursor(row=table.get_row_index("nes/top100"))
             await pilot.press("j")
             await self.settle(app, pilot)
@@ -13600,6 +13604,27 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
         plan = workbench_golden.golden_plan(self.roms, self.config)
         self.assertEqual(plan.away, [("Paket2", self.other)])
         self.assertIn(f"Paket2 ({self.other})", plan.message())
+
+    def test_a_no_games_folder_of_an_included_collection_goes_under_its_own_name(self):
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "bios").mkdir()
+        self.write("bios", "a.bin", b"own")
+        (self.other / "bios").mkdir()
+        (self.other / "bios" / "a.bin").write_bytes(b"theirs")
+        (self.other / "bios" / "b.bin").write_bytes(b"only theirs")
+        self.include()
+        for folder in ("bios", "+Paket2|bios"):
+            workbench_db.toggle_no_games(self.roms, folder, self.config)
+        workbench_db.scan_all(self.roms)
+        plan = workbench_golden.golden_plan(self.roms, self.config)
+        self.assertFalse([job.path for job in plan.jobs if "|" in job.path])  # no name on Windows
+        self.assertIn(("+Paket2|bios", "bios"), plan.platforms)
+        workbench_golden.run_golden(plan)
+        golden = workbench_golden.golden_folder(self.roms)
+        self.assertEqual((golden / "bios" / "a.bin").read_bytes(), b"own")  # the own file stays the own
+        self.assertEqual((golden / "bios" / "b.bin").read_bytes(), b"only theirs")
 
     def test_case_twins_of_an_included_collection_stay_out_and_are_named(self):
         import workbench_db

@@ -1314,6 +1314,10 @@ class OverviewPanel:
         self.tree.tag_configure("maker", font=window.bold_font, foreground=_KEEP_TEXT)
         self.tree.tag_configure("separator", foreground=_LINE_COLOR)
         self.tree.tag_configure("changed", foreground=_CHANGED_TEXT)
+        italic = tkfont.Font(**tkfont.nametofont("TkDefaultFont").actual())
+        italic.configure(slant="italic")
+        self._italic = italic  # kept: Tk forgets a font nobody holds
+        self.tree.tag_configure("left_out", foreground=_CHANGED_TEXT, font=italic)
         self._show_sort_arrow()
         self._fill()
         self.tree.bind("<Double-Button-1>", self._open_clicked)
@@ -1349,6 +1353,8 @@ class OverviewPanel:
 
     @staticmethod
     def _tags(row) -> tuple:
+        if getattr(row, "parent", None) and not getattr(row, "merged_into", None):
+            return ("left_out",)  # a collection subfolder not integrated: yellow and italic (Merkliste 56)
         return ("changed",) if row.state == "changed" else ()
 
     def _fill(self) -> None:
