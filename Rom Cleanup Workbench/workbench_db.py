@@ -38,12 +38,15 @@ from rom_cleanup_workbench import (
 # The state of a platform in the overview.
 NOT_SCANNED = "not_scanned"
 NO_GAMES = "no_games"  # set by hand: the folder holds no games; never scanned, never opened
+WHOLE, METADATA = "whole", "metadata"  # the kinds of an included collection (Merkliste 54)
+OMITTED = "omitted"  # set by hand (n twice): as no games, and the golden copy leaves it out (Merkliste 64)
+NO_GAMES_STATES = (NO_GAMES, OMITTED)
 CURRENT = "current"
 CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 15  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 16  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
 # 9: platforms.system; 10: golden_files, golden_platforms (the golden copy);
 # 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection);
@@ -51,6 +54,7 @@ SCHEMA_VERSION = 15  # 2: platforms.no_games; 3: game_info, media, gamelist_file
 # 13: profiles (what a target's profile takes from the golden copy, workbench_profiles);
 # 14: locked_games (games of the golden copy that go to no target);
 # 15: sources (other collections included in this one, Merkliste 50), donor_checksums (Merkliste 53)
+# 16: sources.kind, sources.stamp (a collection only for information and media, Merkliste 54)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -191,7 +195,9 @@ CREATE TABLE IF NOT EXISTS sources (
     name TEXT PRIMARY KEY,
     path TEXT NOT NULL,
     position INTEGER NOT NULL,
-    last_seen TEXT
+    last_seen TEXT,
+    kind TEXT NOT NULL DEFAULT 'whole',
+    stamp TEXT
 );
 """
 
@@ -461,6 +467,14 @@ class Collection:
         if version < 15:  # the included collections: the table was created above
             with self._db:
                 self._db.execute("UPDATE schema_info SET version = 15")
+        if version < 16:  # the kind of an included collection; a table created above has the columns already
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(sources)")}
+            with self._db:
+                if "kind" not in columns:
+                    self._db.execute("ALTER TABLE sources ADD COLUMN kind TEXT NOT NULL DEFAULT 'whole'")
+                if "stamp" not in columns:
+                    self._db.execute("ALTER TABLE sources ADD COLUMN stamp TEXT")
+                self._db.execute("UPDATE schema_info SET version = 16")
         _register_sources(self.root, self.sources())
 
     def close(self) -> None:
@@ -480,34 +494,62 @@ class Collection:
     # Included collections (Merkliste 50) ------------------------------------------------------
 
     def sources(self) -> list[tuple[str, Path]]:
-        """The collections included in this one, in the order of their precedence: (name, folder)."""
+        """The collections included in this one with their games, in the order of their precedence:
+        (name, folder)."""
         return [(name, Path(path)) for name, path in
-                self._db.execute("SELECT name, path FROM sources ORDER BY position, name")]
+                self._db.execute("SELECT name, path FROM sources WHERE kind = ? ORDER BY position, name", (WHOLE,))]
 
-    def add_source(self, name: str, path: Path) -> None:
-        """Includes another roms folder under a short name; it is only read. Raises ValueError with a text
-        for the user where the name or the folder cannot be taken."""
+    def donors(self) -> list[tuple[str, Path]]:
+        """The collections included only for their information and media (Merkliste 54): (name, folder)."""
+        return [(name, Path(path)) for name, path in
+                self._db.execute("SELECT name, path FROM sources WHERE kind = ? ORDER BY position, name",
+                                 (METADATA,))]
+
+    def donor_stamp(self, name: str) -> str | None:
+        """What the donor and the own collection looked like when it last gave its information."""
+        row = self._db.execute("SELECT stamp FROM sources WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else None
+
+    def set_donor_stamp(self, name: str, stamp: str | None) -> None:
+        with self._db:
+            self._db.execute("UPDATE sources SET stamp = ? WHERE name = ?", (stamp, name))
+
+    def files_stamp(self) -> str:
+        """The own collection's files in short: their number and size; new or gone games change it."""
+        count, size = self._db.execute("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM files").fetchone()
+        return f"{count}:{size}"
+
+    def add_source(self, name: str, path: Path, kind: str = "whole") -> None:
+        """Includes another roms folder under a short name; it is only read. kind: "whole" (its games too)
+        or "metadata" (only its information and media, Merkliste 54). Raises ValueError with a text for the
+        user where the name or the folder cannot be taken."""
         name = (name or "").strip()
         path = Path(path)
         if not name or any(sign in name for sign in SOURCE_SIGNS):
             raise ValueError(tr_error("sources.bad_name", name=name))
-        taken = {other.casefold() for other, _path in self.sources()}
+        everything = self.sources() + self.donors()
+        taken = {other.casefold() for other, _path in everything}
         if name.casefold() in taken:
             raise ValueError(tr_error("sources.name_taken", name=name))
         if not path.is_dir():
             raise ValueError(tr_error("sources.missing", folder=path))
         golden = self.repository.folder
-        for other in [self.root, golden, *(folder for _name, folder in self.sources())]:
+        for other in [self.root, golden, *(folder for _name, folder in everything)]:
             if _inside(path, other) or _inside(other, path):
                 raise ValueError(tr_error("sources.overlaps", folder=path, other=other))
         with self._db:
             position = self._db.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM sources").fetchone()[0]
-            self._db.execute("INSERT INTO sources (name, path, position) VALUES (?, ?, ?)", (name, str(path), position))
+            self._db.execute("INSERT INTO sources (name, path, position, kind) VALUES (?, ?, ?, ?)",
+                             (name, str(path), position, METADATA if kind == METADATA else WHOLE))
         _register_sources(self.root, self.sources())
 
     def remove_source(self, name: str) -> int:
         """Takes an included collection out again: its platforms leave the database (the next F12 takes their
-        games out of the golden copy). The folder itself is not touched. Returns the platforms dropped."""
+        games out of the golden copy). One only for information and media gives back what it filled. The
+        folder itself is not touched. Returns the platforms dropped."""
+        donor = dict(self.donors()).get(name)
+        if donor is not None:
+            self.discard_enrichment(donor.name, str(donor.absolute()))
         prefix = source_prefix(name)
         keys = [key for (key,) in self._db.execute("SELECT folder FROM platforms") if key.startswith(prefix)]
         with self._db:
@@ -653,7 +695,7 @@ class Collection:
         directory = Path(directory)
         key = self.key(directory)
         if self.is_no_games(key):
-            return NO_GAMES
+            return OMITTED if self.is_omitted(key) else NO_GAMES
         if self.platform(key).last_scan is None:
             return NOT_SCANNED
         if stamps is None:
@@ -1471,8 +1513,14 @@ class Collection:
         row = self._db.execute("SELECT no_games FROM platforms WHERE folder = ?", (folder,)).fetchone()
         return bool(row and row[0])
 
-    def set_no_games(self, folder: str, no_games: bool) -> None:
-        """Marks a folder as holding no games; what the database knew about it is dropped."""
+    def is_omitted(self, folder: str) -> bool:
+        """Left out of the golden copy altogether: no games, and not copied whole either (Merkliste 64)."""
+        row = self._db.execute("SELECT no_games FROM platforms WHERE folder = ?", (folder,)).fetchone()
+        return bool(row and row[0] == 2)
+
+    def set_no_games(self, folder: str, no_games: bool | int) -> None:
+        """Marks a folder as holding no games (1, True) or as left out of the golden copy (2); what the
+        database knew about it is dropped."""
         platform_id = self._platform_id(folder)
         with self._db:
             if no_games:
@@ -1507,6 +1555,17 @@ _included: dict[str, Path] = {}  # folder of an included collection (as _plain_k
 def _plain_key(path: Path) -> str:
     """A path to compare, without asking the drive (resolve can be slow on a network drive)."""
     return os.path.normcase(os.path.abspath(path))
+
+
+def listed_sources(collection) -> tuple[list[tuple[str, Path]], str]:
+    """Collections...: every included collection (with games first, then those only for information) and
+    the lines that list them."""
+    from translations import tr
+
+    whole, donors = collection.sources(), collection.donors()
+    lines = [f"{name}: {folder}" for name, folder in whole]
+    lines += [f"{name}: {folder}  ({tr('sources.metadata_label')})" for name, folder in donors]
+    return whole + donors, "\n".join(lines) or tr("sources.none")
 
 
 def _register_sources(root: Path, sources) -> None:
@@ -2697,7 +2756,8 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
     and the worst state of its folders."""
     name = collection.key(directory)
     if collection.is_no_games(name):
-        return OverviewRow(name, NO_GAMES, has_own_config=collection.own_config(name) is not None, has_games=False)
+        return OverviewRow(name, OMITTED if collection.is_omitted(name) else NO_GAMES,
+                           has_own_config=collection.own_config(name) is not None, has_games=False)
     if stamps is None:
         stamps = _stamps(directory)
     state = collection.state(directory, stamps, gamelist_stamp)
@@ -2974,7 +3034,7 @@ def normalize_plan(root: Path, config: Config) -> NormalizePlan:
     rows = overview(root, config)
     by_system: dict[str, list] = {}
     for row in rows:
-        if not row.has_games or row.state == NO_GAMES or row.system is None or row.merged_into:
+        if not row.has_games or row.state in NO_GAMES_STATES or row.system is None or row.merged_into:
             continue
         by_system.setdefault(row.system, []).append(row)
     plan = NormalizePlan(Path(root), [])
@@ -3124,12 +3184,14 @@ def sort_rows(rows: list, column: str, descending: bool) -> list:
 
 
 def toggle_no_games(root: Path, folder: str, config: Config) -> OverviewRow:
-    """Key n in the overview: switches "no games" for a folder; returns its new row. A folder without games
+    """Key n in the overview: a folder goes from normal to "no games" (copied whole into the golden copy),
+    then to "left out" (not in the golden copy at all, Merkliste 64), then back; returns its new row. A folder without games
     is no part of a planned merge: it leaves the one it went into, and the platform folders that went into it
     come out as well (sms into a mastersystem without games). Its own subfolders keep their plan."""
     with Collection(root) as collection:
-        no_games = not collection.is_no_games(folder)
-        if no_games:
+        no_games = 2 if collection.is_no_games(folder) and not collection.is_omitted(folder) else (
+            0 if collection.is_no_games(folder) else 1)
+        if no_games == 1:
             if collection.merge_target(folder):
                 collection.plan_merge(folder, None)
             for member in collection.members(folder)[1:]:

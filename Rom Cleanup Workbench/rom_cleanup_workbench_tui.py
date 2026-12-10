@@ -1036,7 +1036,7 @@ class OverviewScreen(Screen):
         platform = self.selected()
         if platform is None or self._waiting():
             return
-        if self.rows[platform].state == "no_games":  # never scanned, never opened
+        if self.rows[platform].state in ("no_games", "omitted"):  # never scanned, never opened
             self.show_status(tr("overview.no_games_locked", platform=platform))
             return
         row = self.rows[platform]
@@ -1081,8 +1081,8 @@ class OverviewScreen(Screen):
         row = toggle_no_games(self.root_folder, platform, self.app.config_loader())
         # Hidden at once where Hide empty is on: the status line says where it went and how to get it back.
         note = (tr("overview.no_games_hidden", platform=platform)
-                if row.state == "no_games" and self.query_one("#overview-hide", Checkbox).value else None)
-        if row.state != "no_games" or self.rows[platform].merged_into or any(
+                if row.state in ("no_games", "omitted") and self.query_one("#overview-hide", Checkbox).value else None)
+        if row.state not in ("no_games", "omitted") or self.rows[platform].merged_into or any(
                 other.merged_into == platform for other in self.rows.values()):
             # A merge changed with it, or it may join one again (sms into mastersystem): the rows anew.
             self.dismiss(("reload", platform, note))
@@ -1095,7 +1095,7 @@ class OverviewScreen(Screen):
         platform = self.selected()
         if platform is None or self._waiting():
             return
-        if self.rows[platform].state == "no_games":
+        if self.rows[platform].state in ("no_games", "omitted"):
             self.show_status(tr("overview.no_games_locked", platform=platform))
             return
         if self.rows[platform].parent:  # a collection subfolder: its platform, with it if integrated
@@ -3693,30 +3693,37 @@ class WorkbenchApp(App):
     def manage_sources(self) -> None:
         """Collections... (Merkliste 50): another roms folder becomes part of the own collection, only in the
         database, under a short name; or one is taken out again. Its folders are only read."""
-        from workbench_db import Collection
+        from workbench_db import METADATA, Collection, listed_sources
 
         title = tr("sources.title")
         root = self.collection_root
         with Collection(root) as collection:
-            sources = collection.sources()
-        listed = "\n".join(f"{name}: {folder}" for name, folder in sources) or tr("sources.none")
+            sources, listed = listed_sources(collection)
         buttons = (("sources.add", "add"),) + ((("sources.remove", "remove"),) if sources else ()) \
             + (("settings.cancel", None),)
 
         def back(message: str | None = None) -> None:
             self._show_overview(message)
 
-        def named(folder: Path, name) -> None:
-            if name is None:
+        def kind_chosen(folder: Path, name: str, kind) -> None:
+            if kind is None:
                 back()
                 return
             try:
                 with Collection(root) as collection:
-                    collection.add_source(name, folder)
+                    collection.add_source(name, folder, kind)
             except ValueError as error:
                 self.show_message("info", title, str(error), then=lambda _answer: back())
                 return
-            back(tr("sources.added", name=name.strip()))
+            back(tr("sources.added_metadata" if kind == METADATA else "sources.added", name=name.strip()))
+
+        def named(folder: Path, name) -> None:
+            if name is None:
+                back()
+                return
+            self.ask("question", title, tr("sources.kind_prompt", name=name.strip()),
+                     (("sources.kind_whole", "whole"), ("sources.kind_metadata", METADATA),
+                      ("settings.cancel", None)), "whole", then=lambda kind: kind_chosen(folder, name, kind))
 
         def chosen(folder) -> None:
             if folder is None:

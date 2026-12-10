@@ -85,6 +85,7 @@ class GoldenPlan:
     adopted: list = field(default_factory=list)  # [Job]: a scraper's file there already, recorded as ours
     taken_back: "TakeBack | None" = None  # what a scraper added to the golden copy, now in the database
     away: list = field(default_factory=list)  # [(name, folder)] included collections that cannot be reached now
+    enriched: list = field(default_factory=list)  # [(name, games)] filled from a collection only for its information
 
     @property
     def files(self) -> int:
@@ -112,6 +113,9 @@ class GoldenPlan:
             back = self.taken_back
             lines.append(tr("golden.taken_back", folders=", ".join(back.folders), games=back.games,
                             fields=back.fields, media=back.media))
+        for name, games in self.enriched:
+            if games:
+                lines.append(tr("golden.enriched", name=name, games=games))
         if self.free is not None:
             lines.append(tr("golden.space", needed=megabytes(self.needed), free=megabytes(self.free)))
         shown = [f"{folder} → {target}" if folder != target else folder for folder, target in self.platforms]
@@ -739,8 +743,8 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
     compared with the golden copy at the end."""
     from translations import tr
     from workbench_db import (
-        CHANGED, NO_GAMES, NOT_SCANNED, Collection, _inside, folder_path, golden_target, open_platform, overview,
-        scan_all, with_own_settings,
+        CHANGED, NO_GAMES, NO_GAMES_STATES, NOT_SCANNED, Collection, _inside, folder_path, golden_target,
+        open_platform, overview, scan_all, with_own_settings,
     )
     from workbench_gamelist import build_gamelist
 
@@ -766,6 +770,10 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
                     platform, number, len(stale), done, total)))
         if stale:
             rows = overview(root, config)
+        # A collection only for information and media gives what is new in it or for new games (Merkliste 54).
+        from workbench_enrich import enrich_from_donors
+
+        plan.enriched = enrich_from_donors(root, config, progress)
     jobs: dict[str, Job] = {}
     taken: dict[str, tuple] = {}
     gamelists: dict[str, list] = {}
@@ -781,7 +789,7 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         plan.away = [(name, folder) for name, folder in collection.sources() if not folder.is_dir()]
         # What the planning asks the network drive, read beforehand and side by side (Merkliste 52): the game
         # files of every folder and the folders of their media.
-        members = [folder for row in rows if row.state != NO_GAMES for folder in (row.folder, *row.sources)]
+        members = [folder for row in rows if row.state not in NO_GAMES_STATES for folder in (row.folder, *row.sources)]
         media_folders = collection.media_folders(members)
     global _walks
     _walks = _read_walks(folder_path(root, folder) for folder in members)
@@ -805,12 +813,16 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
                built: set, stamps: "_Stamps") -> None:
     """The jobs of every platform (golden_plan's main part)."""
     from workbench_db import (
-        CHANGED, NO_GAMES, NOT_SCANNED, Collection, folder_path, golden_target, open_platform, with_own_settings,
+        CHANGED, NO_GAMES, NOT_SCANNED, OMITTED, Collection, folder_path, golden_target, open_platform,
+        with_own_settings,
     )
 
     for number, row in enumerate(rows, 1):
         if progress:
             progress(row.folder, number, len(rows))
+        if row.state == OMITTED:  # left out (Merkliste 64): what an earlier build copied of it goes
+            built.add(row.folder)
+            continue
         if row.state == NO_GAMES:
             plan.platforms.append((row.folder, _whole_folder_jobs(root, row.folder, jobs)))
             built.add(row.folder)
@@ -987,6 +999,38 @@ class GoldenOutcome:
         return text
 
 
+class TimeLeft:
+    """The time left while files are written (Merkliste 63): from the bytes written so far and the time
+    they took, not from the number of files (a CD image is a hundred times an NES ROM). Nothing in the
+    first 20 seconds, when the guess would still jump."""
+
+    def __init__(self, total: int, clock=None):
+        import time
+
+        self.clock = clock or time.monotonic
+        self.total, self.done, self.start = max(total, 0), 0, self.clock()
+
+    def add(self, size: int) -> None:
+        self.done += max(size, 0)
+
+    def text(self) -> str:
+        """", noch etwa 2 h 10 min" for the end of a progress line, or nothing yet."""
+        from translations import tr
+
+        elapsed = self.clock() - self.start
+        if elapsed < 20 or self.done <= 0 or self.total <= self.done:
+            return ""
+        seconds = elapsed * (self.total - self.done) / self.done
+        if seconds < 60:
+            span = tr("time.under_minute")
+        elif seconds < 3600:
+            span = tr("time.minutes", minutes=max(1, round(seconds / 60)))
+        else:
+            hours, minutes = divmod(round(seconds / 60), 60)
+            span = tr("time.hours", hours=hours, minutes=minutes)
+        return tr("time.left", span=span)
+
+
 def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
     """Brings the golden copy up to date: real copies, an older file of ours is deleted before it is
     replaced; deletes only files of ours. A file that fails is named and the others go on.
@@ -998,6 +1042,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
     if plan.problem is not None:
         return outcome
     total, done = len(plan.jobs) + len(plan.deletions), 0
+    left = TimeLeft(plan.needed)
     plan.golden.mkdir(parents=True, exist_ok=True)
     with Collection(plan.root) as collection:
         for path in plan.deletions:
@@ -1016,7 +1061,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
         for job in plan.jobs:
             done += 1
             if progress:
-                progress(tr("golden.progress", done=done, total=total), done, total)
+                progress(tr("golden.progress", done=done, total=total) + left.text(), done, total)
             target = plan.golden / job.path
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -1033,6 +1078,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
                     outcome.copied += 1
                     source = _source_key(plan.root, job.source)
                 size, mtime = _stamp(target)
+                left.add(size)
                 collection.set_golden_file(job.path, job.folder, source, size, mtime)
             except OSError as error:
                 outcome.errors.append(f"{job.path}: {error}")

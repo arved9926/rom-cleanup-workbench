@@ -1322,7 +1322,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 15)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 16)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -2020,6 +2020,9 @@ class OverviewWindowTests(OverviewWindowBase):
         self.assertFalse(panel.tree.exists("nes"))
         panel.toggle_hide_empty()
         panel.tree.selection_set("nes")
+        window._no_games_key()  # left out of the golden copy (Merkliste 64)
+        self.assertEqual(window.overview_panel.tree.item("nes", "values")[-2], "left out")
+        window.overview_panel.tree.selection_set("nes")
         window._no_games_key()  # and back
         self.assertEqual(window.overview_panel.tree.item("nes", "values")[-2], "not scanned")
 
@@ -2053,7 +2056,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 15)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 16)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -9191,7 +9194,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 15)
+        self.assertEqual(version, 16)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9209,7 +9212,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 15)
+        self.assertEqual(version, 16)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -11332,6 +11335,9 @@ class IncludedCollectionsTerminalTests(OverviewTerminalBase):
             self.assertEqual(app.screen.query_one("#question-input").value, "Paket2")
             app.screen.dismiss("Paket2")
             await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)  # whole or only information (Merkliste 54)
+            app.screen.dismiss("whole")
+            await self.settle(app, pilot)
             self.assertTrue(app.overview_open())
             with workbench_db.Collection(self.roms) as collection:
                 self.assertEqual(collection.sources(), [("Paket2", other)])
@@ -11504,6 +11510,41 @@ class GoldenCopyTests(OverviewWindowBase):
         self.assertEqual(rows["nes"].golden, "outdated")
         self.assertIsNone(rows["bios"].golden)
 
+    def test_the_time_left_comes_from_the_bytes_written(self):
+        import translations
+        from workbench_golden import TimeLeft
+
+        now = [0.0]
+        left = TimeLeft(100_000, clock=lambda: now[0])
+        now[0] = 10
+        left.add(50_000)
+        self.assertEqual(left.text(), "")  # the first 20 seconds: no guess yet
+        now[0] = 600
+        left.add(-1)
+        self.assertEqual(left.text(), translations.tr("time.left", span=translations.tr("time.minutes", minutes=10)))
+        left = TimeLeft(100_000, clock=lambda: now[0])
+        now[0] += 3600
+        left.add(25_000)  # a quarter in an hour: three hours to go (Merkliste 63)
+        self.assertEqual(left.text(), translations.tr(
+            "time.left", span=translations.tr("time.hours", hours=3, minutes=0)))
+
+    def test_f12_shows_the_time_left(self):
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.scan_all(self.roms)
+        plan = workbench_golden.golden_plan(self.roms, self.config)
+        texts = []
+        clock = iter(range(0, 10**6, 30))
+        with mock.patch("time.monotonic", lambda: next(clock)):
+            workbench_golden.run_golden(plan, progress=lambda text, done, total: texts.append(text))
+        import translations
+
+        marker = translations.tr("time.left", span="§").split("§")[0]  # the words, whatever the language
+        self.assertGreater(len(plan.jobs), 2)
+        self.assertNotIn(marker, texts[0])  # nothing written yet: no guess
+        self.assertTrue(any(marker in text for text in texts[2:]), texts[:4])
+
     def test_files_named_only_with_a_number_get_their_games_name(self):
         import workbench_db
 
@@ -11669,7 +11710,7 @@ class NoGamesInAMergeTests(OverviewWindowBase):
         window.open_folder(self.roms)
         panel = window.overview_panel
         self.assertEqual(panel.rows["sms"].merged_into, "mastersystem")
-        for folder, state in (("sms", "no_games"), ("sms", "not_scanned")):
+        for folder, state in (("sms", "no_games"), ("sms", "omitted"), ("sms", "not_scanned")):
             panel = window.overview_panel
             panel.tree.selection_set(folder)
             panel.tree.focus(folder)
@@ -13773,6 +13814,66 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
         golden = workbench_golden.golden_folder(self.roms)
         self.assertEqual((golden / "bios" / "a.bin").read_bytes(), b"own")  # the own file stays the own
         self.assertEqual((golden / "bios" / "b.bin").read_bytes(), b"only theirs")
+
+    def test_a_collection_only_for_information_fills_at_f12_and_only_when_something_changed(self):
+        import os
+
+        import workbench_db
+        import workbench_golden
+
+        donor = self.other.parent / "R11"
+        (donor / "snes").mkdir(parents=True)
+        (donor / "snes" / "Mario (USA).sfc").write_bytes(b"mario")
+        gamelist = donor / "snes" / "gamelist.xml"
+        gamelist.write_text("<gameList><game><path>./Mario (USA).sfc</path><name>Mario</name>"
+                            "<desc>From R11</desc></game></gameList>", encoding="utf-8")
+        with self.open() as collection:
+            collection.add_source("R11", donor, workbench_db.METADATA)
+            self.assertEqual(collection.sources(), [])  # its games stay out (Merkliste 54)
+            self.assertEqual(collection.donors(), [("R11", donor)])
+            self.assertIn("R11", workbench_db.listed_sources(collection)[1])
+        workbench_db.scan_all(self.roms)
+        self.assertNotIn("+R11|snes", self.rows())
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertEqual(plan.enriched, [("R11", 1)])
+        self.assertIn("R11", plan.message())
+        info = workbench_db.load_game_info(self.roms / "snes")
+        self.assertEqual(info["Mario (USA).sfc"]["description"], "From R11")
+        self.assertEqual(workbench_golden.golden_plan(self.roms, self.config, scan=True).enriched, [])  # unchanged
+        gamelist.write_text(gamelist.read_text(encoding="utf-8").replace("From R11", "From R11, longer now"),
+                            encoding="utf-8")
+        os.utime(gamelist, ns=(gamelist.stat().st_atime_ns, gamelist.stat().st_mtime_ns + 5_000_000_000))
+        self.assertEqual(workbench_golden.golden_plan(self.roms, self.config, scan=True).enriched, [("R11", 1)])
+        info = workbench_db.load_game_info(self.roms / "snes")
+        self.assertEqual(info["Mario (USA).sfc"]["description"], "From R11, longer now")  # the longer wins
+        with self.open() as collection:
+            collection.remove_source("R11")  # what it gave goes with it
+        info = workbench_db.load_game_info(self.roms / "snes")
+        self.assertNotEqual(info["Mario (USA).sfc"].get("description"), "From R11, longer now")
+
+    def test_n_twice_leaves_a_folder_out_and_f12_removes_it_from_the_golden_copy(self):
+        import workbench_db
+        import workbench_golden
+
+        (self.other / "teamzt").mkdir()
+        (self.other / "teamzt" / "arcade.sh.x").write_bytes(b"\x7fELF")
+        self.include()
+        folder = "+Paket2|teamzt"
+        row = workbench_db.toggle_no_games(self.roms, folder, self.config)
+        self.assertEqual(row.state, workbench_db.NO_GAMES)
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        golden = workbench_golden.golden_folder(self.roms)
+        self.assertTrue((golden / "teamzt" / "arcade.sh.x").is_file())  # no games: copied whole
+        row = workbench_db.toggle_no_games(self.roms, folder, self.config)
+        self.assertEqual(row.state, workbench_db.OMITTED)  # Merkliste 64
+        plan = workbench_golden.golden_plan(self.roms, self.config)
+        self.assertNotIn(folder, [name for name, _golden in plan.platforms])
+        self.assertIn("teamzt/arcade.sh.x", plan.deletions)
+        workbench_golden.run_golden(plan)
+        self.assertFalse((golden / "teamzt" / "arcade.sh.x").exists())
+        row = workbench_db.toggle_no_games(self.roms, folder, self.config)
+        self.assertNotIn(row.state, workbench_db.NO_GAMES_STATES)  # a third n: a normal folder again
 
     def test_case_twins_of_an_included_collection_stay_out_and_are_named(self):
         import workbench_db

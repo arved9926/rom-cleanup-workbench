@@ -94,7 +94,7 @@ def key_notes(context: str) -> list[str]:
     if context == OVERVIEW:
         return [tr("keys.note.open"), tr("keys.note.state", changed=tr("overview.state.changed")),
                 tr("keys.note.scan"), tr("keys.note.scan_all"),
-                tr("keys.note.no_games", no_games=tr("overview.state.no_games"))]
+                tr("keys.note.no_games", no_games=tr("overview.state.no_games"), omitted=tr("overview.state.omitted"))]
     return []
 
 
