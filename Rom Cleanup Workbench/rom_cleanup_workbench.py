@@ -1521,6 +1521,13 @@ class Review:
     def moved_count(self) -> int:
         return self._moved_count(self.results)
 
+    def unsaved_moves(self) -> int:
+        """k and x that leaving would lose: none in a collection, where each is in the database at once
+        (Merkliste 62); a folder on its own keeps them only until it is closed."""
+        if self.collection_root is not None and self.directory is not None:
+            return 0
+        return self.moved_count()
+
     def status(self, show_all: bool = False, pattern: str = "", only_removed: bool = False) -> str:
         visible = sum(self.is_visible(result, show_all, pattern, only_removed) for result in self.results)
         marked = len(marked_paths(self.results))

@@ -11403,6 +11403,22 @@ class GoldenCopyTests(OverviewWindowBase):
         self.assertEqual(rows["nes"].golden, "outdated")
         self.assertIsNone(rows["bios"].golden)
 
+    def test_esc_after_x_in_a_collection_does_not_ask_to_discard(self):
+        import rom_cleanup_workbench_window as wm
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.open_platform("nes")
+        self.wait(window)
+        result = window.review.results[0]
+        window.review.demote(result, result.keep[0])  # x: in the database at once (Merkliste 62)
+        self.assertEqual(window.review.moved_count(), 1)
+        self.assertEqual(window.review.unsaved_moves(), 0)
+        with mock.patch.object(wm.messagebox, "askyesno", return_value=False) as ask:
+            window.show_overview()
+        ask.assert_not_called()
+        self.assertIsNotNone(window.overview_panel)
+
     def test_f12_in_the_window_asks_once_and_builds_from_the_overview_and_from_a_platform(self):
         import rom_cleanup_workbench_window as wm
 

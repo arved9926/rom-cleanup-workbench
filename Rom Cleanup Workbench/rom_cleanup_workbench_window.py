@@ -1821,7 +1821,7 @@ class ReviewWindow:
         self._select_first_file()
 
     def _may_discard_changes(self, question: str) -> bool:
-        if self.review is None or not self.review.moved_count():
+        if self.review is None or not self.review.unsaved_moves():  # in a collection k and x are saved
             return True
         return messagebox.askyesno(tr("window.discard_title"), question, default="no", parent=self.root)
 
