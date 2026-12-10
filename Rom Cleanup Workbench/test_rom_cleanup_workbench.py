@@ -11504,6 +11504,37 @@ class GoldenCopyTests(OverviewWindowBase):
         self.assertEqual(rows["nes"].golden, "outdated")
         self.assertIsNone(rows["bios"].golden)
 
+    def test_files_named_only_with_a_number_get_their_games_name(self):
+        import workbench_db
+
+        (self.roms / "psx").mkdir()
+        self.write("psx", "000501.cue", b'FILE "000501.bin" BINARY\n  TRACK 01 MODE2/2352\n')
+        self.write("psx", "000501.bin", b"speed")
+        self.write("psx", "000502.chd", b"spider")
+        self.write("psx", "000503.chd", b"nameless")  # no name in the gamelist.xml: stays as it is
+        (self.roms / "psx" / "gamelist.xml").write_text(
+            "<gameList><game><path>./000501.cue</path><name>Speed: Racer</name></game>"
+            "<game><path>./000502.chd</path><name>Spider-Man (USA)</name></game></gameList>", encoding="utf-8")
+        (self.roms / "mame").mkdir()
+        with zipfile.ZipFile(self.roms / "mame" / "1942.zip", "w") as archive:  # an arcade set: the number is
+            archive.writestr("sr-01.c11", b"set")  # its name
+        (self.roms / "mame" / "gamelist.xml").write_text(
+            "<gameList><game><path>./1942.zip</path><name>1942 (Revision B)</name></game></gameList>",
+            encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        _plan, outcome = self.build()
+        self.assertEqual(outcome.errors, [])
+        psx = sorted(path.name for path in (self.golden / "psx").iterdir() if path.is_file())
+        self.assertIn("Speed - Racer.cue", psx)  # Merkliste 60
+        self.assertIn("Speed - Racer.bin", psx)
+        self.assertIn("Spider-Man (USA).chd", psx)
+        self.assertIn("000503.chd", psx)
+        self.assertNotIn("000501.cue", psx)
+        self.assertIn('FILE "Speed - Racer.bin" BINARY', (self.golden / "psx" / "Speed - Racer.cue").read_text())
+        gamelist = (self.golden / "psx" / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<path>./Spider-Man (USA).chd</path>", gamelist)
+        self.assertTrue((self.golden / "mame" / "1942.zip").is_file())
+
     def test_esc_after_x_in_a_collection_does_not_ask_to_discard(self):
         import rom_cleanup_workbench_window as wm
 

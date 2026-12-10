@@ -257,9 +257,45 @@ def _mtime(path: Path) -> int:
         return 0
 
 
-def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, jobs: dict) -> dict:
+_NUMBER_ONLY = re.compile(r"^\d+$")
+_REFERENCING = {".cue", ".m3u", ".gdi", ".ccd"}  # files that name other files of the game
+
+
+def safe_file_name(title: str) -> str:
+    """A game's name as a file name on Windows and SD cards: ":" becomes " -", the other signs Windows does
+    not allow go, no dot or space at the end (Merkliste 60: "Spider-Man: The Movie" -> "Spider-Man - The Movie")."""
+    name = title.replace(":", " -")
+    name = re.sub(r'[<>"/\\|?*\x00-\x1f]', "", name)
+    name = re.sub(r"\s+", " ", name).strip().rstrip(". ")
+    return name
+
+
+def numbered_renames(files, titles: dict) -> dict[str, str]:
+    """Files named only with a number (R36Ultra psx: 000501.chd, its name only in the gamelist.xml) -> the
+    game's name: "Speed Racer.chd". Files of the same number (000501.cue, 000501.bin, 000501.srm) get the same
+    name. Only files directly in the folder; a number without a name in the gamelist.xml stays (Merkliste 60)."""
+    groups: dict[str, list[str]] = {}
+    for relative in files:
+        path = PurePosixPath(relative)
+        if "/" not in relative and _NUMBER_ONLY.match(path.stem.split(".")[0]):
+            groups.setdefault(path.stem.split(".")[0], []).append(relative)
+    renames = {}
+    for number, members in groups.items():
+        title = next((titles[member] for member in sorted(members, key=lambda item: PurePosixPath(item).suffix
+                                                          not in _REFERENCING) if titles.get(member)), None)
+        stem = safe_file_name(title) if title else ""
+        if not stem or stem == number:
+            continue
+        for member in members:
+            renames[member] = stem + member[len(number):]  # 000501.state1 -> Speed Racer.state1
+    return renames
+
+
+def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, jobs: dict,
+                   titles: dict | None = None) -> dict:
     """The kept game files of one folder under name, with the planned renames. results may be those of a
-    planned merge (several folders): only folder's own files are taken here."""
+    planned merge (several folders): only folder's own files are taken here. titles: rom -> its name in the
+    gamelist.xml, for files named only with a number (Merkliste 60)."""
     from rom_cleanup_workbench import _FILE_NUMBER_RE, marked_paths, rename_plan
     from workbench_db import _same_content, folder_path
     from workbench_gamelist import is_side_file
@@ -276,6 +312,12 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         strip = consecutive_numbers(relative for relative in files if "/" not in relative)
         renames = {_key(directory / relative): _FILE_NUMBER_RE.sub("", relative, count=1)
                    for relative in files if strip and "/" not in relative and _FILE_NUMBER_RE.match(relative)}
+    from workbench_enrich import is_arcade_folder
+
+    # In arcade folders a number is the set's name (1942.zip): MAME finds the game by it.
+    numbered = {} if is_arcade_folder(name) or not titles else numbered_renames(files, titles)
+    for relative, renamed in numbered.items():
+        renames.setdefault(_key(directory / relative), renamed)
     names = {}
     for relative in files:
         if _key(directory / relative) in marked:
@@ -315,7 +357,26 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         taken[path.casefold()] = (folder, directory / relative)
         jobs[path] = Job(path, folder, source=directory / relative)
         names[relative] = destination
+    for relative, destination in names.items():  # a .cue or .m3u of a renamed game names the new files
+        if relative in numbered and PurePosixPath(relative).suffix.casefold() in _REFERENCING:
+            text = _renamed_references(directory / relative, {PurePosixPath(old).name: PurePosixPath(new).name
+                                                              for old, new in names.items() if old in numbered})
+            if text is not None:
+                jobs[f"{name}/{destination}"] = Job(f"{name}/{destination}", folder, text=text)
     return names
+
+
+def _renamed_references(path: Path, renamed: dict[str, str]) -> str | None:
+    """The text of a .cue or .m3u with the names of renamed files replaced; None if it cannot be read."""
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        text = path.read_bytes().decode("latin-1")
+    except OSError:
+        return None
+    for old in sorted(renamed, key=len, reverse=True):
+        text = re.sub(re.escape(old), lambda _match, new=renamed[old]: new, text, flags=re.IGNORECASE)
+    return text
 
 
 def _collision_label(folder: str) -> str:
@@ -772,7 +833,9 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
         results = open_platform(root, folder_path(root, row.folder), effective)
         heirs = _heirs(root, results)
         for folder in members:
-            names = _platform_jobs(root, folder, results, name, taken, jobs)
+            with Collection(root) as collection:
+                titles = collection.game_names(folder)
+            names = _platform_jobs(root, folder, results, name, taken, jobs, titles)
             with Collection(root) as collection:
                 _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs, plan.missing, stamps)
             plan.platforms.append((folder, name))
