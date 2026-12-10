@@ -1034,8 +1034,19 @@ class OverviewScreen(Screen):
         if self.rows[platform].state == "no_games":  # never scanned, never opened
             self.show_status(tr("overview.no_games_locked", platform=platform))
             return
-        if self.rows[platform].parent:  # a collection subfolder: its platform opens (with it, if integrated)
-            platform = self.rows[platform].merged_into or self.rows[platform].parent
+        row = self.rows[platform]
+        if row.parent and not row.merged_into and not rescan:  # not integrated: what it holds (Merkliste 55)
+            from workbench_db import subfolder_contents
+
+            try:
+                text = subfolder_contents(self.app.collection_root, platform)
+            except OSError as error:
+                self.app.show_message("error", tr("subfolder.contents_title"), str(error))
+                return
+            self.app.show_message("info", tr("subfolder.contents_title"), text)
+            return
+        if row.parent:  # an integrated collection subfolder: its platform opens, with it
+            platform = row.merged_into or row.parent
         self.dismiss((platform, rescan, self._full() if rescan else False))
 
     def _subfolder(self, platform) -> bool:
@@ -2903,6 +2914,9 @@ class WorkbenchApp(App):
             return
         self._show_nothing_to_do(False)
         self._visible = [result for result in review.results if review.is_visible(result, *flags)]
+        from workbench_view import name_sort_key
+
+        self._visible.sort(key=lambda result: name_sort_key(result, self.game_info))  # the shown name (Merkliste 59)
         if self.list_sort == "genre" and self.game_info:  # by genre, a click on its heading; names stay in order
             from workbench_genres import sort_key
             from workbench_view import game_genre

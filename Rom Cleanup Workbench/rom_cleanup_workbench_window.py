@@ -1547,8 +1547,20 @@ class OverviewPanel:
         if self.rows[folder].state == "no_games":  # never scanned, never opened
             self.window.status.set(tr("overview.no_games_locked", platform=folder))
             return
-        if self.rows[folder].parent:  # a collection subfolder: its platform opens (with it, if integrated)
-            folder = self.rows[folder].merged_into or self.rows[folder].parent
+        row = self.rows[folder]
+        if row.parent and not row.merged_into and not rescan:  # not integrated: what it holds (Merkliste 55)
+            from workbench_db import subfolder_contents
+
+            root = self.window.collection_root
+            try:
+                text = self.window._wait_for(lambda: subfolder_contents(root, folder))
+            except OSError as error:
+                messagebox.showerror(tr("subfolder.contents_title"), str(error), parent=self.window.root)
+                return
+            messagebox.showinfo(tr("subfolder.contents_title"), text, parent=self.window.root)
+            return
+        if row.parent:  # an integrated collection subfolder: its platform opens, with it
+            folder = row.merged_into or row.parent
         self.window.open_platform(folder, rescan=rescan, full=full)
 
     def scan(self) -> None:
@@ -3111,6 +3123,9 @@ class ReviewWindow:
             self._show_nothing_to_do()
             return
         visible = [result for result in self.review.results if self.review.is_visible(result, *self._scope_flags())]
+        from workbench_view import name_sort_key
+
+        visible.sort(key=lambda result: name_sort_key(result, self._game_info))  # the shown name (Merkliste 59)
         if self._sorted_by_genre():
             from workbench_genres import sort_key
             from workbench_view import game_genre

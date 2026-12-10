@@ -9409,6 +9409,22 @@ class GameHeadingTests(unittest.TestCase):
                          "10yard")  # only the kept file counts
 
 
+    def test_the_list_sorts_by_the_name_shown(self):
+        import workbench_view
+
+        def result(file, title):
+            item = mock.Mock()
+            item.path = Path(file)
+            return mock.Mock(keep=[item], marked=[], title=title)
+
+        numbered = result("000501.chd", "000501")  # a numbered file: its name only in the gamelist.xml
+        bond = result("007 - Tomorrow Never Dies (USA).PBP", "007 - Tomorrow Never Dies")
+        alien = result("Alien Resurrection (USA).PBP", "Alien Resurrection")
+        info = {"000501.chd": {"kind": "game", "name": "Speed Racer", "created": False}}
+        games = sorted([numbered, bond, alien], key=lambda game: workbench_view.name_sort_key(game, info))
+        self.assertEqual(games, [bond, alien, numbered])  # Speed Racer under S (Merkliste 59)
+        self.assertEqual(workbench_view.name_sort_key(alien, None), "alien resurrection")
+
 class ManufacturerTests(unittest.TestCase):
     """Who made a platform, for the collection overview."""
 
@@ -10510,6 +10526,9 @@ class CollectionSubfolderTests(OverviewWindowBase):
         rows = self.rows()
         self.assertEqual((rows["famicom/top100"].parent, rows["famicom/top100"].merged_into), ("famicom", None))
         self.assertEqual(rows["famicom"].games, 1)
+        self.assertEqual(rows["famicom/top100"].files, 3)  # counted, though not scanned (Merkliste 57)
+        self.assertEqual(rows["famicom/# PT-BR #"].files, 2)
+        self.assertEqual(rows["famicom/top100"].last_scan, None)
         before = CollectionSnapshot(self.roms)
         self.assertEqual(self.golden(), ["Contra (Japan).nes"])
         assert_collection_unchanged(self, before)
@@ -10637,6 +10656,26 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertEqual(workbench_db.subfolder_label(rows["sfc/Featured Games"]), "sfc/Featured Games  → snes")
         self.assertEqual(workbench_db.subfolder_label(rows["snes/Featured Games"]), "Featured Games  → snes")
 
+    def test_enter_on_a_subfolder_not_integrated_shows_what_it_holds(self):
+        import rom_cleanup_workbench_window as wm
+        import workbench_db
+
+        self.write("famicom", "# PT-BR #/Contra (Japan).nes", b"other")  # the platform has this name
+        text = workbench_db.subfolder_contents(self.roms, "famicom/# PT-BR #")
+        self.assertIn("famicom/# PT-BR # is not integrated and not scanned: 3 game file(s), 1 of them already in "
+                      "famicom", text)
+        self.assertIn("✓ Contra (Japan).nes", text)
+        self.assertIn("   Abadox (U) (PT-BR).nes", text)
+        self.assertIn("... and 1 more", workbench_db.subfolder_contents(self.roms, "famicom/# PT-BR #", limit=2))
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.tree.selection_set("famicom/top100")
+        with mock.patch.object(wm.messagebox, "showinfo") as info:
+            window.overview_panel.open()
+        self.assertIn("001 - Super Mario Bros. 3 (USA).nes", info.call_args.args[1])
+        self.assertIsNotNone(window.overview_panel)  # nothing opened, nothing integrated
+        self.assertIsNone(self.rows()["famicom/top100"].merged_into)
+
     def test_j_in_the_window_on_a_subfolder(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
@@ -10655,6 +10694,21 @@ class CollectionSubfolderTests(OverviewWindowBase):
         window._system_key()
         self.assertIn("is a collection subfolder", window.status.get())
 class CollectionSubfolderTerminalTests(OverviewTerminalBase):
+
+    async def test_enter_in_the_terminal_on_a_subfolder_not_integrated_shows_what_it_holds(self):
+        sub = self.roms / "nes" / "top100"
+        sub.mkdir()
+        for number, name in enumerate(["A (USA)", "B (USA)", "C (USA)"], 1):
+            (sub / f"{number:03d} - {name}.nes").write_bytes(name.encode())
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            table = app.screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("nes/top100"))
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertTrue(app.question_open())
+            self.assertIn("001 - A (USA).nes", str(app.screen.query_one("#question-text").render()))
 
     async def test_j_in_the_terminal_on_a_subfolder(self):
         sub = self.roms / "nes" / "top100"
