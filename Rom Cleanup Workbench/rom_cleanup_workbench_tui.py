@@ -977,6 +977,11 @@ class OverviewScreen(Screen):
     def _totals(self) -> list:
         return overview_totals(self.visible(), self._NUMBERS)
 
+    def dismiss(self, result=None):
+        """Closing keeps the rows as shown, with what scanning here changed: the way back starts from them."""
+        self.app._overview_rows = (self.root_folder, list(self.rows.values()))
+        return super().dismiss(result)
+
     def set_row(self, row) -> None:
         """A platform's new numbers, for example as soon as scan all has finished it."""
         if row.folder not in self.rows:
@@ -2727,6 +2732,7 @@ class WorkbenchApp(App):
         super().__init__()
         self.config_loader = config_loader
         self.collection_root = None  # the roms folder of the collection; None for a folder on its own
+        self._overview_rows = None  # (roms folder, rows) of the last overview: kept for the way back (Merkliste 61)
         self._batch = None  # the running scan of all platforms: its cancel flag
         # run_tui finds both out for the terminal; tests choose them.
         self.ascii = ascii  # only ASCII characters: Linux console, terminals without UTF-8, --ascii
@@ -3401,14 +3407,16 @@ class WorkbenchApp(App):
         """o: the platforms of the collection; after changes by hand it asks first."""
         if self.collection_root is None or self.overview_open() or self.deleting or len(self.screen_stack) > 1:
             return
+        back_from = self.directory  # the platform shown so far: only it is computed again (Merkliste 61)
         if self.review is not None and self.review.unsaved_moves():
             self.ask("question", tr("window.discard_title"), tr("window.discard_folder"),
-                     then=lambda yes: self._show_overview() if yes else None)
+                     then=lambda yes: self._show_overview(back_from=back_from) if yes else None)
         else:
-            self._show_overview()
+            self._show_overview(back_from=back_from)
 
-    def _show_overview(self, message: str | None = None, select: str | None = None) -> None:
-        from workbench_db import overview
+    def _show_overview(self, message: str | None = None, select: str | None = None,
+                       back_from: Path | None = None) -> None:
+        from workbench_db import overview, refresh_rows
 
         self._analysis += 1  # a running analysis no longer counts
         self.query_one("#progress", ProgressBar).display = False
@@ -3416,8 +3424,14 @@ class WorkbenchApp(App):
         self._clear_list()
         self.directory = self.collection_root
         self.query_one("#folder", Static).update(self._folder_text())
+        cached = self._overview_rows if self._overview_rows and self._overview_rows[0] == self.collection_root \
+            else None
         try:
-            rows = overview(self.collection_root, self.config_loader())
+            if cached is not None and back_from is not None and back_from != self.collection_root:
+                rows = refresh_rows(self.collection_root, self.config_loader(), cached[1], back_from)
+            else:
+                rows = overview(self.collection_root, self.config_loader())
+            self._overview_rows = (self.collection_root, rows)
         except (OSError, ValueError) as error:
             self.show_message("error", tr("window.analysis_failed_title"), str(error))
             return
@@ -3565,6 +3579,7 @@ class WorkbenchApp(App):
             def answered(yes) -> None:
                 if not yes or self.deleting:
                     return
+                self._overview_rows = None  # every platform may change: the overview is computed anew
                 self._in_background(screen, lambda report: run_golden(plan, report),
                                     lambda outcome, error: self._golden_finished(
                                         screen, plan, outcome if error is None else GoldenOutcome(errors=[error])),
@@ -3609,6 +3624,7 @@ class WorkbenchApp(App):
                     if answer is None:
                         screen.show_status(tr("export.cancelled"))
                     elif answer == "update":
+                        self._overview_rows = None  # every platform may change: the overview is computed anew
                         self._in_background(screen, lambda report: run_golden(golden_plan(root, config, scan=True),
                                                                               report),
                                             lambda _outcome, error: self.export_to(backend, asked=True,
@@ -3771,6 +3787,7 @@ class WorkbenchApp(App):
             def answered(yes) -> None:
                 if not yes or self.deleting:
                     return
+                self._overview_rows = None  # every platform may change: the overview is computed anew
                 self._in_background(screen, lambda report: apply_enrich(plan, lambda done, total: report(
                     tr("enrich.progress", done=done, total=total), done, total)),
                     lambda outcome, error: self._enrich_finished(
@@ -4003,6 +4020,8 @@ class WorkbenchApp(App):
             if rules_changed and self.directory is not None:
                 self.start_analysis()
 
+        if rules_changed:
+            self._overview_rows = None  # other rules: every platform's numbers change
         if rules_changed and self.review is not None and self.review.unsaved_moves():
             self.ask("question", tr("window.discard_title"), tr("settings.discard"),
                      then=lambda yes: write() if yes else None)
