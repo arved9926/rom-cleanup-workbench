@@ -3231,7 +3231,7 @@ class WorkbenchApp(App):
         """r and F5 read the folder and the configuration again, as F5 does in the window."""
         if self.directory is None or self.deleting:
             return
-        if self.review is not None and self.review.moved_count():
+        if self.review is not None and self.review.unsaved_moves():
             self.ask("question", tr("window.discard_title"), tr("window.discard_reanalyze"),
                      then=lambda yes: self.start_analysis(rescan=True) if yes else None)
         else:
@@ -3247,7 +3247,7 @@ class WorkbenchApp(App):
             return
         if self.folder_open() or self.deleting:
             return
-        if self.review is not None and self.review.moved_count():
+        if self.review is not None and self.review.unsaved_moves():
             self.ask("question", tr("window.discard_title"), tr("window.discard_folder"),
                      then=lambda yes: self._open_folder_choice() if yes else None)
         else:
@@ -3387,7 +3387,7 @@ class WorkbenchApp(App):
         """o: the platforms of the collection; after changes by hand it asks first."""
         if self.collection_root is None or self.overview_open() or self.deleting or len(self.screen_stack) > 1:
             return
-        if self.review is not None and self.review.moved_count():
+        if self.review is not None and self.review.unsaved_moves():
             self.ask("question", tr("window.discard_title"), tr("window.discard_folder"),
                      then=lambda yes: self._show_overview() if yes else None)
         else:
@@ -3989,7 +3989,7 @@ class WorkbenchApp(App):
             if rules_changed and self.directory is not None:
                 self.start_analysis()
 
-        if rules_changed and self.review is not None and self.review.moved_count():
+        if rules_changed and self.review is not None and self.review.unsaved_moves():
             self.ask("question", tr("window.discard_title"), tr("settings.discard"),
                      then=lambda yes: write() if yes else None)
         else:
@@ -4238,7 +4238,7 @@ class WorkbenchApp(App):
         """q and Esc end the program; after changes by hand they ask first, as the window does."""
         if self.question_open():
             self.screen.action_answer_last()  # Ctrl+Q answers an open question like Esc.
-        elif self.review is not None and self.review.moved_count():
+        elif self.review is not None and self.review.unsaved_moves():
             self.ask("question", tr("window.discard_title"), tr("window.discard_close"),
                      then=lambda close: self.exit() if close else None)
         else:
