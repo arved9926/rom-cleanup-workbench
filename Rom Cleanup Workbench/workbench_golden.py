@@ -226,12 +226,16 @@ def _read_walks(directories) -> dict[str, list[str]]:
 
 
 def _real_game_files(directory: Path) -> list[str]:
-    """_game_files without helper files of a frontend and empty files (Merkliste 45): a folder with only these
-    (easyrpg: Scan_for_new_games.easyrpg, an empty menu.ldb) holds no game."""
+    """_game_files without helper files of a frontend, empty files (Merkliste 45) and files of an emulator
+    (Merkliste 89): a folder with only these (easyrpg: Scan_for_new_games.easyrpg, an empty menu.ldb;
+    astrocde: mame/cfg/astrocde.cfg) holds no game."""
+    from workbench_export import emulator_file
     from workbench_gamelist import is_no_game_file
 
     found = []
     for relative in _game_files(directory):
+        if emulator_file(relative):
+            continue
         try:
             size = (directory / relative).stat().st_size if "/" not in relative else None
         except OSError:
@@ -840,8 +844,8 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
                built: set, stamps: "_Stamps") -> None:
     """The jobs of every platform (golden_plan's main part)."""
     from workbench_db import (
-        CHANGED, NO_GAMES, NOT_SCANNED, OMITTED, Collection, folder_path, golden_target, open_platform,
-        with_own_settings,
+        CHANGED, NO_GAMES, NOT_SCANNED, OMITTED, Collection, daphne_folder, folder_path, golden_target,
+        open_platform, with_own_settings,
     )
 
     for number, row in enumerate(rows, 1):
@@ -850,7 +854,9 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
         if row.state == OMITTED:  # left out (Merkliste 64): what an earlier build copied of it goes
             built.add(row.folder)
             continue
-        if row.state == NO_GAMES:
+        if row.state == NO_GAMES or (not row.has_games and daphne_folder(folder_path(root, row.folder))):
+            # bios as it is; Daphne's games are folders with their ROMs in roms/ and a gamelist.xml that
+            # names the folders: the folder goes as it is too (Merkliste 90)
             plan.platforms.append((row.folder, _whole_folder_jobs(root, row.folder, jobs)))
             built.add(row.folder)
             continue
@@ -1548,7 +1554,10 @@ def _games_among(files, has_gamelist: bool, named) -> list:
     found = [path for path in files if not is_side_file(path) and not is_bios(PurePosixPath(path).name)]
     if named is None:
         return found
-    return [path for path in found if path.casefold() in named]
+    games = [path for path in found if path.casefold() in named]
+    # a game that is a folder (Daphne: ace.daphne/ace.dat, Merkliste 90) counts once, by its folder
+    folders = {path.split("/", 1)[0] for path in found if "/" in path and path.split("/", 1)[0].casefold() in named}
+    return games + sorted(folders, key=str.casefold)
 
 
 def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
@@ -1572,7 +1581,7 @@ def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
         row.size += size or 0
         if rest.startswith(f"{MEDIA_FOLDER}/"):
             row.media += 1
-        elif source == GAMELIST:
+        elif source == GAMELIST or rest.casefold() == "gamelist.xml":  # Daphne's own, copied as it is (90)
             row.gamelist = True
         else:
             candidates.setdefault(name.casefold(), []).append(rest)

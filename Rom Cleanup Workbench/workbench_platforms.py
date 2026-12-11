@@ -169,7 +169,52 @@ BATOCERA = "batocera"
 ANBERNIC_LINUX = "anbernic_linux"
 ANBERNIC_ANDROID = "anbernic_android"
 MUOS = "muos"
-BACKENDS = (BATOCERA, ANBERNIC_LINUX, ANBERNIC_ANDROID, MUOS)
+# Variants (Merkliste 83): the form of a base, games, media and game information, with folder names of their own.
+RETROPIE = "retropie"
+ONION = "onion"
+BASES = {RETROPIE: BATOCERA, ONION: ANBERNIC_LINUX}
+BACKENDS = (BATOCERA, RETROPIE, ANBERNIC_LINUX, ONION, ANBERNIC_ANDROID, MUOS)  # a variant under its base
+
+
+def base_backend(backend: str) -> str:
+    """The backend whose form a variant takes: RetroPie that of Knulli and Batocera, Onion that of Anbernic
+    Linux; any other backend is its own."""
+    return BASES.get(backend, backend)
+
+
+# RetroPie's system folders: the systems of its platforms.cfg (RetroPie-Setup, platforms.cfg, 85 systems).
+RETROPIE_FOLDERS = frozenset("""
+3do ags amiga amstradcpc apple2 arcade arcadia atari2600 atari5200 atari7800 atari800 atarijaguar atarilynx
+atarist c64 channelf coco coleco crvision daphne dragon32 dreamcast enterprise fba fds fm7 gameandwatch gamegear
+gb gba gbc gc intellivision love macintosh mame mame-advmame mame-libretro mame-mame4all mastersystem megadrive
+moto msx n64 nds neogeo nes ngp ngpc np2pi oric pc pc88 pc98 pcengine pcfx pico8 pokemini ports ps2 psp psx
+samcoupe saturn scummvm sega32x segacd sg-1000 snes solarus ti99 tic80 trs-80 tvc vectrex videopac virtualboy
+wii wonderswan wonderswancolor x1 x68000 zmachine zx81 zxspectrum
+""".split())
+# Where RetroPie's name is not the standard one. CPS, HBMAME and the CD and SuperGrafx variants of the PC Engine
+# have no folder of their own in RetroPie: they go where its emulators for them look (arcade, pcengine).
+RETROPIE_NAMES = {
+    "sg1000": "sg-1000", "wswan": "wonderswan", "wswanc": "wonderswancolor", "fbneo": "fba", "lynx": "atarilynx",
+    "jaguar": "atarijaguar", "amiga500": "amiga", "msx1": "msx", "dos": "pc", "colecovision": "coleco",
+    "cps1": "arcade", "cps2": "arcade", "cps3": "arcade", "hbmame": "arcade", "pcenginecd": "pcengine",
+    "supergrafx": "pcengine", "odyssey2": "videopac",
+}
+# Onion (Miyoo Mini): its folder under Roms for each system, from the rompath of each emulator's config.json
+# (OnionUI/Onion, static/packages/Emu); the pictures go into Imgs as for Anbernic Linux. Ports and ScummVM
+# need shortcut files of Onion's own and are left out.
+ONION_SYSTEMS = {
+    "amstradcpc": "CPC", "mame": "ARCADE", "atari2600": "ATARI", "atari5200": "FIFTYTWOHUNDRED",
+    "atari7800": "SEVENTYEIGHTHUNDRED", "lynx": "LYNX", "sufami": "SUFAMI", "wswan": "WS", "wswanc": "WS",
+    "cps1": "CPS1", "cps2": "CPS2", "cps3": "CPS3", "colecovision": "COLECO", "amiga500": "AMIGA", "c64": "COMMODORE",
+    "c20": "VIC20", "channelf": "FAIRCHILD", "vectrex": "VECTREX", "odyssey2": "ODYSSEY",
+    "videopacplus": "VIDEOPAC", "intellivision": "INTELLIVISION", "megaduck": "MEGADUCK", "dos": "DOS",
+    "msx1": "MSX", "msx2": "MSX", "supergrafx": "SGFX", "pcenginecd": "PCECD", "pcengine": "PCE", "nds": "NDS",
+    "fds": "FDS", "gba": "GBA", "gameandwatch": "GW", "gb": "GB", "gbc": "GBC", "nes": "FC", "pokemini": "POKE",
+    "snes": "SFC", "satellaview": "SATELLAVIEW", "sgb": "SGB", "virtualboy": "VB", "pico8": "PICO",
+    "neogeo": "NEOGEO", "neogeocd": "NEOCD", "ngp": "NGP", "ngpc": "NGP", "sega32x": "THIRTYTWOX",
+    "segacd": "SEGACD", "gamegear": "GG", "megadrive": "MD", "mastersystem": "MS", "sg1000": "SEGASGONE",
+    "zxspectrum": "ZXS", "psx": "PS", "tic80": "TIC", "supervision": "SUPERVISION",
+}
 
 # muOS (Merkliste 80): standard name -> (folder name muOS assigns a core to by itself, its catalogue). Read from
 # /opt/muos/share/info/manifest/core.json of MustardOS 2606.0 (Andromeda): each system's "friendly" folder names
@@ -347,6 +392,11 @@ def target_name(system: str, backend: str) -> str | None:
     catalog keep their name in Batocera and are unknown elsewhere."""
     if backend == MUOS:
         return MUOS_SYSTEMS[system][0] if system in MUOS_SYSTEMS else None
+    if backend == ONION:
+        return ONION_SYSTEMS.get(system)
+    if backend == RETROPIE:
+        name = RETROPIE_NAMES.get(system, system)
+        return name if name in RETROPIE_FOLDERS else None
     if system in CATALOG:
         return CATALOG[system].name_in(backend)
     return system if backend == BATOCERA else None

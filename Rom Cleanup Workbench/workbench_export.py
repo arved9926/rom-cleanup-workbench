@@ -36,17 +36,21 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from workbench_platforms import ANBERNIC_ANDROID, ANBERNIC_LINUX, BATOCERA, BACKENDS, MUOS, muos_catalogue, target_name
+from workbench_platforms import (
+    ANBERNIC_ANDROID, ANBERNIC_LINUX, BACKENDS, BATOCERA, MUOS, ONION, RETROPIE, base_backend, muos_catalogue,
+    target_name,
+)
 
 # The folder below the target that holds the platform folders.
-ROOT_FOLDERS = {BATOCERA: "roms", ANBERNIC_LINUX: "Roms", ANBERNIC_ANDROID: "ROMs", MUOS: "ROMS"}
+ROOT_FOLDERS = {BATOCERA: "roms", ANBERNIC_LINUX: "Roms", ANBERNIC_ANDROID: "ROMs", MUOS: "ROMS", RETROPIE: "roms",
+                ONION: "Roms"}
 TARGETS_FOLDER = "Targets"  # in the game repository, beside Golden Copy
 # In the folder of a profile's export: the files that export wrote, so that the next one removes what the
 # profile no longer takes (and nothing else).
 EXPORT_LIST = ".rcw-export.json"
 # The folder of each target system in Targets (Knulli takes the one of Batocera).
 TARGET_FOLDERS = {BATOCERA: "Batocera", ANBERNIC_LINUX: "Anbernic Linux", ANBERNIC_ANDROID: "Anbernic Android",
-                  MUOS: "muOS"}
+                  MUOS: "muOS", RETROPIE: "RetroPie", ONION: "Onion"}
 # Folders of a platform that hold media, not games: the games' media go along by the database instead.
 _MEDIA_FOLDERS = {"media", "downloaded_images", "downloaded_media", "imgs", "art", "artwork"}
 # Anbernic's stock Linux shows one picture per game: the first category a game has, in this order.
@@ -687,6 +691,9 @@ def _plan_information(plan: ExportPlan) -> None:
     used: dict[Path, Path] = {}  # target medium -> its source: two sources for one name get the folder's name
     for platform in plan.platforms:
         names = {relative.casefold(): destination for relative, destination in platform.names.items()}
+        for relative, destination in platform.names.items():  # a game that is a folder (ace.daphne, 90)
+            if "/" in relative and "/" in destination:
+                names.setdefault(relative.split("/", 1)[0].casefold(), destination.split("/", 1)[0])
         for item in _golden_info(plan.root / platform.folder):
             if item["kind"] not in ("game", "folder"):
                 continue
@@ -697,14 +704,14 @@ def _plan_information(plan: ExportPlan) -> None:
                      for category, paths in (item.get("media") or {}).items()}
             media = {category: paths for category, paths in media.items() if paths}
             entry = dict(item, rom=rom, media={})
-            if plan.backend == BATOCERA:
+            if base_backend(plan.backend) == BATOCERA:
                 for category, paths in media.items():
                     for path in paths:
                         target = _batocera_medium(plan, platform, category, path, used)
                         entry["media"].setdefault(category, []).append(
                             target.relative_to(plan.target / platform.target).as_posix())
                 gamelists.setdefault(plan.target / platform.target / "gamelist.xml", []).append(entry)
-            elif plan.backend == ANBERNIC_LINUX:
+            elif base_backend(plan.backend) == ANBERNIC_LINUX:
                 _anbernic_picture(plan, platform, rom, media, converting)
             elif plan.backend == MUOS:
                 _muos_media(plan, platform, rom, media, item, converting)
@@ -785,7 +792,7 @@ def exported_media(backend: str, media: dict) -> list:
     """The paths of a game's media ({category: [path]}) an export for backend writes: Knulli and Batocera
     all, Anbernic Linux one picture, Android (ES-DE) one per ES-DE folder. A profile's size limit counts only
     these (Merkliste 81)."""
-    if backend == ANBERNIC_LINUX:
+    if base_backend(backend) == ANBERNIC_LINUX:
         picture = anbernic_picture(media)
         return [picture] if picture is not None else []
     if backend == ANBERNIC_ANDROID:

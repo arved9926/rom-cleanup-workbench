@@ -2734,6 +2734,17 @@ EMULATOR_FOLDERS = frozenset({
 })
 
 
+def daphne_folder(directory: Path) -> bool:
+    """A folder of laserdisc games for Daphne/Hypseus (Merkliste 90): a game is a folder ace.daphne (.dat, .m2v,
+    .ogg, .txt) with its ROM in roms/ace.zip beside it, and the gamelist.xml names the .daphne folders. Such a
+    folder goes into the golden copy as it is, roms/ and its media folders included."""
+    try:
+        with os.scandir(_path(directory)) as entries:
+            return any(entry.name.casefold().endswith(".daphne") and entry.is_dir() for entry in entries)
+    except OSError:
+        return False
+
+
 def collection_subfolders(directory: Path) -> list[str]:
     """The subfolders of a platform folder that hold a collection of games of their own (famicom/# PT-BR #,
     famicom/top100, gb/Featured Games): not hidden, no media folder, no game folder (Game.pc, a multi-disc
@@ -2772,6 +2783,8 @@ def collection_subfolders(directory: Path) -> list[str]:
     except OSError:
         return []
     own -= PLATFORM_SIDE_EXTENSIONS
+    if any(name.casefold().endswith(".daphne") for name in names):
+        names = [name for name in names if name.casefold() != "roms"]  # the ROMs of the .daphne games (90)
     kinds = own | {".zip", ".7z"}
     found = []
     for name in sorted(names, key=str.casefold):
