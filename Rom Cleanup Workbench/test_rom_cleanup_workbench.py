@@ -10080,6 +10080,33 @@ class ExportInformationTests(OverviewWindowBase):
                                            "muOS/ROMS/snes/C (USA).sfc", "muOS/ROMS/snes/D (USA).sfc"])
         self.assertEqual((self.targets / catalogue / "text" / "C (USA).txt").read_text(encoding="utf-8"), "Text")
 
+    def test_retropie_and_onion_take_the_form_of_their_base(self):
+        """Merkliste 83: RetroPie as Knulli and Batocera, Onion as Anbernic Linux, each with its own names."""
+        self.export("retropie")
+        self.assertEqual(self.exported(), [
+            "RetroPie/roms/snes/C (USA).sfc", "RetroPie/roms/snes/D (USA).sfc",
+            "RetroPie/roms/snes/Media/C (USA)-boxart.jpg", "RetroPie/roms/snes/Media/C (USA)-image.png",
+            "RetroPie/roms/snes/Media/C (USA).mp4", "RetroPie/roms/snes/gamelist.xml"])
+        self.export("onion")
+        self.assertEqual([path for path in self.exported() if path.startswith("Onion/")],
+                         ["Onion/Roms/SFC/C (USA).sfc", "Onion/Roms/SFC/D (USA).sfc", "Onion/Roms/SFC/Imgs/C (USA).png"])
+
+    def test_the_variants_know_their_folder_names(self):
+        from workbench_export import exported_media
+        from workbench_platforms import BACKENDS, ONION, RETROPIE, base_backend, target_name
+
+        self.assertEqual([target_name(system, RETROPIE) for system in ("amiga500", "dos", "wswanc", "cps2", "snes")],
+                         ["amiga", "pc", "wonderswancolor", "arcade", "snes"])
+        self.assertIsNone(target_name("naomi", RETROPIE))  # RetroPie has no folder for it
+        self.assertEqual([target_name(system, ONION) for system in ("nes", "psx", "atari7800", "ngpc")],
+                         ["FC", "PS", "SEVENTYEIGHTHUNDRED", "NGP"])
+        self.assertIsNone(target_name("ports", ONION))
+        self.assertEqual((base_backend(RETROPIE), base_backend(ONION)), ("batocera", "anbernic_linux"))
+        self.assertLess(BACKENDS.index("batocera"), BACKENDS.index(RETROPIE))  # a variant under its base
+        media = {"boxart": ["b.png"], "video": ["v.mp4"]}
+        self.assertEqual(exported_media(ONION, media), ["b.png"])
+        self.assertEqual(exported_media(RETROPIE, media), ["b.png", "v.mp4"])
+
     def test_muos_knows_the_folders_and_catalogues_of_its_core_list(self):
         from workbench_export import muos_media
         from workbench_platforms import MUOS, muos_catalogue, target_name
@@ -13231,6 +13258,55 @@ class FrontendHelperFileTests(OverviewWindowBase):
         self.assertFalse(outcome.errors)
         self.assertFalse([path for path in golden.rglob("*") if path.is_file()] if golden.exists() else [])
         self.assertNotIn("easyrpg", {row.name for row in workbench_golden.golden_overview(self.roms)})
+
+    def test_a_folder_with_only_emulator_settings_holds_no_game(self):
+        """Merkliste 89: astrocde of R36Ultra holds only mame/cfg/astrocde.cfg and default.cfg."""
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "astrocde" / "mame" / "cfg").mkdir(parents=True)
+        self.write("astrocde", "mame/cfg/astrocde.cfg", b"<mameconfig/>")
+        self.write("astrocde", "mame/cfg/default.cfg", b"<mameconfig/>")
+        workbench_db.overview(self.roms, self.config)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertFalse(outcome.errors)
+        self.assertFalse((self.repository.folder / "Golden Copy" / "astrocde").exists())
+        self.assertNotIn("astrocde", {row.name for row in workbench_golden.golden_overview(self.roms)})
+
+    def test_daphne_games_go_into_the_golden_copy_with_their_roms(self):
+        """Merkliste 90: a Daphne game is a folder ace.daphne with its ROM in roms/ace.zip; the golden copy had
+        the .daphne folders but neither roms/ (no game starts) nor the gamelist.xml (0 games)."""
+        import workbench_db
+        import workbench_export
+        import workbench_golden
+
+        for game in ("ace", "lair"):
+            (self.roms / "daphne" / f"{game}.daphne").mkdir(parents=True)
+            self.write("daphne", f"{game}.daphne/{game}.dat", b"dat")
+            self.write("daphne", f"{game}.daphne/{game}.txt", b"framefile")
+        (self.roms / "daphne" / "roms").mkdir()
+        self.write("daphne", "roms/ace.zip", b"zip ace")
+        self.write("daphne", "roms/lair.zip", b"zip lair")
+        (self.roms / "daphne" / "boxart").mkdir()
+        self.write("daphne", "boxart/ace.png", b"png")
+        (self.roms / "daphne" / "gamelist.xml").write_text(
+            "<gameList><game><path>./ace.daphne</path><name>Space Ace</name><image>./boxart/ace.png</image></game>"
+            "<game><path>./lair.daphne</path><name>Dragon's Lair</name></game></gameList>", encoding="utf-8")
+        self.assertEqual(workbench_db.collection_subfolders(self.roms / "daphne"), [])
+        workbench_db.overview(self.roms, self.config)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertFalse(outcome.errors)
+        golden = self.repository.folder / "Golden Copy" / "daphne"
+        for relative in ("ace.daphne/ace.dat", "roms/ace.zip", "roms/lair.zip", "boxart/ace.png", "gamelist.xml"):
+            self.assertTrue((golden / relative).is_file(), relative)
+        rows = {row.name: row for row in workbench_golden.golden_overview(self.roms)}
+        self.assertEqual(rows["daphne"].games, 2)
+        plan = workbench_export.export_plan(self.roms, "batocera", self.config)
+        workbench_export.run_export(plan)
+        target = plan.target / "daphne"
+        for relative in ("ace.daphne/ace.dat", "roms/ace.zip", "lair.daphne/lair.txt"):
+            self.assertTrue((target / relative).is_file(), relative)
+        self.assertIn("ace.daphne", (target / "gamelist.xml").read_text(encoding="utf-8"))
 
     def test_an_empty_file_known_as_a_game_becomes_no_game_at_the_next_scan(self):
         import workbench_db
