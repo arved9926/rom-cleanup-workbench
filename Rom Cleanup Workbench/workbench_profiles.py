@@ -145,7 +145,7 @@ def profile_from_form(name: str, backend: str, platforms, year_from: str, year_t
                    year_to=years[1], genres=sorted(int(number) for number in genres),
                    max_bytes=int(size * 1024 ** 3) if size else None,
                    metadata=[name for name in PROFILE_METADATA if name in set(metadata)], min_stars=min_stars,
-                   games_dir=folders[0], esde_dir=folders[1] if backend == "anbernic_android" else None)
+                   games_dir=folders[0], esde_dir=folders[1] if backend in ("anbernic_android", "muos") else None)
 
 
 def genre_items() -> list[tuple[int, int | None]]:

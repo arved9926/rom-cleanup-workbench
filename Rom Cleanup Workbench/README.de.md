@@ -323,6 +323,7 @@ Die Liste `Profil:` über den Zeilen (oder `p`, das zum nächsten Profil weiters
 | Knulli / Batocera | `Batocera/roms` | Standard-Namen (`snes`, `megadrive`) |
 | Anbernic Linux | `Anbernic Linux/Roms` | Großbuchstaben der Stock-Firmware (`SFC`, `MD`, `PS`) |
 | Anbernic Android | `Anbernic Android/ROMs` und `Anbernic Android/ES-DE` | ES-DE-Namen (`snes`, `genesis`), die auch Daijišhō und der RGLauncher nehmen |
+| muOS | `muOS/ROMS` und `muOS/MUOS/info/catalogue` | Namen, denen muOS selbst einen Kern zuordnet (`snes`, `wsc`); Box, Vorschau, Handbuch und Beschreibung im Katalog `<System>/box`, `preview`, `manual`, `text` |
 
 - Fehlt die Golden Copy einer Plattform oder ist sie veraltet, fragt `b` zuerst: *Erst aktualisieren* (wie `F12`, danach der Export), *So exportieren* oder *Abbrechen*. Ohne jede Golden Copy gibt es nichts zu exportieren.
 - Systeme, die das Ziel nicht kennt (etwa `ps2` bei Anbernic Linux), werden ausgelassen und im Probelauf genannt, ebenso Ordner ohne erkanntes System.
