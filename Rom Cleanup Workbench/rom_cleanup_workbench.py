@@ -154,8 +154,8 @@ def has_leading_number(game: str) -> bool:
 
 
 # Evidently a list number: with a leading zero ("057 Robocop") or a separator after it ("057 - Robocop",
-# "283. Dynamite Bowl", "283_Dynamite Bowl").
-_LIST_NUMBER_RE = re.compile(r"^(?:0\d*\s|\d+\s*[-._])")
+# "283. Dynamite Bowl", "283_Dynamite Bowl"); never "3-D WorldRunner", a hyphen before a single letter.
+_LIST_NUMBER_RE = re.compile(r"^(?:0\d*\s|\d+\s*(?:[._]|-(?![^\W\d_]\b)))")
 
 
 def list_numbered(entries: list["Entry"]) -> list["Entry"]:
@@ -1253,8 +1253,11 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
         for item in facts:
             entry = _entry_from_facts(directory, item, config)
             entry.precedence = (precedence or {}).get(directory, 0)
-            if directory in unnumbered:
-                entry.game = _FILE_NUMBER_RE.sub("", entry.game, count=1)
+            if directory in unnumbered:  # only numbers of the list's width: "3-D WorldRunner" keeps its 3
+                width = unnumbered[directory] if isinstance(unnumbered, dict) else None
+                match = _FILE_NUMBER_RE.match(entry.game)
+                if match and (width is None or len(match.group().strip(" ._-")) == width):
+                    entry.game = entry.game[match.end():] or entry.game
             first = seen.setdefault(PurePosixPath(item.name).name.casefold(), (directory, item))
             if first[0] != directory and not _same_file(first[0] / first[1].name, first[1], entry.path, item):
                 # Same name, other content: in the golden copy it gets "[folder]" in its name (as merging

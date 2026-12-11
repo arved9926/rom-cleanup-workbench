@@ -1505,7 +1505,8 @@ class GoldenScreen(Screen):
     BINDINGS = [Binding("escape,q,Q,g,G", "close", show=False), Binding("o,O", "open_folder", show=False),
                 Binding("enter", "open", show=False, priority=True),
                 Binding("x,X", "lock", show=False), Binding("k,K", "unlock", show=False),
-                Binding("e,E", "edit", show=False), Binding("f1,question_mark", "show_keys", show=False)]
+                Binding("e,E", "edit", show=False), Binding("f2", "rename_file", show=False),
+                Binding("f1,question_mark", "show_keys", show=False)]
     COLUMNS = ("name", "media", "desc", "size", "rating", "players", "year")
     _FIRST_DOWN = ("media", "desc", "size", "rating", "players")  # the most or best first; name and year ascending
     FOLDER = "*folder*"  # + the folder's name: its heading row, if a platform has several
@@ -1680,6 +1681,29 @@ class GoldenScreen(Screen):
 
     def action_close(self) -> None:
         self.dismiss(self.changed)
+
+    def action_rename_file(self) -> None:
+        """F2: the name the highlighted game's file gets in the golden copy (Merkliste 94). Only planned; the
+        next F12 renames it there, the collection stays as it is. An empty name takes it back."""
+        from workbench_golden import plan_file_name
+
+        game = self.selected()
+        if game is None or self.root_folder is None:
+            return
+        title = tr("filename.title")
+
+        def named(new) -> None:
+            if new is None or new.strip() == game.file:
+                self.app.notify(tr("rename.cancelled"), timeout=3)
+                return
+            problem = plan_file_name(self.root_folder, game, new)
+            if problem:
+                self.app.show_message("info", title, problem)
+                return
+            self.app.notify(tr("filename.planned", old=game.file, new=new.strip()) if new.strip()
+                            else tr("filename.taken_back", old=game.file), timeout=4)
+
+        self.app.push_screen(NameScreen(title, tr("filename.prompt", name=game.file), game.file), named)
 
     def action_lock(self) -> None:
         self._lock(True)
