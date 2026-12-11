@@ -466,12 +466,14 @@ def _standard_folder(name: str) -> str | None:
     return None if system is None else target_name(system, BATOCERA)
 
 
-def select(root: Path, profile: Profile, only_taken: bool = False) -> Selection:
+def select(root: Path, profile: Profile, only_taken: bool = False, progress=None) -> Selection:
     """What the profile takes from the golden copy of the roms folder root (see the module's text).
     only_taken (the export): the folders of platforms the profile does not take are not read at all
-    (Merkliste 76); the profile page reads them all, for its numbers per reason."""
+    (Merkliste 76); the profile page reads them all, for its numbers per reason. progress(text, done, total)
+    counts the platform folders read (Merkliste 88)."""
+    from translations import tr
     from workbench_db import Collection, has_metadata
-    from workbench_export import _golden_info, emulator_file, exported_media
+    from workbench_export import _golden_info, emulator_file, exported_media, foreign_subfolders
     from workbench_gamelist import is_bios
     from workbench_golden import GAMELIST, MEDIA_FOLDER, golden_folder
     from workbench_platforms import release_year
@@ -491,9 +493,11 @@ def select(root: Path, profile: Profile, only_taken: bool = False) -> Selection:
                   if (standard := _standard_folder(name)) is not None}
     chosen_genres = set(profile.genres)
     choices, extra, extra_size = [], {}, {}
-    for name in sorted(sizes, key=str.casefold):
-        if only_taken and platforms and name.casefold() not in platforms:
-            continue
+    names = [name for name in sorted(sizes, key=str.casefold)
+             if not (only_taken and platforms and name.casefold() not in platforms)]
+    for number, name in enumerate(names, 1):
+        if progress:
+            progress(tr("profile.counting", platform=name, done=number, total=len(names)), number, len(names))
         own = sizes[name]
         claimed: set[str] = set()
         entries = _golden_info(golden / name) if golden is not None else []
@@ -544,8 +548,12 @@ def select(root: Path, profile: Profile, only_taken: bool = False) -> Selection:
             elif profile.min_stars and (choice.rating or 0) * 5 < profile.min_stars - 1e-6:
                 choice.reason = "rating"
             choices.append(choice)
+        # Files no entry names go along as helper files (a BIOS) or game folders (DOS), but a collection of games in
+        # a subfolder (nes/HACKS) never does: the target has no such folder (Merkliste 86, 87).
+        foreign = foreign_subfolders(golden / name) if golden is not None else set()
         rest = [relative for relative in own if relative not in claimed
-                and not relative.startswith(f"{MEDIA_FOLDER}/") and not emulator_file(relative)]
+                and not relative.startswith(f"{MEDIA_FOLDER}/") and relative.split("/", 1)[0] not in foreign
+                and not emulator_file(relative)]
         extra[name] = rest
         extra_size[name] = sum(own[relative] for relative in rest)
     selection = Selection(profile, choices, extra, extra_size)

@@ -1874,6 +1874,7 @@ class GoldenOverviewScreen(Screen):
     def choose_profile(self, index: int | None) -> None:
         """The profile at index (None: the whole golden copy): the rows show what it takes. Choosing the games
         reads every gamelist.xml of the golden copy: a red line says so meanwhile (Merkliste 28)."""
+        from workbench_export import backend_label
         from workbench_profiles import select
 
         self.profile = self.profiles[index] if index is not None and index < len(self.profiles) else None
@@ -1883,12 +1884,16 @@ class GoldenOverviewScreen(Screen):
             return
         profile = self.profile
         status = self.query_one("#status", Static)
-        status.update(Text(tr("profile.working", name=profile.name), style="bold white on #b00020"))
+        working = tr("profile.working", name=profile.name, target=backend_label(profile.backend))
+        status.update(Text(working, style="bold white on #b00020"))
         self._set_busy(True)
+
+        def counted(line: str, _done: int, _total: int) -> None:  # Merkliste 88
+            self.app.call_from_thread(status.update, Text(f"{working}   {line}", style="bold white on #b00020"))
 
         def work() -> None:
             try:
-                selection, error = select(self.root_folder, profile), None
+                selection, error = select(self.root_folder, profile, progress=counted), None
             except Exception as problem:  # the page must not stay locked, whatever happens
                 selection, error = None, str(problem) or type(problem).__name__
             self.app.call_from_thread(done, selection, error)
