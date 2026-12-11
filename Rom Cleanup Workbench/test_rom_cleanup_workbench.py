@@ -10674,6 +10674,47 @@ class CollectionSubfolderTests(OverviewWindowBase):
         (self.roms / "gbc" / "Zelda.gbc").write_bytes(b"z")
         self.assertEqual(collection_subfolders(self.roms / "gbc"), ["Featured Games"])
 
+    def test_a_subfolder_of_arcade_sets_in_a_mixed_folder_is_left_out_and_locked(self):
+        """Merkliste 91: collections/pacman holds MAME sets only. j would put them into collections, which no
+        export takes, and spreading leaves arcade sets out: the row is left out, grey, says why and where the
+        files are listed, and the list says what to do."""
+        import zipfile
+
+        import workbench_db
+        from workbench_distribute import list_file
+        from workbench_db import subfolder_label
+
+        pacman = self.roms / "collections" / "pacman"
+        pacman.mkdir(parents=True)
+        for name in ("pacman", "mspacman"):
+            with zipfile.ZipFile(pacman / f"{name}.zip", "w") as archive:
+                for chip in ("a.6e", "b.6f", "c.6h", "d.bin"):
+                    archive.writestr(chip, name * 20)
+        megaman = self.roms / "collections" / "megaman"
+        megaman.mkdir()
+        (megaman / "Mega Man (USA).nes").write_bytes(b"m1")
+        (megaman / "Mega Man 2 (USA).nes").write_bytes(b"m2")
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        row = rows["collections/pacman"]
+        self.assertTrue(row.unassignable)
+        self.assertEqual(row.state, workbench_db.OMITTED)
+        self.assertIn("assignment not possible, see Not distributed.txt", subfolder_label(row))
+        self.assertFalse(rows["collections/megaman"].unassignable)  # spreading takes it to nes
+        text = list_file(self.roms).read_text(encoding="utf-8-sig")
+        self.assertTrue(text.startswith("What to do with these files:"))
+        self.assertIn("pacman.zip", text)
+        self.assertIn("mspacman.zip", text)
+        self.assertNotIn("Mega Man", text)
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        self.assertIn("unassignable", panel.tree.item("collections/pacman", "tags"))  # grey
+        panel.tree.selection_set("collections/pacman")
+        window._merge_key()
+        self.assertIn("assignment not possible", window.status.get())
+        self.assertIsNone(window.overview_panel.rows["collections/pacman"].merged_into)
+
     def test_subfolders_are_found_and_left_out_at_first(self):
         import workbench_db
 

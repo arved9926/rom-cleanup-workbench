@@ -895,6 +895,9 @@ class OverviewScreen(Screen):
         indent = self._INDENT + (self._INDENT if below else "")
         label = self._own_label(row) if own else self._platform_label(row, below)
         cell = _padded(indent + label)
+        if getattr(row, "unassignable", False):  # its files fit no platform: grey, nothing to change (91)
+            cell.stylize("italic #8a8a8a", 1 + len(indent), len(cell.plain))
+            return cell
         if (getattr(row, "parent", None) and not getattr(row, "merged_into", None)) or row.state == "omitted":
             # a collection subfolder not integrated, a folder left out with n: yellow and italic (56, 73)
             yellow = "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
@@ -1063,6 +1066,12 @@ class OverviewScreen(Screen):
         platform = self.selected()
         if platform is None or self._waiting():
             return
+        if getattr(self.rows[platform], "unassignable", False):  # Merkliste 91
+            from workbench_distribute import list_file
+
+            self.show_status(tr("overview.unassignable_locked", folder=platform,
+                                file=list_file(self.app.collection_root)))
+            return
         if self.rows[platform].state in ("no_games", "omitted"):  # never scanned, never opened
             self.show_status(tr("overview.no_games_locked", platform=platform))
             return
@@ -1151,6 +1160,12 @@ class OverviewScreen(Screen):
         platform = self.selected()
         if platform is None or self._waiting():
             return
+        if getattr(self.rows.get(platform), "unassignable", False):
+            from workbench_distribute import list_file
+
+            self.show_status(tr("overview.unassignable_locked", folder=platform,
+                                file=list_file(self.app.collection_root)))
+            return  # Merkliste 91: nothing to change
         if self.merge_source is None and getattr(self.rows.get(platform), "parent", None):
             self.app.integrate(self, platform)  # a collection subfolder: into its platform, or left out again
             return

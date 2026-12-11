@@ -1325,6 +1325,7 @@ class OverviewPanel:
         italic.configure(slant="italic")
         self._italic = italic  # kept: Tk forgets a font nobody holds
         self.tree.tag_configure("left_out", foreground=_CHANGED_TEXT, font=italic)
+        self.tree.tag_configure("unassignable", foreground="#8a8a8a", font=italic)  # Merkliste 91: grey
         self._show_sort_arrow()
         self._fill()
         self.tree.bind("<Double-Button-1>", self._open_clicked)
@@ -1360,6 +1361,8 @@ class OverviewPanel:
 
     @staticmethod
     def _tags(row) -> tuple:
+        if getattr(row, "unassignable", False):
+            return ("unassignable",)  # its files fit no platform: grey, nothing to change (Merkliste 91)
         if getattr(row, "parent", None) and not getattr(row, "merged_into", None):
             return ("left_out",)  # a collection subfolder not integrated: yellow and italic (Merkliste 56)
         if row.state == "omitted":
@@ -1572,6 +1575,12 @@ class OverviewPanel:
     def open(self, rescan: bool = False, full: bool = False) -> None:
         folder = self.selected()
         if folder is None or (self.window._batch is not None or self.window._busy is not None):
+            return
+        if getattr(self.rows[folder], "unassignable", False):  # Merkliste 91
+            from workbench_distribute import list_file
+
+            self.window.status.set(tr("overview.unassignable_locked", folder=folder,
+                                      file=list_file(self.window.collection_root)))
             return
         if self.rows[folder].state in ("no_games", "omitted"):  # never scanned, never opened
             self.window.status.set(tr("overview.no_games_locked", platform=folder))
@@ -3796,6 +3805,11 @@ class ReviewWindow:
         folder = self.overview_panel.selected()
         if folder is None:
             return
+        if getattr(self.overview_panel.rows.get(folder), "unassignable", False):
+            from workbench_distribute import list_file
+
+            self.status.set(tr("overview.unassignable_locked", folder=folder, file=list_file(self.collection_root)))
+            return  # Merkliste 91: nothing to change
         if self._merge_source is None and getattr(self.overview_panel.rows.get(folder), "parent", None):
             self._integrate(folder)  # a collection subfolder: into its platform, or left out again
             return

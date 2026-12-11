@@ -550,6 +550,11 @@ class Collection:
             else:
                 self._db.execute("DELETE FROM stamps WHERE name = ?", ("distributed|" + folder,))
 
+    def unassignable(self) -> list[str]:
+        """The subfolders found unassignable (Merkliste 91): their files belong in the list of what is not spread."""
+        return sorted(name.split("|", 1)[1] for (name,) in self._db.execute(
+            "SELECT name FROM stamps WHERE name LIKE 'unassignable|%'"))
+
     def distributed(self) -> list[str]:
         return sorted(name.split("|", 1)[1] for (name,) in self._db.execute(
             "SELECT name FROM stamps WHERE name LIKE 'distributed|%'"))
@@ -2503,6 +2508,7 @@ class OverviewRow:
     sources: list = field(default_factory=list)  # planned: the folders that go into this one
     file_twins: list = field(default_factory=list)  # files differing only in case (QIX.zip, Qix.zip)
     golden_name: str | None = None  # planned (F2): its name in the golden copy
+    unassignable: bool = False  # a subfolder of a folder of no system whose files fit no platform (Merkliste 91)
 
     @property
     def shown_system(self) -> str | None:
@@ -2827,9 +2833,19 @@ def _subfolder_row(collection: "Collection", directory: Path, parent: OverviewRo
     # Not integrated: not scanned, but its game files counted from the listing, so that one sees what it
     # holds before j (Merkliste 57: R36Ultra sfc/GAMES with 3,406 files looked empty).
     files = row.files if target else game_file_count(stamps)
+    unassignable = False
+    if target is None and parent.system is None:
+        # pacman in collections: arcade sets only, which j would put into a folder no export takes, and spreading
+        # leaves out; left out and locked, its files in the list of what is not spread (Merkliste 91)
+        from workbench_distribute import note_unassignable, unassignable_folder
+
+        unassignable = unassignable_folder(directory)
+        note_unassignable(collection, key, unassignable)
+        if unassignable:
+            state = OMITTED
     return OverviewRow(key, state, files, last_scan=row.last_scan if target else None,
                        has_games=True, merged_into=target, parent=parent.folder,
-                       parent_merged=bool(parent.merged_into))
+                       parent_merged=bool(parent.merged_into), unassignable=unassignable)
 
 
 def subfolder_contents(root: Path, key: str, limit: int = 60) -> str:
@@ -3105,6 +3121,8 @@ def subfolder_label(row) -> str:
     from translations import tr
 
     name = shown_key(row.folder) if getattr(row, "parent_merged", False) else row.folder.rsplit("/", 1)[-1]
+    if getattr(row, "unassignable", False):
+        return f"{name}  ({tr('overview.unassignable', file=tr('distribute.list_file'))})"
     return f"{name}  → {row.merged_into}" if row.merged_into else f"{name}  ({tr('overview.subfolder_off')})"
 
 
