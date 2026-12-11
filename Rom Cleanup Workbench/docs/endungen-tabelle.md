@@ -1,6 +1,6 @@
-# Dateiendungen aller Systeme → Zielordner (Entwurf für Merkliste 68)
+# Dateiendungen aller Systeme → Zielordner
 
-Stand 2026-12-11. Zum Prüfen; noch nicht im Programm.
+Stand 2026-12-11. Diese Tabelle ist die Grundlage, nach der die Rom Cleanup Workbench gemischte Ordner (eine Sammlung vieler Systeme wie `shmups` oder `collections`) auf ihre Plattformen verteilt (Merkliste 68, im Programm seit 2026-12). Sie taugt auch ohne das Programm als Nachschlagewerk: Welche Endung gehört sicher zu welchem System, und welche teilen sich mehrere? Die Ordnernamen der Zielsysteme stehen in [zielsysteme-recherche.md](zielsysteme-recherche.md). English: [extensions-table.md](extensions-table.md).
 
 ## Quellen
 
@@ -8,7 +8,7 @@ Stand 2026-12-11. Zum Prüfen; noch nicht im Programm.
 - **ES-DE** (`workbench_extensions.py`, Merkliste 47) für Systeme, die RetroPie nicht kennt (etwa PS3, Switch, 3DS, Wii U, Xbox, viele Heimcomputer); von ihnen nur Endungen, die kein RetroPie-System nutzt, weil ES-DE je Emulator sehr breite Listen hat.
 - Regionale und technische Varianten sind zusammengefasst unter dem Ordnernamen der Golden Copy (Batocera/Knulli): `genesis`, `megadrivejp` → `megadrive`; `tg16` → `pcengine`; `famicom` → `nes`; `wonderswancolor` → `wonderswan`; `msx2` → `msx` usw.
 - Nicht verteilt werden Container und Hilfsdateien: `.zip`, `.7z`, `.gz`, `.m3u`, `.sh`, `.txt`, `.cfg`, `.png`, `.wav` (bei einer ZIP zählt die Datei darin).
-- **Bei uns**: Anzahl Spieldateien in deiner Golden Copy (Datenbank-Kopie vom 2026-12-11); ✓ = du hast diesen Ordner.
+- **Bei uns**: Anzahl Spieldateien in der Golden Copy des Autors (Stand 2026-12-11), nur als Beispiel; ✓ = dieser Ordner ist dort vorhanden.
 
 ## Teil 1: Eindeutige Endungen je System
 
@@ -44,7 +44,7 @@ Diese Endungen nutzt nur dieses eine System. Ein Spiel mit so einer Endung kann 
 | Mattel | `intellivision` | Intellivision | `.int` `.itv` |  |
 | Microsoft | `xbox` | xbox | `.xiso` |  |
 | Microsoft | `xbox360` | xbox360 | `.zar` |  |
-| Microsoft / ASCII (MSX) | `msx1` | MSX | `.mx1` `.mx2` | ✓ (deine 19 sind `.rom`) |
+| Microsoft / ASCII (MSX) | `msx1` | MSX | `.mx1` `.mx2` | ✓ (dort 19 als `.rom`) |
 | NEC | `pc88` | NEC PC-8801 | `.cmt` `.t88` |  |
 | NEC | `pc98` | NEC PC-9801 | `.98d` `.d98` `.fdd` `.fdi` `.hdd` `.hdi` `.nhd` `.thd` |  |
 | Nintendo | `3ds` | n3ds | `.3ds` `.3dsx` `.axf` `.cci` `.cxi` `.z3dsx` `.zcci` `.zcxi` |  |
@@ -75,7 +75,7 @@ Diese Endungen nutzt nur dieses eine System. Ein Spiel mit so einer Endung kann 
 | Sony | `ps2` | PlayStation 2 | `.dump` `.ima` `.z2` |  |
 | Sony | `ps3` | ps3 | `.ps3` |  |
 | Sony | `psvita` | psvita | `.psvita` |  |
-| Sony | `psx` | PlayStation | `.cbn` `.toc` `.znx` | ✓ (deine 218 sind `.pbp`/`.chd`/`.img`) |
+| Sony | `psx` | PlayStation | `.cbn` `.toc` `.znx` | ✓ (dort 218 als `.pbp`/`.chd`/`.img`) |
 | Texas Instruments | `ti99` | TI99 | `.ctg` |  |
 | Watara | `supervision` | supervision | `.sv` |  |
 | – | `adam` | adam | `.ddp` |  |
@@ -98,9 +98,9 @@ Diese Endungen nutzt nur dieses eine System. Ein Spiel mit so einer Endung kann 
 
 ## Teil 2: Endungen mehrerer Systeme
 
-Nach der Grundregel bleiben Spiele mit diesen Endungen draußen. In der Spalte „Vorschlag“ stehen Fälle, in denen die Endung zu einer Konsole von Haus aus gehört und die anderen Systeme sie nur annehmen, weil ein Emulator mehrere Systeme startet (etwa Genesis Plus GX: Master System, Game Gear, Mega Drive). Dort schlage ich vor, sie trotzdem zuzuordnen; du entscheidest.
+Nach der Grundregel bleiben Spiele mit diesen Endungen draußen. In der Spalte „Zuordnung“ stehen Fälle, in denen die Endung zu einer Konsole von Haus aus gehört und die anderen Systeme sie nur annehmen, weil ein Emulator mehrere Systeme startet (etwa Genesis Plus GX: Master System, Game Gear, Mega Drive). Diese werden trotzdem zugeordnet (siehe Entscheidungen).
 
-| Endung | Systeme | Vorschlag | Bei uns |
+| Endung | Systeme | Zuordnung | Bei uns |
 |---|---|---|---|
 | `.1dd` | adam, archimedes, electron | draußen |  |
 | `.2d` | fm7, x1 | draußen |  |
@@ -183,19 +183,12 @@ Nach der Grundregel bleiben Spiele mit diesen Endungen draußen. In der Spalte �
 
 ## Hinweise
 
-- Einige Endungen in Teil 1 sind allgemeine Dateitypen (`.hex`, `.jar`, `.lua`, `.tar`, `.voc`, `.swf`). Sie sind nur unter den Spielesystemen eindeutig; in einer gemischten Sammlung könnten sie auch etwas anderes sein. Vorschlag: nicht verteilen.
+- Einige Endungen in Teil 1 sind allgemeine Dateitypen (`.hex`, `.jar`, `.lua`, `.tar`, `.voc`, `.swf`). Sie sind nur unter den Spielesystemen eindeutig; in einer gemischten Sammlung könnten sie auch etwas anderes sein. Sie werden nicht verteilt.
 - Laserdisc/Daphne zählt zu Arcade und steht nicht in der Tabelle.
 
 ## Entscheidungen (2026-12-11)
 
 1. Teil 1 passt.
-2. Die Vorschläge aus Teil 2 werden zugeordnet.
+2. Die mit → markierten Fälle aus Teil 2 werden zugeordnet.
 3. `.bin` wird nicht zugeordnet (zu komplex und fehleranfällig); solche Spiele bleiben draußen und stehen in der Info-Datei.
 4. Das Programm darf Ordner neu anlegen, die die Golden Copy noch nicht hat (ändert Regel 6 von Merkliste 68).
-
-## Fragen an dich
-
-1. **Teil 1**: Passt die Liste? Fehlt dir ein System?
-2. **Vorschläge in Teil 2** (`.md`/`.smd` → megadrive, `.sms` → mastersystem, `.nes` → nes, `.pce` → pcengine, `.sg` → sg1000, `.col` → colecovision, `.sgx` → supergrafx, `.tzx` → zxspectrum, `.cso` → psp, `.mgt` → samcoupe, `.car` → atari800): zuordnen oder draußen lassen?
-3. **`.bin`** steht bei 19 Systemen. Nach der Grundregel draußen; bei dir liegen 300 in atari2600 und 311 in megadrive. Größe als Hilfe (Atari 2600 bis 32 KB, Mega Drive ab 128 KB) oder ganz draußen?
-4. **Ordner, die du nicht hast**: Ein Spiel geht nach Regel 6 nur in einen Ordner, den deine Golden Copy hat. Soll das Programm stattdessen einen neuen Ordner anlegen dürfen (etwa `wonderswan` aus einer gemischten Sammlung)?
