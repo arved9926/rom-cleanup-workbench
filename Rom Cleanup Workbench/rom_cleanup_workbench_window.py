@@ -887,6 +887,27 @@ class GoldenGamesPanel:
             self.show()
         self.window.status.set(tr("golden.locked" if locked else "golden.unlocked", name=game.name))
 
+    def rename_file(self) -> None:
+        """F2: the name the chosen game's file gets in the golden copy (Merkliste 94). Only planned; the next F12
+        renames it there, the collection stays as it is. An empty name takes it back."""
+        from workbench_golden import plan_file_name
+
+        game = self.selected()
+        if game is None:
+            return
+        title = tr("filename.title")
+        ok, new = self.window.ask("question", title, tr("filename.prompt", name=game.file),
+                                  (("dialog.ok", True), ("settings.cancel", False)), True, text=game.file)
+        if not ok or new is None or new.strip() == game.file:
+            self.window.status.set(tr("rename.cancelled"))
+            return
+        problem = plan_file_name(self.window.collection_root, game, new)
+        if problem:
+            messagebox.showinfo(title, problem, parent=self.window.root)
+            return
+        self.window.status.set(tr("filename.planned", old=game.file, new=new.strip()) if new.strip()
+                               else tr("filename.taken_back", old=game.file))
+
     def _double_click(self, event) -> str | None:
         if self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
             self.open()
@@ -4056,6 +4077,9 @@ class ReviewWindow:
         Only planned; an empty name takes it back. The collection is not changed."""
         from workbench_db import plan_name
 
+        if self._golden_games_page():  # a game of the golden copy: the name of its file there (Merkliste 94)
+            self.info_panel.rename_file()
+            return
         if not self._overview_keys_work() or self._batch is not None:
             return
         old = self.overview_panel.selected()

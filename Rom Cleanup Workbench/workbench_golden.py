@@ -254,18 +254,63 @@ def _without_initial(relative: str) -> str:
     return "/".join(parts[1:]) if len(parts) > 1 and _INDEX_FOLDER_RE.match(parts[0]) else relative
 
 
-def consecutive_numbers(names) -> bool:
-    """Whether the files are numbered in sequence (001 - X, 002 - Y ... as in a "top 100" folder): at least
-    three files, most of them with a number in front, the numbers without gaps. "1943 - The Battle of Midway"
-    among translated games is no such list: its number stays."""
+LIST_MINIMUM = 15  # Merkliste 92: so many numbered files at least, else the numbers may be titles (1942, 1943)
+LIST_COVERAGE = 0.9  # the numbers fill at least this share of their range; now and then one may be missing
+
+
+def list_number_width(names) -> int | None:
+    """The width of the list numbers of a folder (3 for 001 ... 500), None if its numbers are no list
+    (Merkliste 92): at least LIST_MINIMUM games with a number of that width in front, no number twice, the
+    numbers filling at least LIST_COVERAGE of their range (R36Ultra nes: 497 of 1 to 500). Numbers of another
+    width stay: "3-D WorldRunner", "1942". Files of one game (Title.cue, Title.bin) count once."""
     from rom_cleanup_workbench import _FILE_NUMBER_RE
 
-    names = list(names)
-    numbers = sorted({int(match.group().strip(" ._-")) for name in names
-                      if (match := _FILE_NUMBER_RE.match(name)) and match.group().strip(" ._-").isdigit()})
-    numbered = sum(1 for name in names if _FILE_NUMBER_RE.match(name))
-    return (len(numbers) >= 3 and numbered * 10 >= len(names) * 8
-            and numbers[-1] - numbers[0] + 1 == len(numbers))
+    by_width: dict[int, dict[int, set]] = {}
+    for name in names:
+        match = _FILE_NUMBER_RE.match(PurePosixPath(name).name)
+        digits = match.group().strip(" ._-") if match else ""
+        if digits.isdigit():
+            stem = PurePosixPath(name).name.split(".")[0].casefold()
+            by_width.setdefault(len(digits), {}).setdefault(int(digits), set()).add(stem)
+    for width, numbers in sorted(by_width.items(), key=lambda item: -len(item[1])):
+        if len(numbers) < LIST_MINIMUM or any(len(stems) > 1 for stems in numbers.values()):
+            continue
+        if len(numbers) >= LIST_COVERAGE * (max(numbers) - min(numbers) + 1):
+            return width
+    return None
+
+
+def consecutive_numbers(names) -> bool:
+    """Whether the folder's files carry list numbers (see list_number_width)."""
+    return list_number_width(names) is not None
+
+
+def strip_list_number(name: str, width: int | None) -> str:
+    """name without its list number of that width in front ("116 Battletoads.nes" -> "Battletoads.nes")."""
+    from rom_cleanup_workbench import _FILE_NUMBER_RE
+
+    match = _FILE_NUMBER_RE.match(name) if width else None
+    if match is None or len(match.group().strip(" ._-")) != width or not match.group().strip(" ._-").isdigit():
+        return name
+    return name[match.end():] or name
+
+
+def name_without_number(title: str | None, rom: str) -> str | None:
+    """A game's name without the number in front that its file in the golden copy does not have (Merkliste 93):
+    "001 Super Mario Bros" for Super Mario Bros.nes -> "Super Mario Bros". A number the file has too stays
+    ("1943 - The Battle of Midway" for 1943 - The Battle of Midway.zip), and so does one that belongs to the
+    title ("1943: The Battle of Midway")."""
+    from rom_cleanup_workbench import _FILE_NUMBER_RE
+
+    match = _FILE_NUMBER_RE.match(title or "")
+    if match is None:
+        return title
+    digits = match.group().strip(" ._-")
+    rest = title[match.end():]
+    file_number = re.match(r"\d+", PurePosixPath(rom).name)
+    if not digits.isdigit() or not rest or rest[0] in ":-" or (file_number and file_number.group() == digits):
+        return title
+    return rest
 
 
 def _folder_setting(relative: str, stems) -> bool:
@@ -322,7 +367,7 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
     """The kept game files of one folder under name, with the planned renames. results may be those of a
     planned merge (several folders): only folder's own files are taken here. titles: rom -> its name in the
     gamelist.xml, for files named only with a number (Merkliste 60)."""
-    from rom_cleanup_workbench import _FILE_NUMBER_RE, marked_paths, rename_plan
+    from rom_cleanup_workbench import marked_paths, rename_plan
     from workbench_db import _same_content, folder_path
     from workbench_gamelist import is_side_file
 
@@ -334,11 +379,22 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         stems = {name.casefold() for relative in files if PurePosixPath(relative).suffix.casefold() != ".cfg"
                  for name in (PurePosixPath(relative).stem, PurePosixPath(relative).name)}  # x.cfg, x.zip.cfg
         files = [relative for relative in files if not _folder_setting(relative, stems)]
-    if "/" in folder:  # a collection subfolder: its numbers go only if they count through (top100)
-        strip = consecutive_numbers(relative for relative in files if "/" not in relative)
-        renames = {_key(directory / relative): _FILE_NUMBER_RE.sub("", relative, count=1)
-                   for relative in files if strip and "/" not in relative and _FILE_NUMBER_RE.match(relative)}
     from workbench_enrich import is_arcade_folder
+
+    # List numbers go, in a subfolder (top100) as in a platform folder (R36Ultra nes: 001 ... 500), Merkliste 92;
+    # never in an arcade folder, where a number is a set's name (1942.zip).
+    width = None if is_arcade_folder(name) else list_number_width(
+        relative for relative in files if "/" not in relative)
+    if "/" in folder:  # a collection subfolder: only its list numbers go, no other number (# PT-BR #/1943 - ...)
+        renames = {}
+    if width:
+        for relative in files:
+            stripped = strip_list_number(relative, width) if "/" not in relative else relative
+            if stripped != relative:
+                renames[_key(directory / relative)] = stripped
+    for relative, renamed in planned_file_names(root, folder).items():  # by hand, F2 (Merkliste 94): wins
+        if relative in files:
+            renames[_key(directory / relative)] = PurePosixPath(renamed).name
 
     # In arcade folders a number is the set's name (1942.zip): MAME finds the game by it.
     numbered = {} if is_arcade_folder(name) or not titles else numbered_renames(files, titles)
@@ -487,6 +543,8 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
         if (item.get("created") and "name" not in (item.get("edited") or set())
                 and entry.get("name") == title_of(original) and rom != original):
             entry["name"] = title_of(rom)  # a name made from the file follows its new name: 0010 Title -> Title
+        elif "name" not in (item.get("edited") or set()):
+            entry["name"] = name_without_number(entry.get("name"), rom)  # 001 Super Mario Bros (Merkliste 93)
         media = {category: [(folder, path) for path in paths]
                  for category, paths in (item.get("media") or {}).items()}
         for other, marked in (heirs or {}).get((folder, own), []):
@@ -1402,6 +1460,48 @@ def lock_game(root: Path, game: GoldenGame, locked: bool) -> bool:
     elif not locked and game.reason == "locked":
         game.reason = None  # what the profile says about it shows when the page is opened again
     return True
+
+
+FILE_NAME_STAMP = "filename|"  # + folder|rom of the collection: the file name planned by hand (Merkliste 94)
+
+
+def planned_file_names(root: Path, folder: str) -> dict[str, str]:
+    """The file names planned by hand for files of a folder of the collection: rom -> new name."""
+    from workbench_db import Collection
+
+    prefix = f"{FILE_NAME_STAMP}{folder}|"
+    with Collection(root) as collection:
+        rows = collection._db.execute("SELECT name, stamp FROM stamps WHERE name LIKE 'filename|%'").fetchall()
+    return {name[len(prefix):]: stamp for name, stamp in rows if name.startswith(prefix)}
+
+
+def plan_file_name(root: Path, game: GoldenGame, new: str) -> str | None:
+    """F2 on a game of the golden copy (Merkliste 94): the name its file gets there, without or with its
+    extension ("Captain Saver" for 210 Captain Saver.nes). Only planned, in the database; the next F12 renames
+    it in the golden copy, the collection stays as it is. An empty name takes it back. Returns a problem, or
+    None. A name another file of the folder has already is refused."""
+    from translations import tr
+    from workbench_db import Collection
+
+    suffix = PurePosixPath(game.file).suffix
+    stem = safe_file_name(new.strip())
+    if stem.casefold().endswith(suffix.casefold()) and suffix:
+        stem = stem[: -len(suffix)].rstrip(". ")
+    key = f"{FILE_NAME_STAMP}{game.source_folder}|{game.source_rom}"
+    with Collection(root) as collection:
+        if not stem:
+            with collection._db:
+                collection._db.execute("DELETE FROM stamps WHERE name = ?", (key,))
+            return None
+        name = str(PurePosixPath(game.file).with_name(stem + suffix))
+        if name.casefold() != game.file.casefold():
+            taken = {path.casefold() for path in collection.golden_files()}
+            planned = {stamp.casefold() for other, stamp in collection._db.execute(
+                "SELECT name, stamp FROM stamps WHERE name LIKE 'filename|%'") if other != key}
+            if f"{game.folder}/{name}".casefold() in taken or name.casefold() in planned:
+                return tr("filename.taken", name=name)
+        collection.set_stamp(key, name)
+    return None
 
 
 def golden_game_info(root: Path, game: GoldenGame) -> dict | None:

@@ -2157,12 +2157,16 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
     saves the checksums and the overview's numbers (on the first folder, the one that receives)."""
     from rom_cleanup_workbench import decide_parts
 
-    from workbench_golden import consecutive_numbers
+    from workbench_golden import list_number_width
 
-    unnumbered = {directory for directory, facts in parts  # an integrated "top 100": its numbers are no names
-                  if "/" in collection.key(directory) and consecutive_numbers(item.name for item in facts)}
     folders = [collection.key(directory) for directory, _facts in parts]
     from workbench_enrich import is_arcade_folder
+
+    # A folder numbered through (top100, R36Ultra nes: 001 ... 500): its list numbers are no part of the names,
+    # gaps allowed (Merkliste 92); directory -> the width of its numbers. Never in arcade folders (1942.zip).
+    unnumbered = {} if is_arcade_folder(folders[0]) else {
+        directory: width for directory, facts in parts
+        if (width := list_number_width(item.name for item in facts if "/" not in item.name))}
 
     titles, not_games = None, set()  # arcade sets of the same name are clones and parents, no regions of one game
     if not is_arcade_folder(folders[0]):

@@ -10728,6 +10728,7 @@ class CollectionSubfolderTests(OverviewWindowBase):
         before = CollectionSnapshot(self.roms)
         self.assertEqual(self.golden(), ["Contra (Japan).nes"])
         assert_collection_unchanged(self, before)
+    @mock.patch("workbench_golden.LIST_MINIMUM", 3)  # a top 3 here; a real list needs 15 (Merkliste 92)
     def test_j_integrates_and_a_numbering_that_counts_through_goes(self):
         import workbench_db
 
@@ -10759,6 +10760,7 @@ class CollectionSubfolderTests(OverviewWindowBase):
             collection.set_apart("famicom", True)  # it would join nes by itself again
         self.assertEqual(self.rows()["famicom/top100"].merged_into, "famicom")
 
+    @mock.patch("workbench_golden.LIST_MINIMUM", 2)  # a short list here; a real one needs 15 (Merkliste 92)
     def test_other_kinds_and_folders_by_initial_join_flat_side_folders_stay_out(self):
         import workbench_db
 
@@ -10825,11 +10827,91 @@ class CollectionSubfolderTests(OverviewWindowBase):
                          ["Adventure Island 2 [Featured Games].gb", "Adventure Island 2.gb", "Tetris.gb"])
 
     def test_consecutive_numbers(self):
+        """Merkliste 92: at least 15 numbered games, no number twice, 90 % of the range; gaps allowed."""
         import workbench_golden
 
-        self.assertTrue(workbench_golden.consecutive_numbers(["001 - A.zip", "002 - B.zip", "003 - C.zip"]))
+        listed = [f"{number:03d} Game {number}.nes" for number in range(1, 21)]
+        self.assertEqual(workbench_golden.list_number_width(listed), 3)
+        gaps = [name for name in listed if not name.startswith(("007", "013"))]  # 18 of 20: 90 %
+        self.assertEqual(workbench_golden.list_number_width(gaps + ["3-D Block (A).nes", "3-D Block (B).nes",
+                                                                    "1942 (Japan).nes", "Contra.nes"]), 3)
+        self.assertIsNone(workbench_golden.list_number_width(listed[:14]))  # too few: they may be titles
+        self.assertIsNone(workbench_golden.list_number_width(gaps[:-2] + ["020 Game.nes"]))  # 17 of 20: below 90 %
+        self.assertIsNone(workbench_golden.list_number_width(listed + ["005 Other Game.nes"]))  # 005 twice
+        self.assertEqual(workbench_golden.list_number_width(listed + ["005 Game 5.sav", "005 Game 5.cue"]), 3)
+        self.assertFalse(workbench_golden.consecutive_numbers(["001 - A.zip", "002 - B.zip", "003 - C.zip"]))
         self.assertFalse(workbench_golden.consecutive_numbers(["1943 - A.zip", "B.zip", "C.zip"]))
-        self.assertFalse(workbench_golden.consecutive_numbers(["001 - A.zip", "005 - B.zip", "009 - C.zip"]))
+        self.assertEqual(workbench_golden.strip_list_number("116 Battletoads.nes", 3), "Battletoads.nes")
+        self.assertEqual(workbench_golden.strip_list_number("3-D WorldRunner.nes", 3), "3-D WorldRunner.nes")
+        self.assertEqual(workbench_golden.strip_list_number("1942 (Japan).nes", 3), "1942 (Japan).nes")
+
+    def test_a_platform_folder_numbered_through_loses_its_numbers(self):
+        """Merkliste 92/93: R36Ultra nes, 001 ... 500 among unnumbered games, now and then a number missing.
+        The files lose their numbers in the golden copy, and so do the names in its gamelist.xml."""
+        import workbench_golden
+
+        (self.roms / "famicom").rename(self.roms / "nes")
+        numbers = [number for number in range(1, 21) if number != 17]
+        for number in numbers:
+            self.write("nes", f"{number:03d} Game {number}.nes", f"game{number}".encode())
+        self.write("nes", "3-D WorldRunner (USA).nes", b"3d")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./001 Game 1.nes</path><name>001 Game 1</name></game>"
+            "<game><path>./3-D WorldRunner (USA).nes</path><name>3-D WorldRunner</name></game></gameList>",
+            encoding="utf-8")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(outcome.errors, [])
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        names = {path.name for path in golden.iterdir() if path.suffix == ".nes"}
+        self.assertIn("Game 1.nes", names)
+        self.assertIn("Game 20.nes", names)
+        self.assertIn("3-D WorldRunner (USA).nes", names)
+        self.assertFalse([name for name in names if name[:3].isdigit()])
+        text = (golden / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<name>Game 1</name>", text)
+        self.assertNotIn("001 Game 1", text)
+        self.assertIn("<name>3-D WorldRunner</name>", text)
+
+    def test_a_number_the_file_does_not_have_goes_from_the_name(self):
+        """Merkliste 93: "001 Super Mario Bros" for Super Mario Bros.nes; a number the file has too stays."""
+        from workbench_golden import name_without_number
+
+        self.assertEqual(name_without_number("001 Super Mario Bros", "Super Mario Bros.nes"), "Super Mario Bros")
+        self.assertEqual(name_without_number("210 Captain Saver", "210 Captain Saver.nes"), "210 Captain Saver")
+        self.assertEqual(name_without_number("1943 - The Battle", "1943 - The Battle (U).nes"), "1943 - The Battle")
+        self.assertEqual(name_without_number("1942", "1942 (Japan).nes"), "1942")
+        self.assertEqual(name_without_number("Contra", "Contra.nes"), "Contra")
+
+    def test_f2_plans_the_name_of_a_file_in_the_golden_copy(self):
+        """Merkliste 94: F2 on a game of the golden copy plans its file's name; the next F12 renames it there, the
+        collection stays as it is. A name the folder has already is refused; an empty one takes it back."""
+        import workbench_golden
+
+        (self.roms / "famicom").rename(self.roms / "nes")
+        self.write("nes", "210 Captain Saver.nes", b"saver")
+        self.write("nes", "Contra (USA).nes", b"contra")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        before = CollectionSnapshot(self.roms)
+        games = {game.file: game for game in workbench_golden.golden_page(self.roms, "nes").games}
+        saver = games["210 Captain Saver.nes"]
+        self.assertIsNotNone(workbench_golden.plan_file_name(self.roms, saver, "Contra (USA)"))  # taken
+        self.assertIsNone(workbench_golden.plan_file_name(self.roms, saver, "Captain Saver"))
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(outcome.errors, [])
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        self.assertEqual(sorted(path.name for path in golden.iterdir() if path.suffix == ".nes"),
+                         ["Captain Saver.nes", "Contra (USA).nes"])
+        assert_collection_unchanged(self, before)
+        self.assertIsNone(workbench_golden.plan_file_name(self.roms, saver, ""))  # taken back
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(sorted(path.name for path in golden.iterdir() if path.suffix == ".nes"),
+                         ["210 Captain Saver.nes", "Contra (USA).nes"])
 
     def test_a_subfolder_of_a_merged_platform_names_its_platform(self):
         """Merkliste 49: sfc goes into snes; sfc/Featured Games and snes/Featured Games both stand under snes."""

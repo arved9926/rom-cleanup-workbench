@@ -51,7 +51,7 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
     zoom = [(tr("keys.zoom_key"), "keys.font_size")] if window else []
     if context == GAME:
         sections = [
-            ("keys.section.game", [("e", "keys.edit_game_here"), ("Enter", "keys.close_game_view"),
+            ("keys.section.game", [("e", "keys.edit_game_here"), ("F2", "keys.rename_file"), ("Enter", "keys.close_game_view"),
                                    ("g", "keys.close_report"), (f"q  {esc}", "keys.back_to_list"),
                                    *zoom, ("F1  ?", "keys.this_overview")]),
         ]
