@@ -1279,7 +1279,7 @@ class OverviewPanel:
                              ("overview.scan", self.scan),
                              ("overview.scan_all", window.scan_all), ("overview.merge", window._merge_key),
                              ("overview.rename", window._rename_key),
-                             ("overview.enrich", window._enrich_key), ("overview.sources", window._sources_key),
+                             ("overview.sources", window._sources_key),
                              ("golden.view_button", window._view_golden),
                              ("golden.button", window.confirm_delete),
                              ("export.button", window._export_key)):
@@ -1658,7 +1658,7 @@ class ReviewWindow:
         self._batch = None  # the running scan of all platforms: (queue, cancel flag)
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
         self._case_hints: set[Path] = set()  # roms folders whose hint on case twins was shown in this run
-        self._choosing_donor = False  # i in the overview: the folder choice picks the other collection
+        self._choosing_source = False  # Collections... > Add: the folder choice picks the collection to include
         self._choosing_repository = None  # a roms folder without one: the folder choice picks its game repository
         self._wait_note = None  # the yellow line of _overview_key_waits
         self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
@@ -1881,12 +1881,12 @@ class ReviewWindow:
         panel.tree.focus_set()
 
     def folder_chosen(self, folder: Path) -> None:
-        donor, repository_for = self._choosing_donor, self._choosing_repository
+        source, repository_for = self._choosing_source, self._choosing_repository
         self.close_folder_panel()
         if repository_for is not None:
             self.create_repository(folder, repository_for, getattr(self, "_repository_name", None))
-        elif donor:
-            self.enrich_from(folder)
+        elif source:
+            self.add_source(folder)
         else:
             self.open_folder(folder)
 
@@ -2150,7 +2150,7 @@ class ReviewWindow:
             return
         self.folder_panel.frame.destroy()
         self.folder_panel = None
-        self._choosing_donor = False
+        self._choosing_source = False
         self._choosing_repository = None
         self._hide_panel()
         if self.review is None and self._analysis is None and self.collection_root is not None:
@@ -2469,7 +2469,7 @@ class ReviewWindow:
             "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
             "n": self._no_games_key, "g": self._g_key, "o": self._open_golden_folder, "p": self._p_key,
             "e": self._edit_key, "z": self.toggle_compact,
-            "j": self._merge_key, "i": self._enrich_key, "t": self._system_key, "v": self._normalize_key,
+            "j": self._merge_key, "t": self._system_key, "v": self._normalize_key,
             "b": self._export_key,
         }
         waiting = set("adhnjitvbr")  # the overview's keys: they wait for work in the background, with a note
@@ -3728,79 +3728,6 @@ class ReviewWindow:
                 tr("golden.comparing", done=done, total=total), done, total)), planned,
             banner=tr("golden.patience"))
 
-    def _enrich_key(self) -> None:
-        """i or Enrich... in the overview: choose the other roms folder, then the dry run asks."""
-        if not self._overview_keys_work() or self._batch is not None:
-            return
-        self.close_overview()
-        self._choosing_donor = True
-        panel = self.folder_panel = FolderPanel(self, self.collection_root.parent)
-        self._show_panel(panel.frame)
-        self.status.set(tr("enrich.choose"))
-        panel.tree.focus_set()
-
-    def enrich_from(self, donor: Path) -> None:
-        """The dry run, one question with its result, then the enrichment. Enriched from this donor before:
-        first the offer to discard what it gave."""
-        from workbench_enrich import apply_enrich, discard_enrichment, enrich_plan, enriched_from
-
-        root = self.collection_root
-        if root is None or self.overview_panel is None:
-            return
-        try:
-            config = self.config_loader()
-        except (OSError, ValueError) as error:
-            messagebox.showerror(tr("enrich.title"), str(error), parent=self.root)
-            return
-        games, media = enriched_from(root, donor)
-        if games or media:
-            answer = self.ask("question", tr("enrich.title"),  # no text field: the answer alone
-                              tr("enrich.again", donor=donor, games=games, media=media),
-                              (("enrich.again_run", "run"), ("enrich.discard", "discard"),
-                               ("settings.cancel", None)), "run")
-            if answer is None:
-                return
-            if answer == "discard":
-                games, media = discard_enrichment(root, donor)
-                self.show_overview()
-                self.status.set(tr("enrich.discarded", games=games, media=media))
-                return
-
-        def planned(plan, error) -> None:
-            self.status.set("")
-            if error is not None:
-                messagebox.showerror(tr("enrich.title"), error, parent=self.root)
-                return
-            if not plan.games():
-                messagebox.showinfo(tr("enrich.title"),
-                                    tr("enrich.nothing") + "\n\n" + plan.message().split("\n\n", 1)[-1],
-                                    parent=self.root)
-                return
-            if not messagebox.askyesno(tr("enrich.title"), plan.message(), default="no", parent=self.root):
-                return
-            self._overview_rows = None  # every platform may change: the overview is computed anew
-            self._in_background(lambda report: apply_enrich(plan, lambda done, total: report(
-                tr("enrich.progress", done=done, total=total), done, total)), enriched, writing=True,
-                banner=tr("enrich.patience"))
-
-        def enriched(outcome, error) -> None:
-            if error is not None:
-                self.had_errors = True
-                messagebox.showerror(tr("enrich.title"), error, parent=self.root)
-                self.show_overview()
-                return
-            if outcome.errors:
-                self.had_errors = True
-                messagebox.showwarning(tr("enrich.title"), outcome.message(), parent=self.root)
-            else:
-                messagebox.showinfo(tr("enrich.title"), outcome.message(), parent=self.root)
-            self.show_overview()
-            self.status.set(outcome.message().split("\n")[0])
-
-        self._in_background(lambda report: enrich_plan(root, donor, config, lambda platform, done, total, phase: report(
-            tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned,
-            banner=tr("enrich.patience"))
-
     def _merge_key(self) -> None:
         """j or Merge... in the overview: first on the platform to merge, then on the target."""
         if not self._overview_keys_work() or self._batch is not None:
@@ -4048,9 +3975,7 @@ class ReviewWindow:
     def _sources_key(self) -> None:
         """Collections... in the overview (Merkliste 50): includes another roms folder in the own collection,
         only in the database, or takes one out again. Its folders are only read."""
-        from tkinter import filedialog
-
-        from workbench_db import METADATA, Collection, listed_sources
+        from workbench_db import Collection, listed_sources
 
         if not self._overview_keys_work() or self._batch is not None:
             return
@@ -4060,45 +3985,70 @@ class ReviewWindow:
         buttons = [("sources.add", "add")] + ([("sources.remove", "remove")] if sources else [])
         choice = self.ask("question", title, tr("sources.intro", list=listed), [*buttons, ("settings.cancel", None)],
                           "add")
-        if choice == "add":
-            chosen = filedialog.askdirectory(parent=self.root, initialdir=str(self.collection_root.parent),
-                                             mustexist=True, title=title)
-            if not chosen:
-                return
-            folder = Path(chosen)
-            ok, name = self.ask("question", title, tr("sources.name_prompt", folder=folder),
-                                (("dialog.ok", True), ("settings.cancel", False)), True, text=folder.name)
-            if not ok:
-                return
-            kind = self.ask("question", title, tr("sources.kind_prompt", name=(name or "").strip()),
-                            (("sources.kind_whole", "whole"), ("sources.kind_metadata", METADATA),
-                             ("settings.cancel", None)), "whole")
-            if kind is None:
-                return
-            try:
-                with Collection(self.collection_root) as collection:
-                    collection.add_source(name, folder, kind)
-            except ValueError as error:
-                messagebox.showinfo(title, str(error), parent=self.root)
-                return
-            self.show_overview()
-            self.status.set(tr("sources.added_metadata" if kind == METADATA else "sources.added", name=name.strip()))
+        if choice == "add":  # the program's own folder choice, as everywhere (Merkliste 67)
+            self.close_overview()
+            self._choosing_source = True
+            panel = self.folder_panel = FolderPanel(self, self.collection_root.parent)
+            self._show_panel(panel.frame)
+            self.status.set(tr("sources.choose"))
+            panel.tree.focus_set()
         elif choice == "remove":
-            ok, name = self.ask("question", title, tr("sources.remove_prompt"),
-                                (("dialog.ok", True), ("settings.cancel", False)), True, text=sources[0][0])
-            name = (name or "").strip()
-            if not ok or not name:
+            self.remove_source([name for name, _folder in sources])
+
+    def add_source(self, folder: Path) -> None:
+        """The folder chosen for Collections... > Add: its short name and kind, then it is included."""
+        from workbench_db import METADATA, Collection
+
+        title = tr("sources.title")
+        ok, name = self.ask("question", title, tr("sources.name_prompt", folder=folder),
+                            (("dialog.ok", True), ("settings.cancel", False)), True, text=folder.name)
+        if not ok:
+            return
+        kind = self.ask("question", title, tr("sources.kind_prompt", name=(name or "").strip()),
+                        (("sources.kind_whole", "whole"), ("sources.kind_metadata", METADATA),
+                         ("settings.cancel", None)), "whole")
+        if kind is None:
+            return
+        try:
+            with Collection(self.collection_root) as collection:
+                collection.add_source(name, folder, kind)
+        except ValueError as error:
+            messagebox.showinfo(title, str(error), parent=self.root)
+            return
+        self.show_overview()
+        self.status.set(tr("sources.added_metadata" if kind == METADATA else "sources.added", name=name.strip()))
+
+    def remove_source(self, names: list[str]) -> None:
+        """Collections... > Remove: one for its information and media asks whether what it filled stays
+        (Merkliste 69)."""
+        from workbench_db import Collection
+
+        title = tr("sources.title")
+        ok, name = self.ask("question", title, tr("sources.remove_prompt"),
+                            (("dialog.ok", True), ("settings.cancel", False)), True, text=names[0])
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        if name not in names:
+            messagebox.showinfo(title, tr("sources.unknown", name=name), parent=self.root)
+            return
+        with Collection(self.collection_root) as collection:
+            donor = name in dict(collection.donors())
+        if donor:
+            keep = self.ask("warning", title, tr("sources.remove_donor", name=name),
+                            (("sources.remove_keep", True), ("sources.remove_take_back", False),
+                             ("settings.cancel", None)), True)
+            if keep is None:
                 return
-            if name not in dict(sources):
-                messagebox.showinfo(title, tr("sources.unknown", name=name), parent=self.root)
-                return
+        else:
+            keep = False
             if not self.ask("warning", title, tr("sources.remove_confirm", name=name),
                             (("sources.remove", True), ("settings.cancel", False)), False):
                 return
-            with Collection(self.collection_root) as collection:
-                count = collection.remove_source(name)
-            self.show_overview()
-            self.status.set(tr("sources.removed", name=name, count=count))
+        with Collection(self.collection_root) as collection:
+            count = collection.remove_source(name, keep=keep)
+        self.show_overview()
+        self.status.set(tr("sources.removed_kept" if keep else "sources.removed", name=name, count=count))
 
     def merge_platforms(self, source: str, target: str) -> None:
         """j on the target: plans that source goes into target in the golden copy; both are analysed as one

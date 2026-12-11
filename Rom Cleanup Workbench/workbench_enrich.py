@@ -639,6 +639,33 @@ def enrich_from_donors(root: Path, config, progress=None) -> list[tuple[str, int
     return done
 
 
+WITHIN = "within"  # the stamp of the arcade folders among themselves
+
+
+def enrich_within(root: Path, config, progress=None) -> int:
+    """F12 lets the own arcade folders fill each other (Merkliste 21, by itself since Merkliste 69), where
+    their files or information changed since the last time. Only the database changes. Returns the games
+    that got something."""
+    from workbench_db import Collection
+
+    def stamp() -> str:
+        with Collection(root) as collection:
+            folders = [folder for (folder,) in collection._db.execute("SELECT folder FROM platforms")
+                       if is_arcade_folder(folder)]
+            return collection.files_stamp() + "|" + collection.info_stamp(folders)
+
+    now = stamp()
+    with Collection(root) as collection:
+        if collection.stamp(WITHIN) == now:
+            return 0
+    plan = _plan_within(Path(root), config, None if progress is None else (
+        lambda platform, number, total, _phase: progress(platform, number, total)))
+    games = apply_enrich(plan).games if plan.games() else 0
+    with Collection(root) as collection:
+        collection.set_stamp(WITHIN, stamp())
+    return games
+
+
 def enriched_from(root: Path, donor: Path) -> tuple[int, int]:
     """What an earlier enrichment from donor left in the database: (games with its fields, its media)."""
     from workbench_db import Collection
