@@ -853,6 +853,7 @@ class OverviewScreen(Screen):
 
         totals = overview_totals(rows, self._NUMBERS)
         texts = {"platform": [tr("overview.total")] + [self._INDENT + self._platform_label(row) for row in rows]
+                 + [self._INDENT * 2 + self._own_label(row) for row in rows]
                  + [label for label, _rows in group_rows(rows)]}
         for index, column in enumerate((*self._NUMBERS, "last_scan", "state", "golden")):
             texts[column] = [self._row_texts(row)[index] for row in rows]
@@ -861,28 +862,41 @@ class OverviewScreen(Screen):
         return {column: max(cell_len(text) for text in [tr(f"overview.{column}"), *values]) + 2
                 for column, values in texts.items()}
 
-    @staticmethod
-    def _platform_label(row) -> str:
-        """The folder's name; the system it holds after an arrow where the name is another (SFC → snes);
-        a star for own settings."""
+    def _platform_label(self, row, below: bool = True) -> str:
+        """A heading row: the platform's name in the golden copy (Merkliste 72). A row below it: the folder's
+        name; the system it holds after an arrow where the name is another (SFC → snes); a star for own
+        settings."""
         if getattr(row, "parent", None):
             from workbench_db import subfolder_label
 
             return subfolder_label(row)
-        from workbench_db import shown_key
+        from workbench_db import platform_heading, shown_key
 
+        if not below and row.folder in self.rows and not self.rows[row.folder].merged_into:
+            return platform_heading(row)
         system = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
         return shown_key(row.folder) + (f"  → {system}" if system else "") + (" *" if row.has_own_config else "")
 
-    def _platform_cell(self, row, below: bool = False) -> Text:
-        """The platform cell: the system after the arrow in gray; a folder that goes into another one step
-        further in, below that one."""
+    def _own_label(self, row) -> str:
+        from workbench_db import own_folder_label
+
+        return own_folder_label(row, self.root_folder)
+
+    def _platform_cell(self, row, below: bool = False, own: bool = False) -> Text:
+        """The platform cell: a heading with the platform's name; below it its own folder (own) and the
+        folders that go into it, one step further in, the system after the arrow in gray."""
         indent = self._INDENT + (self._INDENT if below else "")
-        cell = _padded(indent + self._platform_label(row))
-        if getattr(row, "parent", None) and not getattr(row, "merged_into", None):
-            # a collection subfolder not integrated: yellow and italic (Merkliste 56)
+        label = self._own_label(row) if own else self._platform_label(row, below)
+        cell = _padded(indent + label)
+        if (getattr(row, "parent", None) and not getattr(row, "merged_into", None)) or row.state == "omitted":
+            # a collection subfolder not integrated, a folder left out with n: yellow and italic (56, 73)
             yellow = "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
             cell.stylize(f"italic {yellow}", 1 + len(indent), len(cell.plain))
+            return cell
+        if own or not below:
+            arrow = label.rfind("  → ") if own else -1
+            if arrow >= 0:
+                cell.stylize("#888888", 1 + len(indent) + arrow, len(cell.plain))
             return cell
         system = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
         if system:
@@ -922,9 +936,15 @@ class OverviewScreen(Screen):
             keys.append(self.MAKER + label)
             for row in rows:
                 self._group_of[row.folder] = (label, self.MAKER + label)
+                from workbench_db import OWN_ROW, rows_below
+
+                # Every platform a heading with its folders below, the own one first (Merkliste 72).
                 table.add_row(self._platform_cell(row), *self._cells(row), key=row.folder)
                 keys.append(row.folder)
-                from workbench_db import rows_below
+                self._group_of[OWN_ROW + row.folder] = (label, self.MAKER + label)
+                table.add_row(self._platform_cell(row, below=True, own=True), *(_padded("") for _ in self._cells(row)),
+                              key=OWN_ROW + row.folder)
+                keys.append(OWN_ROW + row.folder)
 
                 for below in rows_below(row, self.rows):  # folders that go into it, collection subfolders
                     self._group_of[below.folder] = (label, self.MAKER + label)
@@ -1005,7 +1025,9 @@ class OverviewScreen(Screen):
         table = self.query_one("#overview-table", DataTable)
         if not table.row_count:
             return None
-        key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+        from workbench_db import own_row_folder
+
+        key = own_row_folder(table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value)
         return key if key in self.rows else None
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -1128,6 +1150,10 @@ class OverviewScreen(Screen):
         if self.merge_source is None:
             if getattr(self.rows.get(platform), "merged_into", None):
                 self.app.unmerge_platform(self, platform)
+                return
+            row = self.rows.get(platform)
+            if row is not None and row.system is None and not row.golden_name:
+                self.app.distribute(self, platform)  # a mixed folder is spread (Merkliste 68), another merged
                 return
             self.merge_source = platform
             self.show_status(tr("merge.choose_target", source=platform))
@@ -3793,6 +3819,49 @@ class WorkbenchApp(App):
         self._in_background(screen, lambda report: integrate_subfolder(root, folder, lambda done, total: report(
             tr("subfolder.scanning", folder=folder, done=done, total=total), done, total)), done,
             banner=tr("subfolder.patience", folder=folder) if joining else None)
+
+    def distribute(self, screen: OverviewScreen, folder: str) -> None:
+        """j on a folder of no known system: a mixed folder (Merkliste 68) is spread over the platforms after a
+        question with what goes where and what stays out, a spread one taken back; any other folder is the
+        first of a merge, as always."""
+        from workbench_distribute import check, question, spread, take_back
+
+        root = self.collection_root
+
+        def show(message: str) -> None:
+            if self.screen is screen:
+                self.pop_screen()
+            self._show_overview(message, select=folder)
+
+        def checked(result, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                self.show_message("error", tr("distribute.title"), str(error))
+                return
+            state, found = result
+            if state is None:
+                screen.merge_source = folder
+                screen.show_status(tr("merge.choose_target", source=folder))
+                return
+            if state == "distributed":
+                def answered(yes) -> None:
+                    if yes:
+                        take_back(root, folder)
+                        show(tr("distribute.taken_back", folder=folder))
+
+                self.ask("question", tr("distribute.title"), tr("distribute.take_back", folder=folder),
+                         then=answered)
+                return
+
+            def answered(yes) -> None:
+                if yes:
+                    count, out, path = spread(root, folder)
+                    show(tr("distribute.done", folder=folder, count=count, out=out, file=path))
+
+            self.ask("question", tr("distribute.title"), question(root, folder, found), then=answered)
+
+        self._in_background(screen, lambda report: (report(tr("distribute.checking", folder=folder), 0, 0),
+                                                    check(root, folder))[1], checked)
 
     def unmerge_platform(self, screen: OverviewScreen, source: str) -> None:
         from workbench_db import unplan_merge

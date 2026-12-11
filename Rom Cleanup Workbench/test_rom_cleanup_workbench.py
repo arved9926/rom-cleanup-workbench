@@ -7863,6 +7863,175 @@ class GameViewTerminalTests(OverviewTerminalBase):
             self.assertEqual([column.key.value for column in table.ordered_columns], ["file", "size", "note"])
 
 
+class MixedFolderTests(OverviewWindowBase):
+    """Merkliste 68: a folder with games of several platforms (Retropie32: shmups) is spread over the
+    platforms of the golden copy after j and a question; what stays out is listed in a file."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("nes", "Zelda (USA).nes", b"zel-usa")
+        (self.roms / "shmups").mkdir()
+        self.write("shmups", "Contra (USA).nes", b"contra")
+        self.write("shmups", "R-Type (Japan).pce", b"rtype")
+        self.write("shmups", "Thing (USA).bin", b"thing")
+        self.write("shmups", "Stuff (USA).chd", b"stuff")
+        self.write("shmups", "Contra (USA).srm", b"save")  # no game: in no count
+        with zipfile.ZipFile(self.roms / "shmups" / "Gradius (Japan).zip", "w") as archive:
+            archive.writestr("Gradius (Japan).pce", b"gradius")
+        with zipfile.ZipFile(self.roms / "shmups" / "4dwarrio.zip", "w") as archive:
+            for name in ("4d.u1", "4d.u2", "4d.bin"):
+                archive.writestr(name, name.encode())
+        (self.roms / "shmups" / "megaman").mkdir()
+        self.write("shmups/megaman", "Mega Man (USA).nes", b"megaman")
+        (self.roms / "shmups" / "snap").mkdir()
+        self.write("shmups/snap", "Contra (USA).nes", b"no game: a media folder")
+        (self.roms / "shmups" / "fba").mkdir()
+        with zipfile.ZipFile(self.roms / "shmups" / "fba" / "1942.zip", "w") as archive:
+            archive.writestr("a.rom", b"1942")
+
+    def rows(self):
+        import workbench_db
+
+        return {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+
+    def test_retropies_start_scripts_are_no_games_and_stay_out(self):
+        """Merkliste 74: amiga/+Start Amiberry.sh (59 bytes) starts the emulator without a game."""
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "amiga").mkdir()
+        self.write("amiga", "+Start Amiberry.sh", b"#!/bin/bash\n/opt/retropie/emulators/amiberry/amiberry.sh")
+        self.write("amiga", "+Start UAE4Arm.sh", b"#!/bin/bash\nuae4arm")
+        self.write("amiga", "Turrican (Europe).adf", b"turrican")
+        workbench_db.scan_all(self.roms)
+        self.assertEqual(self.rows()["amiga"].files, 1)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        golden = workbench_golden.golden_folder(self.roms)
+        self.assertEqual(sorted(path.name for path in (golden / "amiga500").iterdir() if path.name != "gamelist.xml"),
+                         ["Turrican (Europe).adf"])
+
+    def test_what_a_mixed_folder_holds(self):
+        import workbench_distribute
+
+        found = workbench_distribute.distribution(self.roms / "shmups")
+        self.assertEqual({platform: sorted(names) for platform, names in found.platforms.items()}, {
+            "nes": ["Contra (USA).nes", "megaman/Mega Man (USA).nes"],
+            "pcengine": ["Gradius (Japan).zip", "R-Type (Japan).pce"],
+            "fbneo": ["fba/1942.zip"]})  # a subfolder named after an emulator gives its sets to it
+        self.assertEqual(sorted(found.out), [("4dwarrio.zip", "arcade", ""), ("Stuff (USA).chd", "cd", ""),
+                                             ("Thing (USA).bin", "bin", "")])
+        self.assertFalse(workbench_distribute.is_mixed(self.roms / "nes", "nes"))  # a known system: never
+
+    def test_j_asks_with_the_numbers_and_spreads(self):
+        import workbench_db
+        import workbench_golden
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.tree.selection_set("shmups")
+        import rom_cleanup_workbench_window as wm
+
+        with mock.patch.object(wm.messagebox, "askyesno", return_value=True) as asked:
+            window._merge_key()
+            self.finish(window)
+        question = asked.call_args.args[1]
+        self.assertIn("5 game(s) can go to their platforms: nes 2, pcengine 2, fbneo 1.", question)
+        self.assertIn("3 file(s) stay out: ", question)
+        self.assertIn("arcade set 1", question)
+        listed = workbench_distribute_list(self.roms)
+        self.assertIn(str(listed), question)
+        self.assertIn("is spread over 3 platform(s)", window.status.get())
+        text = listed.read_text(encoding="utf-8-sig")
+        self.assertIn(f"{self.roms / 'shmups' / '4dwarrio.zip'}\tarcade set\t", text)
+        self.assertIn(f"{self.roms / 'shmups' / 'Thing (USA).bin'}\t.bin (many systems)\t", text)
+        rows = self.rows()
+        self.assertEqual(rows["shmups"].state, "omitted")  # the folder itself is left out
+        self.assertEqual(rows["shmups [nes]"].merged_into, "nes")
+        self.assertEqual(rows["shmups [pcengine]"].golden_name, "pcengine")  # no folder yet: it becomes one
+        self.assertEqual(rows["shmups [fbneo]"].golden_name, "fbneo")
+        workbench_db.scan_all(self.roms)
+        before = CollectionSnapshot(self.roms)
+        plan = workbench_golden.golden_plan(self.roms, self.config)
+        self.assertEqual(workbench_golden.run_golden(plan).errors, [])
+        assert_collection_unchanged(self, before)
+        golden = workbench_golden.golden_folder(self.roms)
+        self.assertEqual(sorted(path.relative_to(golden).as_posix() for path in golden.rglob("*")
+                                if path.is_file() and path.name != "gamelist.xml"),
+                         ["fbneo/1942.zip", "nes/Contra (USA).nes", "nes/Mega Man (USA).nes", "nes/Zelda (USA).nes",
+                          "pcengine/Gradius (Japan).zip", "pcengine/R-Type (Japan).pce"])
+
+    def test_j_on_a_spread_folder_takes_it_back(self):
+        import workbench_distribute
+
+        workbench_distribute.spread(self.roms, "shmups")
+        self.assertTrue(workbench_distribute.list_file(self.roms).is_file())
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.hide_empty.set(False)
+        window.overview_panel._fill()
+        self.assertIn("left_out", window.overview_panel.tree.item("shmups", "tags"))
+        window.overview_panel.tree.selection_set("shmups")
+        import rom_cleanup_workbench_window as wm
+
+        with mock.patch.object(wm.messagebox, "askyesno", return_value=True) as asked:
+            window._merge_key()
+            self.finish(window)
+        self.assertIn("Take that back?", asked.call_args.args[1])
+        self.assertEqual(window.status.get(), "shmups is no longer spread over the platforms.")
+        rows = self.rows()
+        self.assertEqual(rows["shmups"].state, "not_scanned")  # its state from before
+        self.assertNotIn("shmups [nes]", rows)
+        self.assertFalse(workbench_distribute.list_file(self.roms).exists())
+
+    def test_no_answers_no_and_nothing_changes(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.tree.selection_set("shmups")
+        import rom_cleanup_workbench_window as wm
+
+        with mock.patch.object(wm.messagebox, "askyesno", return_value=False):
+            window._merge_key()
+            self.finish(window)
+        self.assertNotIn("shmups [nes]", self.rows())
+        self.assertNotEqual(self.rows()["shmups"].state, "omitted")
+
+    def test_j_on_a_folder_of_no_known_system_without_games_of_the_table_merges_as_always(self):
+        (self.roms / "my games").mkdir()
+        self.write("my games", "Something (USA).xyz", b"x")
+        self.write("my games", "Other (USA).xyz", b"y")
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.tree.selection_set("my games")
+        window._merge_key()
+        self.finish(window)
+        self.assertEqual(window.status.get(), translations.tr("merge.choose_target", source="my games"))
+
+
+def workbench_distribute_list(root):
+    import workbench_distribute
+
+    return workbench_distribute.list_file(root)
+
+
+class MixedFolderTerminalTests(OverviewTerminalBase):
+    async def test_j_in_the_terminal_spreads_a_mixed_folder(self):
+        (self.roms / "shmups").mkdir()
+        (self.roms / "shmups" / "Contra (USA).nes").write_bytes(b"contra")
+        (self.roms / "shmups" / "R-Type (Japan).pce").write_bytes(b"rtype")
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            table = app.screen.query_one("#overview-table")
+            table.move_cursor(row=table.get_row_index("shmups"))
+            await pilot.press("j")
+            await self.settle(app, pilot)
+            self.assertTrue(app.question_open())
+            self.assertIn("2 game(s) can go to their platforms", str(app.screen.query_one("#question-text").render()))
+            await pilot.press("left", "enter")  # yes
+            await self.settle(app, pilot)
+            self.assertIn("shmups [nes]", self.overview_rows(app))
+
+
 class MergePlatformsTests(OverviewWindowBase):
     """j in the overview: a planned merge. Nothing moves; both folders are analysed as one platform and
     land in one folder of the golden copy."""
@@ -8136,7 +8305,9 @@ class RenamePlatformTests(OverviewWindowBase):
         self.assertEqual(ask.call_args.args[2], "Name of my games in the golden copy (empty: its own name):")
         self.assertEqual(window.status.get(),
                          "my games is called handheld in the golden copy. The folder in the collection keeps its name.")
-        self.assertEqual(window.overview_panel.tree.item("my games", "text"), "my games  → handheld")
+        self.assertEqual(window.overview_panel.tree.item("my games", "text"), "handheld")  # heading (72)
+        self.assertEqual(window.overview_panel.tree.item("*own*my games", "text"),
+                         f"{self.roms.name}: my games  → handheld")
         self.assertTrue((self.roms / "my games").is_dir())
         window.overview_panel.tree.selection_set("nes")
         with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
@@ -9464,7 +9635,8 @@ class SystemOfPlatformTests(OverviewWindowBase):
         with mock.patch.object(window, "ask", return_value=(True, "megadrive")) as ask:
             window._system_key()
         self.assertIn("Which system does my games hold? Now: not known.", ask.call_args.args[2])
-        self.assertEqual(panel.tree.item("my games", "text"), "my games  \u2192 megadrive")
+        self.assertEqual(panel.tree.item("my games", "text"), "megadrive")  # the heading (Merkliste 72)
+        self.assertEqual(panel.tree.item("*own*my games", "text"), f"{self.roms.name}: my games  \u2192 megadrive")
         self.assertEqual(window.status.get(), "my games holds megadrive, assigned by hand.")
         with mock.patch.object(window, "ask", return_value=(True, "xyz")), \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
@@ -10576,6 +10748,18 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertIsNotNone(window.overview_panel)  # nothing opened, nothing integrated
         self.assertIsNone(self.rows()["famicom/top100"].merged_into)
 
+    def test_a_folder_left_out_with_n_is_yellow_and_italic_in_the_window(self):
+        import workbench_db
+
+        workbench_db.toggle_no_games(self.roms, "famicom", self.config)
+        workbench_db.toggle_no_games(self.roms, "famicom", self.config)  # second n: left out
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.overview_panel.hide_empty.set(False)
+        window.overview_panel._fill()
+        self.assertEqual(self.rows()["famicom"].state, "omitted")
+        self.assertIn("left_out", window.overview_panel.tree.item("famicom", "tags"))  # Merkliste 73
+
     def test_j_in_the_window_on_a_subfolder(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
@@ -10609,6 +10793,21 @@ class CollectionSubfolderTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertTrue(app.question_open())
             self.assertIn("001 - A (USA).nes", str(app.screen.query_one("#question-text").render()))
+
+    async def test_a_folder_left_out_with_n_is_yellow_and_italic_in_the_terminal(self):
+        import workbench_db
+
+        for _ in range(2):  # the second n: left out (Merkliste 73)
+            workbench_db.toggle_no_games(self.roms, "nes", self.config)
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            from textual.widgets import Checkbox
+
+            app.screen.query_one("#overview-hide", Checkbox).value = False
+            await self.settle(app, pilot)
+            cell = app.screen.query_one("#overview-table").get_row("nes")[0]
+            self.assertTrue(any("italic" in str(span.style) for span in cell.spans))
 
     async def test_j_in_the_terminal_on_a_subfolder(self):
         sub = self.roms / "nes" / "top100"
@@ -11518,6 +11717,8 @@ class GoldenCopyTests(OverviewWindowBase):
         window.review.demote(result, result.keep[0])  # x: in the database at once (Merkliste 62)
         self.assertEqual(window.review.moved_count(), 1)
         self.assertEqual(window.review.unsaved_moves(), 0)
+        import rom_cleanup_workbench_window as wm
+
         with mock.patch.object(wm.messagebox, "askyesno", return_value=False) as ask:
             window.show_overview()
         ask.assert_not_called()
@@ -11530,6 +11731,8 @@ class GoldenCopyTests(OverviewWindowBase):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         self.assertEqual(window.overview_panel.tree.item("nes", "values")[-1], "missing")
+        import rom_cleanup_workbench_window as wm
+
         with mock.patch.object(wm.messagebox, "askyesno", return_value=True) as ask, \
                 mock.patch.object(wm.messagebox, "showinfo") as info:
             window.confirm_delete()  # F12 in the overview
@@ -11540,6 +11743,8 @@ class GoldenCopyTests(OverviewWindowBase):
         self.assertEqual(window.overview_panel.tree.item("nes", "values")[-1], "current")
         window.open_platform("nes")
         self.wait(window)
+        import rom_cleanup_workbench_window as wm
+
         with mock.patch.object(wm.messagebox, "askyesno", return_value=True) as ask, \
                 mock.patch.object(wm.messagebox, "showinfo") as info:
             window.confirm_delete()  # F12 in the list: up to date already

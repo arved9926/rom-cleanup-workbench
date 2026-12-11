@@ -188,8 +188,12 @@ def _game_files(directory: Path) -> list[str]:
     from workbench_db import collection_subfolders
     from workbench_export import _game_files as game_files
 
-    if _walks is not None and str(directory) in _walks:
-        return list(_walks[str(directory)])
+    from workbench_distribute import files_of, walk_key
+
+    if _walks is not None and walk_key(directory) in _walks:
+        return list(_walks[walk_key(directory)])
+    if getattr(directory, "platform", None):
+        return files_of(directory)  # a mixed folder's files of one platform (Merkliste 68)
     return game_files(directory, skip=set(collection_subfolders(directory)))
 
 
@@ -198,13 +202,16 @@ def _read_walks(directories) -> dict[str, list[str]]:
     not on Python, and one after the other they took some 25 s of an F12 on the NAS."""
     from concurrent.futures import ThreadPoolExecutor
 
-    directories = sorted({str(directory) for directory in directories})
+    from workbench_distribute import walk_key
 
-    def walk(directory: str):
+    directories = sorted({walk_key(directory): directory for directory in directories}.items())
+
+    def walk(pair):
+        key, directory = pair
         try:
-            return directory, _game_files(Path(directory))
+            return key, _game_files(directory)
         except OSError:
-            return directory, None
+            return key, None
 
     with ThreadPoolExecutor(max_workers=_THREADS) as pool:
         return {directory: files for directory, files in pool.map(walk, directories) if files is not None}
@@ -330,6 +337,8 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         if _key(directory / relative) in marked:
             continue
         destination = _without_initial(relative) if "/" in folder else relative
+        if getattr(directory, "platform", None):
+            destination = PurePosixPath(relative).name  # megaman/Mega Man.nes: into nes itself (Merkliste 68)
         if _key(directory / relative) in renames:
             destination = str(PurePosixPath(destination).with_name(renames[_key(directory / relative)]))
         owner = taken.get(f"{name}/{destination}".casefold())

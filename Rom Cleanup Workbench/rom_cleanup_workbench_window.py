@@ -1355,6 +1355,8 @@ class OverviewPanel:
     def _tags(row) -> tuple:
         if getattr(row, "parent", None) and not getattr(row, "merged_into", None):
             return ("left_out",)  # a collection subfolder not integrated: yellow and italic (Merkliste 56)
+        if row.state == "omitted":
+            return ("left_out",)  # left out with n: yellow and italic as well (Merkliste 73)
         return ("changed",) if row.state == "changed" else ()
 
     def _fill(self) -> None:
@@ -1373,9 +1375,15 @@ class OverviewPanel:
             self.tree.insert("", "end", group, text=label, values=self._sums(rows), tags=("maker",), open=True)
             for row in rows:
                 self._group_of[row.folder] = group
-                self.tree.insert(group, "end", row.folder, text=self._label(row), values=self._values(row),
+                from workbench_db import OWN_ROW, own_folder_label, platform_heading, rows_below
+
+                # Every platform a heading with its folders below, the own one first (Merkliste 72).
+                self.tree.insert(group, "end", row.folder, text=platform_heading(row), values=self._values(row),
                                  tags=self._tags(row), open=True)
-                from workbench_db import rows_below
+                self._group_of[OWN_ROW + row.folder] = group
+                self.tree.insert(row.folder, "end", OWN_ROW + row.folder,
+                                 text=own_folder_label(row, self.window.collection_root),
+                                 values=("",) * len(self._COLUMNS), tags=self._tags(row))
 
                 for below in rows_below(row, self.rows):  # folders that go into it, collection subfolders
                     self._group_of[below.folder] = group
@@ -1447,7 +1455,13 @@ class OverviewPanel:
             return
         self.rows[row.folder] = row
         if self.tree.exists(row.folder):
-            self.tree.item(row.folder, text=self._label(row), values=self._values(row), tags=self._tags(row))
+            from workbench_db import OWN_ROW, platform_heading
+
+            heading = self.tree.exists(OWN_ROW + row.folder)  # a platform's heading (Merkliste 72)
+            self.tree.item(row.folder, text=platform_heading(row) if heading else self._label(row),
+                           values=self._values(row), tags=self._tags(row))
+            if heading:
+                self.tree.item(OWN_ROW + row.folder, tags=self._tags(row))
             group = self._group_of.get(row.folder)
             if group is not None and self.tree.exists(group):
                 self.tree.item(group, values=self._sums([self.rows[folder] for folder in self.tree.get_children(group)]))
@@ -1461,6 +1475,9 @@ class OverviewPanel:
 
         texts["#0"] = [tr("overview.platform"), tr("overview.total")] + [label for label, _rows in group_rows(rows)]
         indent = [" " * 6 + self._label(row) + " *" for row in rows]  # a platform sits one step in
+        from workbench_db import own_folder_label
+
+        indent += [" " * 10 + own_folder_label(row, self.window.collection_root) for row in rows]  # Merkliste 72
         texts["files"].append(_count(999999))
         for column in ("games", "marked", "removed", "orphaned"):
             texts[column].append(_count(99999))
@@ -1514,16 +1531,21 @@ class OverviewPanel:
     def shown(self) -> tuple:
         """The platforms in the order shown (without the manufacturers' headings; a folder that goes into
         another right after that one), then line and total."""
-        def below(item):
-            return (item, *(child for child in self.tree.get_children(item)))
+        from workbench_db import OWN_ROW
+
+        def below(item):  # the row of the platform's own folder is no platform of its own (Merkliste 72)
+            return (item, *(child for child in self.tree.get_children(item) if not child.startswith(OWN_ROW)))
 
         return tuple(shown for top in self.tree.get_children()
                      for item in (self.tree.get_children(top) if top.startswith(self._MAKER) else (top,))
                      for shown in below(item))
 
     def selected(self) -> str | None:
+        from workbench_db import own_row_folder
+
         selection = self.tree.selection() if self.tree.get_children() else ()
-        return selection[0] if selection and selection[0] in self.rows else None
+        folder = own_row_folder(selection[0]) if selection else None
+        return folder if folder in self.rows else None
 
     def select(self, folder: str) -> None:
         """Highlights the platform, if it is shown (a renamed one, say)."""
@@ -3748,11 +3770,50 @@ class ReviewWindow:
                 self.overview_panel.select(folder)
                 self.status.set(tr("merge.taken_back", source=folder, target=target))
                 return
+            if row is not None and row.system is None and not row.golden_name:
+                self._distribute(folder)  # a mixed folder is spread (Merkliste 68), any other one merged
+                return
             self._merge_source = folder
             self.status.set(tr("merge.choose_target", source=folder))
             return
         source, self._merge_source = self._merge_source, None
         self.merge_platforms(source, folder)
+
+    def _distribute(self, folder: str) -> None:
+        """j on a folder of no known system: a mixed folder (Merkliste 68) is spread over the platforms after a
+        question with what goes where and what stays out, a spread one taken back; any other folder is the
+        first of a merge, as always. Looking into its ZIPs takes a moment on a NAS: in the background."""
+        from workbench_distribute import check, question, spread, take_back
+
+        root = self.collection_root
+
+        def checked(result, error) -> None:
+            if error is not None:
+                self.had_errors = True
+                messagebox.showerror(tr("distribute.title"), str(error), parent=self.root)
+                return
+            state, found = result
+            if state is None:
+                self._merge_source = folder
+                self.status.set(tr("merge.choose_target", source=folder))
+                return
+            if state == "distributed":
+                if messagebox.askyesno(tr("distribute.title"), tr("distribute.take_back", folder=folder),
+                                       parent=self.root):
+                    take_back(root, folder)
+                    self.show_overview()
+                    self.overview_panel.select(folder)
+                    self.status.set(tr("distribute.taken_back", folder=folder))
+                return
+            if not messagebox.askyesno(tr("distribute.title"), question(root, folder, found), parent=self.root):
+                return
+            count, out, path = spread(root, folder)
+            self.show_overview()
+            self.overview_panel.select(folder)
+            self.status.set(tr("distribute.done", folder=folder, count=count, out=out, file=path))
+
+        self._in_background(lambda report: (report(tr("distribute.checking", folder=folder), 0, 0),
+                                            check(root, folder))[1], checked)
 
     def _integrate(self, folder: str) -> None:
         """j on a collection subfolder: it goes into its platform and is scanned (in the background), or it is
