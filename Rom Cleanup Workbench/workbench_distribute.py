@@ -248,6 +248,29 @@ def is_mixed(directory: Path, key: str) -> bool:
     return bool(distribution(directory).platforms)
 
 
+def unassignable_folder(directory: Path) -> bool:
+    """A subfolder whose files fit no platform (collections/pacman: arcade sets only), Merkliste 91: none goes
+    to a platform, and some stay out for a reason (arcade set, CD image, .bin ...)."""
+    try:
+        found = distribution(Path(directory))
+    except OSError:
+        return False
+    return not found.platforms and bool(found.out)
+
+
+def note_unassignable(collection, key: str, unassignable: bool) -> None:
+    """Keeps in the database which subfolders are unassignable; when that changes, the list is written anew."""
+    name = "unassignable|" + key
+    if (collection.stamp(name) is not None) == unassignable:
+        return
+    with collection._db:
+        if unassignable:
+            collection._db.execute("INSERT OR REPLACE INTO stamps (name, stamp) VALUES (?, '1')", (name,))
+        else:
+            collection._db.execute("DELETE FROM stamps WHERE name = ?", (name,))
+    _write_all(collection.root, collection)
+
+
 def list_file(root: Path) -> Path:
     """Where the files that stay out are listed: in the game repository, named in the program's language."""
     from translations import tr
@@ -263,7 +286,7 @@ def write_list(root: Path, entries) -> Path:
 
     path = list_file(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [tr("distribute.list_heading")]
+    lines = [*tr("distribute.list_explanation").split("\n"), "", tr("distribute.list_heading")]
     for full, reason, platform in sorted(entries, key=lambda entry: str(entry[0]).casefold()):
         lines.append(f"{full}\t{tr('distribute.reason.' + reason)}\t{platform}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
@@ -328,18 +351,23 @@ def take_back(root: Path, key: str) -> None:
     _write_all(root)
 
 
-def _write_all(root: Path) -> Path:
-    """The list of what stays out of every spread folder; none spread: the list goes."""
+def _write_all(root: Path, collection=None) -> Path:
+    """The list of what stays out of every spread folder and of every unassignable subfolder (Merkliste 91);
+    none of either: the list goes. collection: one open already (the overview's)."""
     from workbench_db import Collection, folder_path
 
-    with Collection(root) as collection:
-        keys = collection.distributed()
+    if collection is None:
+        with Collection(root) as opened:
+            keys = opened.distributed() + opened.unassignable()
+    else:
+        keys = collection.distributed() + collection.unassignable()
     entries = []
     for key in keys:
         directory = folder_path(root, key)
         if directory.is_dir():
             entries += [(Path(directory) / name, reason, platform)
                         for name, reason, platform in distribution(directory).out]
+    entries = list({str(entry[0]).casefold(): entry for entry in entries}.values())  # pacman in a spread folder too
     if not keys:
         path = list_file(root)
         path.unlink(missing_ok=True)
