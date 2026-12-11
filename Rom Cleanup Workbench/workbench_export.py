@@ -281,7 +281,7 @@ def _unchanged(source: Path, target: Path) -> bool:
 def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], list[str]]:
     """The platform folders of the golden copy with their systems, and the platform folders of the collection
     whose golden copy is missing or out of date."""
-    from workbench_db import NO_GAMES_STATES, golden_target, overview
+    from workbench_db import NO_GAMES_STATES, golden_target, overview, plain_name
     from workbench_golden import GOLDEN_MISSING, GOLDEN_OUTDATED
     from workbench_platforms import system_of
 
@@ -294,8 +294,10 @@ def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], 
             outdated.append(row.folder)
         system = row.system
         if system is None and not row.has_games:
-            system = system_of(row.folder)  # only game folders (DOS, ScummVM): recognized by the name
-        platforms.setdefault(golden_target(row), system)
+            system = system_of(plain_name(row.folder))  # only game folders (DOS, ScummVM): recognized by the name
+        target = golden_target(row)
+        if platforms.get(target) is None:  # an empty folder of an included collection must not hide the system
+            platforms[target] = system
     return sorted(platforms.items(), key=lambda item: item[0].casefold()), outdated
 
 
