@@ -1111,6 +1111,9 @@ def kept_path(repository_folder: Path, path: str) -> Path:
     return Path(repository_folder) / DONOR_MEDIA_FOLDER / source.relative_to(source.anchor)
 
 
+KEEP_BLOCK = 500  # kept media written to the database at a time; a stop repeats at most one block
+
+
 def _keep_donor_media(plan: GoldenPlan, collection, outcome: GoldenOutcome, progress=None) -> None:
     """After the golden copy: every medium enriching took from another collection is copied into the game
     repository, so that the other collection may go (Merkliste 66). The golden copy keeps its files; the
@@ -1119,7 +1122,11 @@ def _keep_donor_media(plan: GoldenPlan, collection, outcome: GoldenOutcome, prog
 
     total = len(plan.to_keep)
     left = TimeLeft(total)
+    pending = 0
     for done, path in enumerate(plan.to_keep, 1):
+        if pending >= KEEP_BLOCK:
+            collection._db.commit()  # in blocks: the database often lies on the network drive (Merkliste 71)
+            pending = 0
         if progress:
             progress(tr("golden.keeping", done=done, total=total) + left.text(), done, total)
         left.add(1)
@@ -1134,10 +1141,11 @@ def _keep_donor_media(plan: GoldenPlan, collection, outcome: GoldenOutcome, prog
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
             continue
-        with collection._db:
-            collection.keep_donor_medium(path, str(kept.absolute()), _source_key(plan.root, source),
-                                         _source_key(plan.root, kept.absolute()))
+        collection.keep_donor_medium(path, str(kept.absolute()), _source_key(plan.root, source),
+                                     _source_key(plan.root, kept.absolute()))
+        pending += 1
         outcome.kept += 1
+    collection._db.commit()
 
 
 def _remove_empty_folders(folder: Path, golden: Path) -> None:

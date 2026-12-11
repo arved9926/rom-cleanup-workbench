@@ -347,6 +347,7 @@ MEDIA_EXTENSIONS = frozenset({
     ".pdf", ".cbz", ".cbr",
 })
 _SEPARATORS = "-._"
+_LANGUAGE = re.compile(r"_\([a-z]{2}(?:[-,][a-z]{2})*\)$", re.IGNORECASE)  # Skraper's manual language (Merkliste 70)
 _SKIPPED_FOLDERS = {".rom_cleanup_workbench"}
 
 
@@ -466,6 +467,9 @@ def find_media(directory: Path, rom_names, known_paths=(), root: Path | None = N
             roms, category = None, None
             if folder_category is not None:  # 1. a folder per category
                 roms = exact.get(stem) or stems.get(stem.casefold())
+                if not roms and _LANGUAGE.search(stem):  # a scraper's manual: "Contra (USA)_(us).pdf"
+                    stem = _LANGUAGE.sub("", stem)
+                    roms = exact.get(stem) or stems.get(stem.casefold())
                 category = folder_category
             if not roms:  # 2. name, separator, category
                 roms, category = _by_ending(stem, stems)
