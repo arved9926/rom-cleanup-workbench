@@ -9872,6 +9872,23 @@ class ExportTests(OverviewWindowBase):
             platforms, _outdated = workbench_export.golden_platforms(self.roms, self.config)
         self.assertEqual(platforms, [("naomi", "naomi")])
 
+    def test_a_subfolder_the_target_does_not_know_stays_out(self):
+        """Merkliste 87: nes/HACKS has no entry in the gamelist.xml and no place on the target: it stays out
+        and the plan names it."""
+        import workbench_export
+
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        (golden / "HACKS").mkdir()
+        (golden / "HACKS" / "Hack One.nes").write_bytes(b"h1")
+        (golden / "HACKS" / "Hack Two.nes").write_bytes(b"h2")
+        plan = self.plan("batocera")
+        self.assertEqual(plan.foreign_subfolders, {"nes/HACKS": 2})
+        self.assertIn("nes/HACKS", plan.message())
+        workbench_export.run_export(plan)
+        folder = self.targets / "Batocera" / "roms" / "nes"
+        self.assertTrue((folder / "A (USA).nes").is_file())
+        self.assertFalse((folder / "HACKS").exists())
+
     def test_emulator_files_stay_out_and_the_device_s_own_stay(self):
         """Merkliste 82: a save game, NVRAM or a core's settings never go into an export; Merkliste 48: the
         device's own one is never overwritten, nor removed by a profile's export."""
@@ -10617,6 +10634,18 @@ class CollectionSubfolderTests(OverviewWindowBase):
         real = {"kind": "game", "name": "Own Name", "created": False}
         workbench_golden._fill_from_twin(real, twin)
         self.assertEqual(real["name"], "Own Name")  # a real entry keeps its own
+
+    def test_save_games_do_not_make_a_game_folder_of_a_collection(self):
+        """Merkliste 86: gbc/Featured Games (Pokemon .srm, .rtc) and nes/HACKS (one .srm) were taken for game
+        folders and went into the golden copy unasked."""
+        from workbench_db import collection_subfolders
+
+        featured = self.roms / "gbc" / "Featured Games"
+        featured.mkdir(parents=True)
+        for name in ("Pokemon Gold.gbc", "Pokemon Gold.srm", "Pokemon Gold.rtc", "Tetris DX.gbc"):
+            (featured / name).write_bytes(b"x")
+        (self.roms / "gbc" / "Zelda.gbc").write_bytes(b"z")
+        self.assertEqual(collection_subfolders(self.roms / "gbc"), ["Featured Games"])
 
     def test_subfolders_are_found_and_left_out_at_first(self):
         import workbench_db
@@ -12521,7 +12550,7 @@ class ProfilePageTests(GoldenViewTests):
         seen = {}
         real = window._wait_for
 
-        def wait_for(work):  # looks at the page while the profile's games are chosen
+        def wait_for(work, _tick=None):  # looks at the page while the profile's games are chosen
             window._waiting = True
             seen["busy"] = window._golden_busy()
             seen["grey"] = [widget.instate(["disabled"]) for widget in panel.controls]
@@ -12724,7 +12753,7 @@ class ProfilePageTests(GoldenViewTests):
 
         with mock.patch.object(window, "_show_banner", side_effect=banner):
             window.choose_profile(0)
-        self.assertEqual([text for text, _label in shown], ["Profile Snes: choosing the games of the golden copy ..."])
+        self.assertEqual([text for text, _label in shown], ["Choosing the games for Knulli / Batocera according to the profile Snes ..."])
         self.assertFalse(shown[0][1].winfo_exists())  # gone when the work is done
         self.assertEqual(window.golden_panel.tree.set("snes", "taken"), "1 of 1")
 
@@ -13498,6 +13527,27 @@ class TargetProfileTests(OverviewWindowBase):
         self.assertEqual(sorted(exported_media("anbernic_android", media)), ["b.jpg", "i.png", "m.pdf", "v.mp4"])
         self.assertEqual(sorted(exported_media("batocera", media)), ["b.jpg", "i.png", "m.pdf", "s.png", "v.mp4"])
         self.assertEqual(exported_media("anbernic_linux", {"video": ["v.mp4"]}), [])
+
+    def test_a_subfolder_is_no_helper_file_and_the_platforms_are_counted(self):
+        """Merkliste 86: files of nes/HACKS without an entry went along with the first nes game as helper files
+        (95 MB of the size limit); Merkliste 88: the status row counts the platforms read."""
+        import workbench_db
+        import workbench_golden
+        import workbench_profiles
+
+        hacks = workbench_golden.golden_folder(self.roms) / "nes" / "HACKS"  # as the golden copy got it before
+        hacks.mkdir()
+        (hacks / "Hack One.nes").write_bytes(b"h" * 9000)
+        (hacks / "Hack Two.nes").write_bytes(b"h" * 9000)
+        with workbench_db.Collection(self.roms) as collection:
+            for name in ("Hack One.nes", "Hack Two.nes"):
+                collection.set_golden_file(f"nes/HACKS/{name}", "nes", f"nes/HACKS/{name}", 9000, 0)
+        counted = []
+        profile = workbench_profiles.Profile("Test", "muos", max_bytes=10 ** 6)
+        selection = workbench_profiles.select(self.roms, profile, progress=lambda *args: counted.append(args))
+        self.assertNotIn("HACKS/Hack One.nes", selection.extra.get("nes", []))
+        self.assertEqual([(done, total) for _text, done, total in counted], [(1, 3), (2, 3), (3, 3)])
+        self.assertIn("nes", counted[0][0])
 
     def test_the_export_reads_only_the_platforms_of_the_profile(self):
         """Merkliste 76: a profile of nes alone reads no other folder's gamelist.xml."""

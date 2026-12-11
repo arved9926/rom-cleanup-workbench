@@ -2626,6 +2626,7 @@ class ReviewWindow:
 
     def choose_profile(self, index: int | None) -> None:
         """The profile at index of the page's list (None: the whole golden copy): the rows show what it takes."""
+        from workbench_export import backend_label
         from workbench_profiles import select
 
         panel = self.golden_panel
@@ -2636,7 +2637,9 @@ class ReviewWindow:
         selection = None
         panel.fill_choice()  # the chosen profile shows at once, not only when its games are chosen (Merkliste 78)
         if profile is not None:  # reads every gamelist.xml of the golden copy: a red line says so (Merkliste 28)
-            selection = self._wait_with_banner(tr("profile.working", name=profile.name), lambda: select(root, profile))
+            selection = self._wait_with_banner(
+                tr("profile.working", name=profile.name, target=backend_label(profile.backend)),
+                lambda report: select(root, profile, progress=report), counted=True)
         panel.show(selection)
         panel.tree.focus_set()
 
@@ -3548,7 +3551,7 @@ class ReviewWindow:
 
     # Long work in the background, with the progress at the bottom -------------------------------
 
-    def _wait_for(self, work):
+    def _wait_for(self, work, tick=None):
         """Runs work() in a thread and returns its result, as if called directly (errors are raised here).
 
         Meanwhile the window keeps answering Windows, so that it never turns white ("not responding")
@@ -3577,6 +3580,8 @@ class ReviewWindow:
         worker.start()
         try:
             while worker.is_alive():
+                if tick is not None:
+                    tick()  # in the main thread: Tk is only touched here
                 self.root.update()
                 worker.join(0.02)
         finally:
@@ -3592,11 +3597,18 @@ class ReviewWindow:
             raise outcome["error"]
         return outcome.get("value")
 
-    def _wait_with_banner(self, text: str, work):
+    def _wait_with_banner(self, text: str, work, counted: bool = False):
         """_wait_for with a red line across the top and the moving bar in the status row: the work may take a
-        while, and the window shows that it is busy."""
+        while, and the window shows that it is busy. counted: work(report) reports report(text, done, total),
+        and the status row shows that count under the banner instead of its text again (Merkliste 88)."""
         banner = self._show_banner(text)
         self.status.set(text)  # what runs now, not the message of the work before (Merkliste 78)
+        state = {}
+        if counted:
+            plain = work
+
+            def work():
+                return plain(lambda line, done, total: state.__setitem__("now", (line, done, total)))
         golden = self.golden_panel
         if golden is not None:
             golden.set_busy(True)
@@ -3606,13 +3618,26 @@ class ReviewWindow:
         bar.lift()
         bar.start(15)
         self.root.update_idletasks()
+        shown = {"text": text}
+
+        def tick() -> None:
+            if "now" not in state:
+                return
+            line, done, total = state.pop("now")
+            shown["text"] = line
+            self.status.set(line)
+            if str(bar.cget("mode")) != "determinate":
+                bar.stop()
+                bar.configure(mode="determinate")
+            bar.configure(value=done, maximum=max(total, 1))
+
         try:
-            return self._wait_for(work)
+            return self._wait_for(work, tick if counted else None)
         finally:
             bar.stop()
             bar.place_forget()
             banner.destroy()
-            if self.status.get() == text:
+            if self.status.get() == shown["text"]:
                 self.status.set("")
             if golden is not None and golden.frame.winfo_exists():
                 golden.set_busy(False)

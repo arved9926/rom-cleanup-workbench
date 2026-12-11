@@ -113,6 +113,7 @@ class ExportPlan:
     # profile's: all it no longer takes; the whole golden copy's: the games locked since)
     esde: Path | None = None  # Android: ES-DE's folder (gamelists, downloaded_media); muOS: its MUOS folder
     texts: list = field(default_factory=list)  # [(path, text)]: muOS's descriptions, catalogue/<system>/text
+    foreign_subfolders: dict = field(default_factory=dict)  # {"nes/HACKS": files}: no entry names them (87)
     own: set = field(default_factory=set)  # the files an earlier export of the profile wrote (EXPORT_LIST)
     foreign: list = field(default_factory=list)  # [(target folder, games)]: games there no export of it wrote
     fresh: bool = False  # the gamelists are written anew, not mixed into what the target has
@@ -143,6 +144,9 @@ class ExportPlan:
                         gamelists=len(self.gamelists)))
         if self.texts:
             lines.append(tr("export.texts", count=len(self.texts)))
+        if self.foreign_subfolders:
+            lines.append(tr("export.foreign_subfolders", count=sum(self.foreign_subfolders.values()),
+                            folders=", ".join(sorted(self.foreign_subfolders, key=str.casefold))))
         no_png = sum(platform.no_png for platform in self.platforms)
         if no_png:
             lines.append(tr("export.no_png", count=no_png))
@@ -320,7 +324,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         from workbench_profiles import select
 
         backend = profile.backend
-        selection = select(root, profile, only_taken=True) if golden is not None else None
+        selection = select(root, profile, only_taken=True, progress=progress) if golden is not None else None
         chosen = selection.files() if selection is not None else {}
     elif golden is not None:
         from workbench_profiles import locked_files
@@ -380,10 +384,18 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             continue
         platform = ExportPlatform(folder, system, name)
         taken = planned.setdefault(name.casefold(), {})
-        games = ({item["rom"].removeprefix("./") for item in _golden_info(source_dir) if item["kind"] == "game"}
+        entries = _golden_info(source_dir)
+        games = ({item["rom"].removeprefix("./") for item in entries if item["kind"] == "game"}
                  if extensions and name.casefold() in extensions else set())
+        named, foreign = _named_files(source_dir, entries), foreign_subfolders(source_dir)
         for relative in _game_files(source_dir):
             if _left_out(relative):
+                continue
+            if "/" in relative and relative.split("/", 1)[0] in foreign and not named(relative):
+                # a collection of games in a subfolder (nes/HACKS) that no entry names: the target has no such
+                # folder; a game that is a folder (DOS: Game.pc) goes along (Merkliste 87)
+                key = f"{folder}/{relative.split('/', 1)[0]}"
+                plan.foreign_subfolders[key] = plan.foreign_subfolders.get(key, 0) + 1
                 continue
             if chosen is not None and relative not in chosen[folder]:
                 continue
@@ -600,6 +612,31 @@ def _exported_before(folder: Path) -> list[Path]:
     except (OSError, ValueError):
         return []
     return [folder / name for name in names if isinstance(name, str) and ".." not in Path(name).parts]
+
+
+def foreign_subfolders(directory: Path) -> set[str]:
+    """The subfolders of a golden platform folder that hold a collection of games (nes/HACKS), not one game
+    (DOS: Game.pc): the target has no such folder (Merkliste 86, 87)."""
+    from workbench_db import collection_subfolders
+
+    return set(collection_subfolders(directory))
+
+
+def _named_files(directory: Path, entries: list[dict]):
+    """Whether a file of the platform folder belongs to an entry of its gamelist.xml: the game itself, the
+    files its .cue, .gdi or .m3u names, or a file inside a game that is a folder."""
+    from workbench_profiles import _referenced
+
+    files, folders = set(), []
+    for item in entries:
+        rom = item["rom"].removeprefix("./").rstrip("/")
+        if item["kind"] == "folder":
+            folders.append(rom.casefold() + "/")
+        elif item["kind"] == "game":
+            files.add(rom.casefold())
+            files.update(relative.casefold() for relative in _referenced(directory, rom))
+    return lambda relative: (relative.casefold() in files
+                             or any(relative.casefold().startswith(prefix) for prefix in folders))
 
 
 def _golden_info(directory: Path) -> list[dict]:

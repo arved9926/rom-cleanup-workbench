@@ -2787,10 +2787,12 @@ def collection_subfolders(directory: Path) -> list[str]:
         # Settings of an emulator (sfc.cfg, smc.cfg) are no program files: they do not make a game folder of it
         # (sfc/Featured Games, Merkliste 41). Program files (DOS: .exe) and what an emulator writes beside
         # its games (fbneo/1944.nv: another emulator's set) still do.
-        files = [path for path in files if path.suffix.casefold() != ".cfg"]
+        # Save games beside the ROMs (gbc/Featured Games: Pokemon .srm and .rtc, nes/HACKS: one .srm) do not
+        # make a game folder of it either: they never go into an export (Merkliste 82, 86).
+        files = [path for path in files
+                 if path.suffix.casefold() != ".cfg" and path.suffix.casefold() not in SAVE_FILE_EXTENSIONS]
         if len(files) < 2 or any(path.suffix.casefold() not in kinds and (
-                path.suffix.casefold() in PROGRAM_EXTENSIONS or path.suffix.casefold() in SAVE_FILE_EXTENSIONS
-                or not path.suffix) for path in files):
+                path.suffix.casefold() in PROGRAM_EXTENSIONS or not path.suffix) for path in files):
             continue
         if len({game_key(parse_filename(path.name)[0]) for path in files}) < 2:
             continue  # one game in several files: a game folder
