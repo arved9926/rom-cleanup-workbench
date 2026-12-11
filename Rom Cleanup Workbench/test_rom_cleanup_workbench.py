@@ -13448,6 +13448,17 @@ class FrontendHelperFileTests(OverviewWindowBase):
             self.assertTrue((golden / relative).is_file(), relative)
         rows = {row.name: row for row in workbench_golden.golden_overview(self.roms)}
         self.assertEqual(rows["daphne"].games, 2)
+        # Merkliste 97: its page lists the two folders as games, with the gamelist.xml copied as it is
+        page = workbench_golden.golden_page(self.roms, "daphne")
+        games = {game.file: game for game in page.games}
+        self.assertEqual(set(games), {"ace.daphne", "lair.daphne"})
+        self.assertEqual(games["ace.daphne"].name, "Space Ace")
+        self.assertEqual(games["ace.daphne"].size, len(b"dat") + len(b"framefile"))
+        self.assertEqual(games["ace.daphne"].source_rom, "ace.daphne")
+        from translations import tr
+        fields = {block[1]: block[2] for block in page.blocks if block[0] == "field"}
+        self.assertEqual(fields["gamelist.xml"], tr("golden.view.entries", count=2))
+        self.assertEqual(fields[tr("golden.view.games")], "2")
         plan = workbench_export.export_plan(self.roms, "batocera", self.config)
         workbench_export.run_export(plan)
         target = plan.target / "daphne"
