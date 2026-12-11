@@ -10875,6 +10875,20 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertNotIn("001 Game 1", text)
         self.assertIn("<name>3-D WorldRunner</name>", text)
 
+    def test_a_disc_image_with_the_extension_of_a_list_is_not_read(self):
+        """Merkliste 95: a 770 MB "Daytona USA (USA).gdi" (a disc image) was read whole at each choice of a
+        profile. Only a small text file is a .cue, .gdi or .m3u; anything else names no files."""
+        from workbench_profiles import _referenced
+
+        folder = self.roms / "dreamcast"
+        folder.mkdir()
+        (folder / "Game.gdi").write_text('1\n1 0 4 2352 "track01.bin" 0\n', encoding="utf-8")
+        (folder / "Image.gdi").write_bytes(b"\x00" * 4096)
+        with mock.patch("workbench_profiles.INDEX_FILE_LIMIT", 16):
+            self.assertEqual(_referenced(folder, "Game.gdi"), [])  # too large for a list
+        self.assertEqual(_referenced(folder, "Game.gdi"), ["track01.bin"])
+        self.assertEqual(_referenced(folder, "Image.gdi"), [])  # not text
+
     def test_a_number_the_file_does_not_have_goes_from_the_name(self):
         """Merkliste 93: "001 Super Mario Bros" for Super Mario Bros.nes; a number the file has too stays."""
         from workbench_golden import name_without_number
