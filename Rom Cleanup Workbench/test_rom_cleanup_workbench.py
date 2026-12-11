@@ -1322,7 +1322,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 16)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 17)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -2056,7 +2056,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 16)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 17)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -9194,7 +9194,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 16)
+        self.assertEqual(version, 17)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9212,7 +9212,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 16)
+        self.assertEqual(version, 17)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -13850,6 +13850,70 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
             collection.remove_source("R11")  # what it gave goes with it
         info = workbench_db.load_game_info(self.roms / "snes")
         self.assertNotEqual(info["Mario (USA).sfc"].get("description"), "From R11, longer now")
+
+    def test_f12_keeps_the_media_of_another_collection_so_that_it_may_go(self):
+        import shutil
+
+        import workbench_db
+        import workbench_golden
+
+        donor = self.other.parent / "Old Golden"
+        (donor / "snes" / "images").mkdir(parents=True)
+        (donor / "snes" / "Mario (USA).sfc").write_bytes(b"mario")
+        (donor / "snes" / "images" / "Mario (USA)-image.png").write_bytes(b"box")
+        (donor / "snes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Mario (USA).sfc</path><name>Mario</name><desc>Old</desc>"
+            "<image>./images/Mario (USA)-image.png</image></game></gameList>", encoding="utf-8")
+        with self.open() as collection:
+            collection.add_source("Old Golden", donor, workbench_db.METADATA)
+        workbench_db.scan_all(self.roms)
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertEqual(len(plan.to_keep), 1)  # Merkliste 66
+        self.assertIn(workbench_golden.DONOR_MEDIA_FOLDER, plan.message())
+        outcome = workbench_golden.run_golden(plan)
+        self.assertEqual((outcome.kept, outcome.errors), (1, []))
+        self.assertIn(workbench_golden.DONOR_MEDIA_FOLDER, outcome.message(plan))
+        golden = workbench_golden.golden_folder(self.roms)
+        shown = [path for path in golden.rglob("*.png")]
+        self.assertEqual([path.read_bytes() for path in shown], [b"box"])
+        repository = workbench_db.repository_of(self.roms).folder
+        kept = list((repository / workbench_golden.DONOR_MEDIA_FOLDER).rglob("Mario (USA)-image.png"))
+        self.assertEqual([path.read_bytes() for path in kept], [b"box"])
+        with self.open() as collection:
+            self.assertEqual(collection.donor_media_to_keep(), [])
+        # The other collection goes: the next F12 has everything still and writes nothing again.
+        with self.open() as collection:
+            collection._db.execute("DELETE FROM sources WHERE name = 'Old Golden'")  # gone, not taken out
+            collection._db.commit()
+        shutil.rmtree(donor)
+        again = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertEqual((again.files, again.deletions, again.missing, again.to_keep), (0, [], [], []))
+        self.assertEqual(workbench_golden.golden_states(self.roms, self.config, self.rows().values()).get("snes"),
+                         "current")
+        self.assertEqual([path.read_bytes() for path in shown], [b"box"])
+
+    def test_discarding_a_donor_also_drops_its_kept_media(self):
+        import workbench_db
+        import workbench_golden
+
+        donor = self.other.parent / "Old Golden"
+        (donor / "snes" / "images").mkdir(parents=True)
+        (donor / "snes" / "Mario (USA).sfc").write_bytes(b"mario")
+        (donor / "snes" / "images" / "Mario (USA)-image.png").write_bytes(b"box")
+        (donor / "snes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Mario (USA).sfc</path><name>Mario</name>"
+            "<image>./images/Mario (USA)-image.png</image></game></gameList>", encoding="utf-8")
+        with self.open() as collection:
+            collection.add_source("Old Golden", donor, workbench_db.METADATA)
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        repository = workbench_db.repository_of(self.roms).folder
+        kept = list((repository / workbench_golden.DONOR_MEDIA_FOLDER).rglob("*.png"))
+        self.assertEqual(len(kept), 1)
+        with self.open() as collection:
+            self.assertEqual(collection.enrichment_of("Old Golden", str(donor.absolute()))[1], 1)
+            collection.remove_source("Old Golden")
+        self.assertFalse(kept[0].exists())
 
     def test_n_twice_leaves_a_folder_out_and_f12_removes_it_from_the_golden_copy(self):
         import workbench_db

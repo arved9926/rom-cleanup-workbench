@@ -86,13 +86,14 @@ class GoldenPlan:
     taken_back: "TakeBack | None" = None  # what a scraper added to the golden copy, now in the database
     away: list = field(default_factory=list)  # [(name, folder)] included collections that cannot be reached now
     enriched: list = field(default_factory=list)  # [(name, games)] filled from a collection only for its information
+    to_keep: list = field(default_factory=list)  # [path] media taken from another collection, copied into the repository
 
     @property
     def files(self) -> int:
         return len(self.jobs)
 
     def has_work(self) -> bool:
-        return bool(self.jobs or self.deletions)
+        return bool(self.jobs or self.deletions or self.to_keep)
 
     def left_alone(self) -> list[str]:
         from translations import tr
@@ -116,6 +117,8 @@ class GoldenPlan:
         for name, games in self.enriched:
             if games:
                 lines.append(tr("golden.enriched", name=name, games=games))
+        if self.to_keep:
+            lines.append(tr("golden.keep_media", count=len(self.to_keep), folder=DONOR_MEDIA_FOLDER))
         if self.free is not None:
             lines.append(tr("golden.space", needed=megabytes(self.needed), free=megabytes(self.free)))
         shown = [f"{folder} → {target}" if folder != target else folder for folder, target in self.platforms]
@@ -621,6 +624,7 @@ def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> str:
     return name
 
 
+DONOR_MEDIA_FOLDER = "Donor Media"  # in the game repository: media enriching took from another collection
 SCRAPED_FOLDER = "Scraped"  # in the game repository: media a scraper put into the golden copy, kept for its builds
 
 
@@ -774,6 +778,8 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         from workbench_enrich import enrich_from_donors
 
         plan.enriched = enrich_from_donors(root, config, progress)
+    with Collection(root) as collection:
+        plan.to_keep = collection.donor_media_to_keep()
     jobs: dict[str, Job] = {}
     taken: dict[str, tuple] = {}
     gamelists: dict[str, list] = {}
@@ -988,12 +994,17 @@ class GoldenOutcome:
     written: int = 0  # gamelist.xml files
     deleted: int = 0
     errors: list = field(default_factory=list)
+    kept: int = 0  # media of another collection copied into the game repository (Merkliste 66)
+    not_found: int = 0  # of those, gone in the other collection: they stay as they were
 
     def message(self, plan: GoldenPlan) -> str:
         from translations import tr
 
         text = tr("golden.done", copied=self.copied, written=self.written, deleted=self.deleted,
                   golden=str(plan.golden))
+        if self.kept or self.not_found:
+            text += "\n\n" + tr("golden.kept_media", kept=self.kept, not_found=self.not_found,
+                                 folder=DONOR_MEDIA_FOLDER)
         if self.errors:
             text += "\n\n" + tr("golden.errors", errors="\n".join(self.errors[:20]))
         return text
@@ -1085,11 +1096,48 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
         for job in plan.adopted:
             size, mtime = _stamp(plan.golden / job.path) or (None, None)
             collection.set_golden_file(job.path, job.folder, _source_key(plan.root, job.source), size, mtime)
+        _keep_donor_media(plan, collection, outcome, progress)
         if not outcome.errors:
             built = datetime.now().isoformat(timespec="seconds")
             for folder, key in plan.keys.items():
                 collection.save_golden_key(folder, key, built)
     return outcome
+
+
+def kept_path(repository_folder: Path, path: str) -> Path:
+    """Where a donor's medium is kept in the game repository: its whole path below the drive, so that two
+    donors never meet ("Donor Media/Software/ArcadeImages/Sicherung/Golden Copy/nes/Media/x.png")."""
+    source = Path(path)
+    return Path(repository_folder) / DONOR_MEDIA_FOLDER / source.relative_to(source.anchor)
+
+
+def _keep_donor_media(plan: GoldenPlan, collection, outcome: GoldenOutcome, progress=None) -> None:
+    """After the golden copy: every medium enriching took from another collection is copied into the game
+    repository, so that the other collection may go (Merkliste 66). The golden copy keeps its files; the
+    database names the copy from now on. One gone in the other collection stays as it was."""
+    from translations import tr
+
+    total = len(plan.to_keep)
+    left = TimeLeft(total)
+    for done, path in enumerate(plan.to_keep, 1):
+        if progress:
+            progress(tr("golden.keeping", done=done, total=total) + left.text(), done, total)
+        left.add(1)
+        source, kept = Path(path), kept_path(collection.repository.folder, path)
+        try:
+            if not source.is_file():
+                outcome.not_found += 1
+                continue
+            if _stamp(kept) != _stamp(source):
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, kept)
+        except OSError as error:
+            outcome.errors.append(f"{path}: {error}")
+            continue
+        with collection._db:
+            collection.keep_donor_medium(path, str(kept.absolute()), _source_key(plan.root, source),
+                                         _source_key(plan.root, kept.absolute()))
+        outcome.kept += 1
 
 
 def _remove_empty_folders(folder: Path, golden: Path) -> None:
