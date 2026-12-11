@@ -46,7 +46,7 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 16  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 17  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
 # 9: platforms.system; 10: golden_files, golden_platforms (the golden copy);
 # 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection);
@@ -55,6 +55,7 @@ SCHEMA_VERSION = 16  # 2: platforms.no_games; 3: game_info, media, gamelist_file
 # 14: locked_games (games of the golden copy that go to no target);
 # 15: sources (other collections included in this one, Merkliste 50), donor_checksums (Merkliste 53)
 # 16: sources.kind, sources.stamp (a collection only for information and media, Merkliste 54)
+# 17: media.kept_from (a donor's medium copied into the game repository, Merkliste 66)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
@@ -134,6 +135,7 @@ CREATE TABLE IF NOT EXISTS media (
     origin TEXT NOT NULL,
     size INTEGER,
     mtime_ns INTEGER,
+    kept_from TEXT,  -- a donor's medium kept in the game repository: where it was in the donor
     UNIQUE (platform_id, rom, category, path)
 );
 -- The gamelist.xml read last: to see whether it changed, and what its import reported.
@@ -475,6 +477,12 @@ class Collection:
                 if "stamp" not in columns:
                     self._db.execute("ALTER TABLE sources ADD COLUMN stamp TEXT")
                 self._db.execute("UPDATE schema_info SET version = 16")
+        if version < 17:  # where a kept donor medium came from; a table created above has the column already
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(media)")}
+            with self._db:
+                if "kept_from" not in columns:
+                    self._db.execute("ALTER TABLE media ADD COLUMN kept_from TEXT")
+                self._db.execute("UPDATE schema_info SET version = 17")
         _register_sources(self.root, self.sources())
 
     def close(self) -> None:
@@ -1297,7 +1305,9 @@ class Collection:
             for query in ("SELECT name, size, mtime_ns FROM files WHERE platform_id = ? ORDER BY name",
                           "SELECT name, size, mtime_ns, decision FROM manual_moves WHERE platform_id = ? ORDER BY name",
                           "SELECT * FROM game_info WHERE platform_id = ? ORDER BY rom",
-                          "SELECT rom, category, path FROM media WHERE platform_id = ? ORDER BY rom, category, path"):
+                          # a kept donor medium by its place in the donor: keeping it changes nothing (Merkliste 66)
+                          "SELECT rom, category, COALESCE(kept_from, path) AS place FROM media WHERE platform_id = ? "
+                          "ORDER BY rom, category, place"):
                 for row in self._db.execute(query, (platform_id,)):
                     digest.update(repr(row).encode("utf-8"))
         return digest.hexdigest()
@@ -1381,10 +1391,26 @@ class Collection:
             if columns:
                 fields.append((rowid, platform_id, rom, donor, columns))
         start = folder.replace("\\", "/").rstrip("/").casefold() + "/"
-        media = [rowid for rowid, path in self._db.execute(
-            "SELECT rowid, path FROM media WHERE origin = 'donor'")
+        media = [rowid for rowid, path in self._db.execute(  # a kept one by where it was in the donor
+            "SELECT rowid, COALESCE(kept_from, path) FROM media WHERE origin = 'donor'")
             if path.replace("\\", "/").casefold().startswith(start)]
         return fields, media
+
+    def donor_media_to_keep(self) -> list[str]:
+        """The media enriching took from another collection that are still there and nowhere else: their
+        paths in the donor (Merkliste 66). A copy already in the game repository is not among them."""
+        inside = str(self.repository.folder.absolute()).replace("\\", "/").rstrip("/").casefold() + "/"
+        return sorted({path for (path,) in self._db.execute(
+            "SELECT DISTINCT path FROM media WHERE origin = 'donor' AND kept_from IS NULL")
+            if not path.replace("\\", "/").casefold().startswith(inside)})
+
+    def keep_donor_medium(self, path: str, kept: str, source_key: str, kept_key: str) -> None:
+        """A donor's medium copied to kept: the media rows and the golden copy's files built from it name
+        the copy from now on; kept_from remembers the donor's place (discarding the donor finds it)."""
+        self._db.execute("UPDATE OR IGNORE media SET path = ?, kept_from = ? WHERE origin = 'donor' AND path = ?",
+                         (kept, path, path))
+        self._db.execute("DELETE FROM media WHERE origin = 'donor' AND path = ?", (path,))  # a twin of a kept row
+        self._db.execute("UPDATE golden_files SET source = ? WHERE source = ?", (kept_key, source_key))
 
     def enrichment_of(self, name: str, folder: str) -> tuple[int, int]:
         fields, media = self._donor_rows(name, folder)
@@ -1422,7 +1448,15 @@ class Collection:
                                  (*values.values(), json.dumps(extra, ensure_ascii=False) if extra else None,
                                   json.dumps(donor, ensure_ascii=False) if donor else None, rowid))
                 self._db.execute("UPDATE platforms SET summary_key = NULL WHERE id = ?", (platform_id,))
+            kept = {row[0] for rowid in media for row in self._db.execute(
+                "SELECT path FROM media WHERE rowid = ? AND kept_from IS NOT NULL", (rowid,))}
             self._db.executemany("DELETE FROM media WHERE rowid = ?", [(rowid,) for rowid in media])
+            for path in kept:  # a kept copy nothing uses any more goes too
+                if self._db.execute("SELECT 1 FROM media WHERE path = ? LIMIT 1", (path,)).fetchone() is None:
+                    try:
+                        Path(path).unlink()
+                    except OSError:
+                        pass
         return len(fields), len(media)
 
     # Merging two platforms -----------------------------------------------------------------------
