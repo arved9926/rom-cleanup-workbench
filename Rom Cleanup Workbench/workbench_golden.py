@@ -48,6 +48,13 @@ GOLDEN_CURRENT = "current"
 GOLDEN_OUTDATED = "outdated"
 
 
+def _shown_key(key: str) -> str:
+    """A folder key as the overview shows it: "+35XXPro|A2600" as "35XXPro: A2600" (Merkliste 77)."""
+    from workbench_db import shown_key
+
+    return shown_key(key)
+
+
 @dataclass
 class Job:
     """One file of the golden copy: copied from source, or written from text (a gamelist.xml)."""
@@ -100,9 +107,10 @@ class GoldenPlan:
 
         lines = []
         if self.changed:
-            lines.append(tr("golden.left_changed", folders=", ".join(self.changed)))
+            lines.append(tr("golden.left_changed", folders=", ".join(_shown_key(key) for key in self.changed)))
         if self.not_scanned:
-            lines.append(tr("golden.left_not_scanned", folders=", ".join(self.not_scanned)))
+            lines.append(tr("golden.left_not_scanned",
+                            folders=", ".join(_shown_key(key) for key in self.not_scanned)))
         return lines
 
     def message(self) -> str:
@@ -112,7 +120,7 @@ class GoldenPlan:
                     current=self.current, deleted=len(self.deletions))]
         if self.taken_back is not None and self.taken_back.folders:
             back = self.taken_back
-            lines.append(tr("golden.taken_back", folders=", ".join(back.folders), games=back.games,
+            lines.append(tr("golden.taken_back", folders=", ".join(_shown_key(key) for key in back.folders), games=back.games,
                             fields=back.fields, media=back.media))
         for name, games in self.enriched:
             if games:
@@ -128,7 +136,7 @@ class GoldenPlan:
             lines.append(tr("golden.foreign", count=len(self.skipped), example=self.skipped[0][0]))
         if self.missing:
             folder, rom, category, path = self.missing[0]
-            lines.append(tr("golden.missing_media", count=len(self.missing), example=f"{folder}/{rom} ({category}): {path}"))
+            lines.append(tr("golden.missing_media", count=len(self.missing), example=f"{_shown_key(folder)}/{rom} ({category}): {path}"))
         if self.away:
             lines.append(tr("golden.sources_away", sources=", ".join(f"{name} ({folder})" for name, folder in self.away)))
         lines += self.left_alone()

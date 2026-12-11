@@ -79,6 +79,13 @@ ASCII_TREE_LINES = ("  ", "| ", "`-", "|-")
 ASCII_TREE_ICONS = ("+ ", "- ")
 
 
+def _shown_key(key: str) -> str:
+    """A folder key as the overview shows it: "+35XXPro|A2600" as "35XXPro: A2600" (Merkliste 77)."""
+    from workbench_db import shown_key
+
+    return shown_key(key)
+
+
 def wants_ascii(environ=os.environ) -> bool:
     """True on the Linux console and similar terminals, or when the locale names another charset.
 
@@ -1821,7 +1828,7 @@ class GoldenOverviewScreen(Screen):
             if not games_taken:
                 style = "#666666"  # the profile takes nothing from it
         cells.update(folder=_padded("  " + folder.name, style=f"bold {style}".strip()),
-                     sources=_padded(", ".join(folder.sources), style=style),
+                     sources=_padded(", ".join(_shown_key(key) for key in folder.sources), style=style),
                      games=_padded(str(folder.games), justify="right", style=style),
                      size=_padded(size, justify="right", style=style),
                      media=_padded(str(folder.media), justify="right", style=style),
@@ -3652,7 +3659,7 @@ class WorkbenchApp(App):
                         self.export_to(backend, asked=True, profile=profile)
 
                 self.ask("question", title, tr("export.outdated", count=len(plan.outdated),
-                                               folders=", ".join(plan.outdated)),
+                                               folders=", ".join(_shown_key(key) for key in plan.outdated)),
                          (("export.update_first", "update"), ("export.as_it_is", "go"), ("settings.cancel", None)),
                          "update", then=update)
                 return

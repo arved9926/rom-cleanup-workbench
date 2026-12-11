@@ -79,6 +79,13 @@ _MIN_WIDTH = 800  # Below this, the rows above and below the list overlap.
 _MIN_HEIGHT = 400
 
 
+def _shown_key(key: str) -> str:
+    """A folder key as the overview shows it: "+35XXPro|A2600" as "35XXPro: A2600" (Merkliste 77)."""
+    from workbench_db import shown_key
+
+    return shown_key(key)
+
+
 def _hidden_taskbar_top() -> int | None:
     """Where a Windows taskbar that hides itself at the bottom edge begins when it shows (screen
     coordinates); None for any other taskbar or system. A maximized window then reaches the screen's
@@ -710,7 +717,7 @@ class GoldenPanel:
                 if selection is not None and not games_taken:
                     tags = ("out",)
                 tree.insert(group, "end", row.name, text=row.name, tags=tags,
-                            values=(", ".join(row.sources), taken_text(games_taken, games), _count(row.games),
+                            values=(", ".join(_shown_key(key) for key in row.sources), taken_text(games_taken, games), _count(row.games),
                                     megabytes(size), _count(row.media), _percent(row.complete),
                                     tr("golden.overview.yes") if row.gamelist else "–",
                                     tr(f"overview.golden.{row.state}") if row.state else ""))
@@ -2627,9 +2634,9 @@ class ReviewWindow:
         panel.profile = panel.profiles[index] if index is not None and index < len(panel.profiles) else None
         profile, root = panel.profile, self.collection_root
         selection = None
+        panel.fill_choice()  # the chosen profile shows at once, not only when its games are chosen (Merkliste 78)
         if profile is not None:  # reads every gamelist.xml of the golden copy: a red line says so (Merkliste 28)
             selection = self._wait_with_banner(tr("profile.working", name=profile.name), lambda: select(root, profile))
-        panel.fill_choice()
         panel.show(selection)
         panel.tree.focus_set()
 
@@ -3589,6 +3596,7 @@ class ReviewWindow:
         """_wait_for with a red line across the top and the moving bar in the status row: the work may take a
         while, and the window shows that it is busy."""
         banner = self._show_banner(text)
+        self.status.set(text)  # what runs now, not the message of the work before (Merkliste 78)
         golden = self.golden_panel
         if golden is not None:
             golden.set_busy(True)
@@ -3604,6 +3612,8 @@ class ReviewWindow:
             bar.stop()
             bar.place_forget()
             banner.destroy()
+            if self.status.get() == text:
+                self.status.set("")
             if golden is not None and golden.frame.winfo_exists():
                 golden.set_busy(False)
 
@@ -3636,6 +3646,8 @@ class ReviewWindow:
         """
         answer, state = queue.Queue(), {}
         banner_label = self._show_banner(banner) if banner else None
+        if banner:
+            self.status.set(banner)  # what runs now, not the message of the work before (Merkliste 78)
         self._busy = "writing" if writing else "reading"
         panel = self.overview_panel
         widgets = (panel.buttons + [panel.full_box]) if panel is not None else []
@@ -3687,6 +3699,8 @@ class ReviewWindow:
                 panel.refresh_export()
             self._refresh_locks()
             self._enable_gc_when_idle()
+            if banner and self.status.get() == banner:
+                self.status.set("")
             finished(result, error)
 
         gc.disable()  # as for the analysis: Tk objects must not be collected in the worker thread
@@ -3912,7 +3926,7 @@ class ReviewWindow:
                 return
             if plan.outdated and not asked:
                 answer = self.ask("question", title, tr("export.outdated", count=len(plan.outdated),
-                                                        folders=", ".join(plan.outdated)),
+                                                        folders=", ".join(_shown_key(key) for key in plan.outdated)),
                                   (("export.update_first", "update"), ("export.as_it_is", "go"),
                                    ("settings.cancel", None)), "update")
                 if answer is None:

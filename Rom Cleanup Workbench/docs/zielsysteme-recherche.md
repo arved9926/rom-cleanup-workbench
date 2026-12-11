@@ -34,7 +34,7 @@ Die Angaben zu MinUI (`.res`) und NextUI (`.media`) sind aus Nutzerberichten, ni
 
 ## Was noch fehlt, nach Nutzen geordnet
 
-1. **muOS** (N4 + M4): verbreitet auf Anbernic-Geräten (RG35XX-Familie, RG40XX, RG CubeXX). Freie Namen, die muOS über eine Liste einem Kern zuordnet; Bilder, Vorschau und Beschreibung zentral im Katalog. Eigenes Zielsystem nötig.
+1. **muOS** (N4 + M4; Katalog je System mit `box`, `grid`, `preview`, `splash`, `text`, `manual`; 127 bekannte Ordnernamen in `share/info/name/folder.json` des Quellcodes MustardOS/internal): verbreitet auf Anbernic-Geräten (RG35XX-Familie, RG40XX, RG CubeXX). Freie Namen, die muOS über eine Liste einem Kern zuordnet; Bilder, Vorschau und Beschreibung zentral im Katalog. Eigenes Zielsystem nötig.
 2. **MinUI / NextUI** (N3 + M3): nur ein Bild je Spiel, wie Anbernic Linux, aber Ordnernamen `Anzeigename (KÜRZEL)` und andere Bildablage. Als Variante von Anbernic Linux machbar.
 3. **Onion / GarlicOS / Miyoo Stock** (N2 + M3): wie Anbernic Linux, mit eigenen Kürzeln (Onion etwa `PS` statt `PSX` je nach Version). Wahrscheinlich nur eine weitere Namenstabelle.
 4. **RetroPie, ArkOS, Recalbox** (N1 + M1/M2): passen fast auf Knulli / Batocera. Unterschiede: einzelne Ordnernamen; RetroPie legt die gamelists standardmäßig zentral ab, Recalbox die Medien in `media/`. Kleine Varianten.

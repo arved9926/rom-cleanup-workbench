@@ -93,7 +93,7 @@ class Profile:
 
 
 # The metadata a profile can ask for, in the order of the form (names of workbench_db.METADATA_WEIGHTS).
-PROFILE_METADATA = ("description", "image", "video", "rating", "players")
+PROFILE_METADATA = ("description", "image", "video", "manual", "rating", "players")
 
 
 def name_problem(name: str) -> str | None:
@@ -466,10 +466,12 @@ def _standard_folder(name: str) -> str | None:
     return None if system is None else target_name(system, BATOCERA)
 
 
-def select(root: Path, profile: Profile) -> Selection:
-    """What the profile takes from the golden copy of the roms folder root (see the module's text)."""
+def select(root: Path, profile: Profile, only_taken: bool = False) -> Selection:
+    """What the profile takes from the golden copy of the roms folder root (see the module's text).
+    only_taken (the export): the folders of platforms the profile does not take are not read at all
+    (Merkliste 76); the profile page reads them all, for its numbers per reason."""
     from workbench_db import Collection, has_metadata
-    from workbench_export import _golden_info
+    from workbench_export import _golden_info, emulator_file, exported_media
     from workbench_gamelist import is_bios
     from workbench_golden import GAMELIST, MEDIA_FOLDER, golden_folder
     from workbench_platforms import release_year
@@ -490,6 +492,8 @@ def select(root: Path, profile: Profile) -> Selection:
     chosen_genres = set(profile.genres)
     choices, extra, extra_size = [], {}, {}
     for name in sorted(sizes, key=str.casefold):
+        if only_taken and platforms and name.casefold() not in platforms:
+            continue
         own = sizes[name]
         claimed: set[str] = set()
         entries = _golden_info(golden / name) if golden is not None else []
@@ -510,8 +514,10 @@ def select(root: Path, profile: Profile) -> Selection:
                 game_files = [rom] + [relative for relative in _referenced(golden / name, rom) if relative in own]
             if not game_files:
                 continue
-            media = [path.removeprefix("./") for paths in (item.get("media") or {}).values() for path in paths]
-            media = [path for path in media if path in own]
+            by_category = {category: [path.removeprefix("./") for path in paths if path.removeprefix("./") in own]
+                           for category, paths in (item.get("media") or {}).items()}
+            media = [path for paths in by_category.values() for path in paths]
+            exported = set(exported_media(profile.backend, by_category))  # what the target gets (Merkliste 81)
             claimed.update(game_files)
             claimed.update(media)
             rating = item.get("rating")
@@ -520,7 +526,7 @@ def select(root: Path, profile: Profile) -> Selection:
             except ValueError:
                 rating = None
             choice = Choice(name, rom, game_files, sorted(set(media)),
-                            sum(own[relative] for relative in game_files) + sum(own[path] for path in set(media)),
+                            sum(own[relative] for relative in game_files) + sum(own[path] for path in exported),
                             rating or None, genre_number(item))
             if f"{name}/{rom}" in locked:
                 choice.reason = "locked"
@@ -539,24 +545,39 @@ def select(root: Path, profile: Profile) -> Selection:
                 choice.reason = "rating"
             choices.append(choice)
         rest = [relative for relative in own if relative not in claimed
-                and not relative.startswith(f"{MEDIA_FOLDER}/")]
+                and not relative.startswith(f"{MEDIA_FOLDER}/") and not emulator_file(relative)]
         extra[name] = rest
         extra_size[name] = sum(own[relative] for relative in rest)
     selection = Selection(profile, choices, extra, extra_size)
     if profile.max_bytes:
-        candidates = sorted((choice for choice in choices if choice.reason is None),
-                            key=lambda choice: (-(choice.rating or 0), choice.rating is None, choice.rom.casefold()))
-        used, opened = 0, set()
-        for choice in candidates:
-            cost = choice.size + (extra_size.get(choice.folder, 0) if choice.folder not in opened else 0)
-            if used + cost > profile.max_bytes:
-                choice.reason = "size"
-                continue
-            used += cost
-            opened.add(choice.folder)
+        _fill_limit(choices, extra_size, profile.max_bytes)
     if golden is not None:
         selection.orphans = _take_parents(golden, choices)
     return selection
+
+
+def _fill_limit(choices: list, extra_size: dict, limit: int) -> None:
+    """Fills the size limit platform by platform (Merkliste 79): each folder in turn gives its next best game
+    (by rating, then name), until no folder has one left; a game that no longer fits is left out ("size") and
+    its folder goes on with its next one. A folder's files that belong to no game count once, with its first
+    game."""
+    queues: dict[str, list] = {}
+    for choice in sorted((choice for choice in choices if choice.reason is None),
+                         key=lambda choice: (-(choice.rating or 0), choice.rating is None, choice.rom.casefold())):
+        queues.setdefault(choice.folder, []).append(choice)
+    used, opened = 0, set()
+    order = sorted(queues, key=str.casefold)
+    while order:
+        for folder in list(order):
+            choice = queues[folder].pop(0)
+            if not queues[folder]:
+                order.remove(folder)
+            cost = choice.size + (extra_size.get(folder, 0) if folder not in opened else 0)
+            if used + cost > limit:
+                choice.reason = "size"
+                continue
+            used += cost
+            opened.add(folder)
 
 
 def locked_files(root: Path) -> dict[str, set]:
