@@ -1414,15 +1414,27 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
     for name in names:
         folder = golden / name
         own = {path: values for path, values in files.items() if path.split("/", 1)[0] == name}
+        # a gamelist.xml the golden copy writes, or one copied as it is (Daphne's own, Merkliste 90/97)
+        lists = {path for path, values in own.items()
+                 if values[1] == GAMELIST or path.split("/", 1)[1].casefold() == "gamelist.xml"}
         found = {path: values for path, values in own.items()
-                 if not path.startswith(f"{name}/{MEDIA_FOLDER}/") and values[1] != GAMELIST}
+                 if not path.startswith(f"{name}/{MEDIA_FOLDER}/") and path not in lists}
         media = [path for path in own if path.startswith(f"{name}/{MEDIA_FOLDER}/")]
-        has_gamelist = any(values[1] == GAMELIST for values in own.values())
+        has_gamelist = bool(lists)
         entries = _read_entries(folder / "gamelist.xml") if has_gamelist else None
         named = None if entries is None else {rom.casefold() for rom in entries}
         games_here = {f"{name}/{path}" for path in _games_among([path.split("/", 1)[1] for path in found],
                                                                   has_gamelist, named)}
-        others = {path for path in found if path not in games_here}
+        # a game that is a folder (ace.daphne/...) is one row: its files together (Merkliste 97)
+        for path in sorted(games_here - found.keys(), key=str.casefold):
+            inside = {key: values for key, values in found.items() if key.startswith(f"{path}/")}
+            key, (source_folder, source, _size, _mtime) = min(inside.items()) if inside else (path, (None, "", 0, None))
+            tail = key[len(path):]  # "/ace.dat": the source's folder is its path without it
+            # an included collection keeps it as a Windows path: O:\...\daphne\ace.daphne\ace.dat
+            source = source[:-len(tail)] if tail and source.replace("\\", "/").endswith(tail) else source
+            found[path] = (source_folder, source, sum(values[2] or 0 for values in inside.values()), None)
+        within = {path for path in found if any(path.startswith(f"{game}/") for game in games_here)}
+        others = {path for path in found if path not in games_here and path not in within}
         found = {path: values for path, values in found.items() if path in games_here}
         size = sum(values[2] or 0 for values in own.values())
         blocks.append(("heading", tr("golden.view.platform", folder=name)))
