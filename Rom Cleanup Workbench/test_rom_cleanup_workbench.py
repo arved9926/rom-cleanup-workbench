@@ -9853,6 +9853,25 @@ class ExportTests(OverviewWindowBase):
         self.assertNotIn("Game.pc/gamelist.xml", copied)
         self.assertNotIn("clrmamepro/nes.dat", copied)
 
+    def test_an_empty_folder_of_a_collection_does_not_hide_the_system(self):
+        """fbneo, naomi and atomiswave were left out of every export: an empty +R36Ultra|naomi came first and its
+        key was read as a folder name, so the golden folder had no system."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import workbench_db
+        import workbench_export
+
+        def row(folder, system, games):
+            return SimpleNamespace(folder=folder, system=system, has_games=games, merged_into=None, parent=None,
+                                   state="current", golden=None, golden_name=None)
+
+        rows = [row("+R36Ultra|naomi", None, False), row("+35XXPro|NAOMI", "naomi", True)]
+        with mock.patch.object(workbench_db, "overview", return_value=rows), \
+                mock.patch.object(workbench_db, "golden_target", return_value="naomi"):
+            platforms, _outdated = workbench_export.golden_platforms(self.roms, self.config)
+        self.assertEqual(platforms, [("naomi", "naomi")])
+
     def test_emulator_files_stay_out_and_the_device_s_own_stay(self):
         """Merkliste 82: a save game, NVRAM or a core's settings never go into an export; Merkliste 48: the
         device's own one is never overwritten, nor removed by a profile's export."""
