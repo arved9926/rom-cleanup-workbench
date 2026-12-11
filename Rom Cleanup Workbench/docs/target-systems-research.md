@@ -34,7 +34,7 @@ The details for MinUI (`.res`) and NextUI (`.media`) come from user reports, not
 
 ## What is still missing, most useful first
 
-1. **muOS** (N4 + M4): common on Anbernic devices (RG35XX family, RG40XX, RG CubeXX). Free folder names that muOS maps to a core through a list; box art, preview and description in a central catalogue. Needs a target system of its own (Merkliste 80).
+1. **muOS** (N4 + M4; catalogue per system with `box`, `grid`, `preview`, `splash`, `text`, `manual`; 127 known folder names in `share/info/name/folder.json` of the source MustardOS/internal): common on Anbernic devices (RG35XX family, RG40XX, RG CubeXX). Free folder names that muOS maps to a core through a list; box art, preview and description in a central catalogue. Needs a target system of its own (Merkliste 80).
 2. **MinUI / NextUI** (N3 + M3): one picture per game, like Anbernic Linux, but folder names `Display name (CODE)` and a different picture folder. Doable as a variant of Anbernic Linux.
 3. **Onion / GarlicOS / Miyoo stock** (N2 + M3): like Anbernic Linux, with their own codes (Onion differs by version, e.g. `PS` against `PSX`). Probably just another name table.
 4. **RetroPie, ArkOS, Recalbox** (N1 + M1/M2): close to Knulli / Batocera. Differences: some folder names; RetroPie keeps the gamelists central by default, Recalbox puts the media into `media/`. Small variants.

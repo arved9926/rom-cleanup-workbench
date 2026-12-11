@@ -1920,11 +1920,12 @@ _METADATA_MEDIA = {
     "image": {"image", "screenshot", "snap", "mix", "miximage", "titleshot", "titlescreen", "title"},
     "boxart": {"boxart", "box", "cover", "3dbox", "thumbnail", "thumb"},
     "video": {"video"},
+    "manual": {"manual"},  # only a condition of a profile (Merkliste 75), no points
 }
 
 
 def has_metadata(name: str, fields: dict, categories) -> bool:
-    """Whether a ROM has this piece of metadata (a name of METADATA_WEIGHTS): a field with a value (a rating
+    """Whether a ROM has this piece of metadata (a name of METADATA_WEIGHTS, or "manual"): a field with a value (a rating
     above 0) or a medium of its kind."""
     if name in _METADATA_MEDIA:
         return bool(_METADATA_MEDIA[name] & set(categories))

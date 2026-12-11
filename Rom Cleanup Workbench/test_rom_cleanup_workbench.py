@@ -9853,24 +9853,24 @@ class ExportTests(OverviewWindowBase):
         self.assertNotIn("Game.pc/gamelist.xml", copied)
         self.assertNotIn("clrmamepro/nes.dat", copied)
 
-    def test_an_emulator_file_goes_along_once_and_the_device_s_own_stays(self):
-        """Merkliste 48: a save game, NVRAM or a core's settings are copied while the target has none; the
+    def test_emulator_files_stay_out_and_the_device_s_own_stay(self):
+        """Merkliste 82: a save game, NVRAM or a core's settings never go into an export; Merkliste 48: the
         device's own one is never overwritten, nor removed by a profile's export."""
         import workbench_export
 
         golden = self.repository.folder / "Golden Copy" / "nes"
         (golden / "A (USA).srm").write_bytes(b"old save")
+        (golden / "A (USA).state2").write_bytes(b"state")
         (golden / "mame2010" / "nvram").mkdir(parents=True)
         (golden / "mame2010" / "nvram" / "a.nv").write_bytes(b"nv")
         workbench_export.run_export(self.plan("batocera"))
         folder = self.targets / "Batocera" / "roms" / "nes"
-        self.assertEqual((folder / "A (USA).srm").read_bytes(), b"old save")
-        self.assertEqual((folder / "mame2010" / "nvram" / "a.nv").read_bytes(), b"nv")
+        self.assertTrue((folder / "A (USA).nes").is_file())
+        self.assertFalse((folder / "A (USA).srm").exists())
+        self.assertFalse((folder / "A (USA).state2").exists())
+        self.assertFalse((folder / "mame2010").exists())
         (folder / "A (USA).srm").write_bytes(b"played on the device")
-        plan = self.plan("batocera")
-        copied = {relative for platform in plan.platforms for relative, _destination in platform.copies}
-        self.assertNotIn("A (USA).srm", copied)
-        workbench_export.run_export(plan)
+        workbench_export.run_export(self.plan("batocera"))
         self.assertEqual((folder / "A (USA).srm").read_bytes(), b"played on the device")
         self.assertTrue(workbench_export._emulator_path(folder.parent, folder / "A (USA).srm"))
         self.assertTrue(workbench_export._emulator_path(folder.parent, folder / "mame2010" / "nvram" / "a.nv"))
@@ -13434,6 +13434,66 @@ class TargetProfileTests(OverviewWindowBase):
         self.assertEqual(reasons["Contra (USA).nes"], "size")
         taken, _selection = self.taken(max_bytes=6200)
         self.assertEqual(taken, ["nes/Zelda (USA).nes", "psx/Tekken (USA).cue"])  # nothing else fits
+
+    def test_a_size_limit_is_filled_platform_by_platform(self):
+        """Merkliste 79: each platform in turn gives its next best game, so a platform of high ratings does not
+        take the whole limit."""
+        from workbench_profiles import Choice, _fill_limit
+
+        choices = [Choice("gba", f"g{number}.gba", [], [], 100, 1.0, None) for number in range(5)]
+        choices += [Choice("snes", "best.sfc", [], [], 100, 0.8, None), Choice("snes", "good.sfc", [], [], 100, 0.7, None),
+                    Choice("nes", "fine.nes", [], [], 100, 0.6, None)]
+        _fill_limit(choices, {"snes": 50}, 600)
+        taken = sorted(choice.rom for choice in choices if choice.reason is None)
+        # gba g0, nes fine, snes best (+50 once); gba g1, snes good: 550; gba g2 no longer fits
+        self.assertEqual(taken, ["best.sfc", "fine.nes", "g0.gba", "g1.gba", "good.sfc"])
+        self.assertEqual({choice.rom for choice in choices if choice.reason == "size"}, {"g2.gba", "g3.gba", "g4.gba"})
+
+    def test_the_size_counts_only_the_media_the_target_gets(self):
+        """Merkliste 81: Anbernic Linux gets one picture per game, Android one per ES-DE folder, Batocera all."""
+        from workbench_export import exported_media
+
+        media = {"video": ["v.mp4"], "image": ["i.png"], "boxart": ["b.jpg"], "manual": ["m.pdf"],
+                 "screenshot": ["s.png"]}
+        self.assertEqual(exported_media("anbernic_linux", media), ["b.jpg"])
+        self.assertEqual(sorted(exported_media("anbernic_android", media)), ["b.jpg", "i.png", "m.pdf", "v.mp4"])
+        self.assertEqual(sorted(exported_media("batocera", media)), ["b.jpg", "i.png", "m.pdf", "s.png", "v.mp4"])
+        self.assertEqual(exported_media("anbernic_linux", {"video": ["v.mp4"]}), [])
+
+    def test_the_export_reads_only_the_platforms_of_the_profile(self):
+        """Merkliste 76: a profile of nes alone reads no other folder's gamelist.xml."""
+        from unittest import mock
+
+        import workbench_export
+        import workbench_profiles
+
+        profile = workbench_profiles.Profile("Nur NES", "batocera", platforms=["nes"])
+        read = []
+        original = workbench_export._golden_info
+
+        def spy(folder):
+            read.append(folder.name)
+            return original(folder)
+
+        with mock.patch.object(workbench_export, "_golden_info", spy):
+            selection = workbench_profiles.select(self.roms, profile, only_taken=True)
+        self.assertEqual(set(read), {"nes"})
+        self.assertEqual(sorted(choice.folder for choice in selection.taken()), ["nes", "nes", "nes"])
+        read.clear()
+        with mock.patch.object(workbench_export, "_golden_info", spy):
+            workbench_profiles.select(self.roms, profile)  # the profile page: all, for its numbers
+        self.assertEqual(set(read), {"nes", "psx", "snes"})
+
+    def test_only_games_with_a_manual(self):
+        """Merkliste 75: a manual is a condition of its own."""
+        from workbench_db import has_metadata, metadata_score
+        from workbench_profiles import PROFILE_METADATA
+
+        self.assertIn("manual", PROFILE_METADATA)
+        self.assertTrue(has_metadata("manual", {}, ["manual", "image"]))
+        self.assertFalse(has_metadata("manual", {}, ["image"]))
+        self.assertEqual(metadata_score({}, ["manual"]), 0)  # no points of its own
+        self.assertEqual(self.taken(metadata=["manual"])[0], [])
 
     def test_only_games_with_the_ticked_metadata(self):
         import workbench_profiles

@@ -240,8 +240,7 @@ def _left_out(relative: str) -> bool:
 def emulator_file(relative: str) -> bool:
     """A file of the emulator, not of a game: a save game, save state, setting or arcade board memory beside the
     games (Title.srm, 720.nv) or anything in an emulator's folder (mame2010/cfg, psp/PSP/SAVEDATA). An export
-    copies it only while the target has none: the device's own one is never overwritten or removed
-    (Merkliste 48)."""
+    never copies it (Merkliste 82), and never removes the device's own one (Merkliste 48)."""
     from workbench_db import EMULATOR_FOLDERS
     from workbench_gamelist import is_side_file
 
@@ -313,7 +312,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         from workbench_profiles import select
 
         backend = profile.backend
-        selection = select(root, profile) if golden is not None else None
+        selection = select(root, profile, only_taken=True) if golden is not None else None
         chosen = selection.files() if selection is not None else {}
     elif golden is not None:
         from workbench_profiles import locked_files
@@ -354,6 +353,8 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     extensions = ES_DE_ANDROID if backend == ANBERNIC_ANDROID else None  # what the frontend starts per system
     # The folder of the standard name first: its files keep their names where two share a target folder.
     platforms.sort(key=lambda item: (item[0] != item[1], item[0].casefold()))
+    if chosen is not None:  # a profile: only the folders it takes from are read and counted (Merkliste 76)
+        platforms = [(folder, system) for folder, system in platforms if folder in chosen]
     for number, (folder, system) in enumerate(platforms, 1):
         if progress:
             progress(tr("export.checking", platform=folder), number, len(platforms))
@@ -381,9 +382,10 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             if relative in games and unsupported(extensions, name, relative):
                 plan.unsupported.append((folder, relative))  # the frontend would skip it (Merkliste 47)
                 continue
-            emulator = emulator_file(relative)
+            if emulator_file(relative):
+                continue  # save games, save states and settings stay out (Merkliste 82); the device's own stay
             if relative in locked.get(folder, ()):
-                if not emulator and (target / name / relative).is_file():
+                if (target / name / relative).is_file():
                     plan.deletions.append(target / name / relative)  # an earlier export put it there
                 continue
             destination = relative
@@ -397,8 +399,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             taken[destination.casefold()] = folder
             platform.names[relative] = destination
             plan.wanted.add(target / name / destination)
-            if _unchanged(source_dir / relative, target / name / destination) or (
-                    emulator and (target / name / destination).exists()):  # the device's own one stays
+            if _unchanged(source_dir / relative, target / name / destination):
                 platform.current += 1
                 continue
             platform.copies.append((relative, destination))
@@ -708,35 +709,65 @@ def _batocera_medium(plan: ExportPlan, platform: ExportPlatform, category: str, 
     return _add_medium(platform, source, plan.target / platform.target / relative, used)
 
 
+_PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+
+
+def anbernic_picture(media: dict) -> str | None:
+    """The one picture Anbernic's stock Linux gets of a game's media ({category: [path]}): the first picture
+    in _PICTURE_ORDER."""
+    for category in _PICTURE_ORDER:
+        for path in media.get(category, []):
+            if PurePosixPath(path).suffix.casefold() in _PICTURE_SUFFIXES:
+                return path
+    return None
+
+
+def esde_media(media: dict) -> list:
+    """[(ES-DE's folder, path)]: the first fitting category of a game's media for each of ES-DE's folders."""
+    chosen, done = [], set()
+    for category in sorted(media, key=lambda name: (_PICTURE_ORDER + (name,)).index(name)):
+        folder = _ESDE_FOLDERS.get(category)
+        if folder is None or folder in done or not media[category]:
+            continue
+        done.add(folder)
+        chosen.append((folder, media[category][0]))
+    return chosen
+
+
+def exported_media(backend: str, media: dict) -> list:
+    """The paths of a game's media ({category: [path]}) an export for backend writes: Knulli and Batocera
+    all, Anbernic Linux one picture, Android (ES-DE) one per ES-DE folder. A profile's size limit counts only
+    these (Merkliste 81)."""
+    if backend == ANBERNIC_LINUX:
+        picture = anbernic_picture(media)
+        return [picture] if picture is not None else []
+    if backend == ANBERNIC_ANDROID:
+        return [path for _folder, path in esde_media(media)]
+    return [path for paths in media.values() for path in paths]
+
+
 def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, converting: bool) -> None:
     """Anbernic's stock Linux: one picture per game, Imgs/<ROM name>.png; a picture in another format is
     converted if Pillow is there, else counted as left out."""
-    for category in _PICTURE_ORDER:
-        for path in media.get(category, []):
-            source = _source_of(plan.root, platform.folder, path)
-            if source.suffix.casefold() not in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
-                continue
-            target = plan.target / platform.target / "Imgs" / (PurePosixPath(rom).stem + ".png")
-            if source.suffix.casefold() == ".png":
-                _add_medium(platform, source, target, {})
-            elif converting:
-                _add_medium(platform, source, target, {}, convert=True)
-            else:
-                platform.no_png += 1
-            return
+    path = anbernic_picture(media)
+    if path is None:
+        return
+    source = _source_of(plan.root, platform.folder, path)
+    target = plan.target / platform.target / "Imgs" / (PurePosixPath(rom).stem + ".png")
+    if source.suffix.casefold() == ".png":
+        _add_medium(platform, source, target, {})
+    elif converting:
+        _add_medium(platform, source, target, {}, convert=True)
+    else:
+        platform.no_png += 1
 
 
 def _esde_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, used: dict) -> None:
     """Android with ES-DE: ES-DE/downloaded_media/<system>/<folder>/<ROM name>.<ext>, the first fitting
     category per folder."""
     base = plan.esde / "downloaded_media" / platform.target
-    done = set()
-    for category in sorted(media, key=lambda name: (_PICTURE_ORDER + (name,)).index(name)):
-        folder = _ESDE_FOLDERS.get(category)
-        if folder is None or folder in done:
-            continue
-        done.add(folder)
-        source = _source_of(plan.root, platform.folder, media[category][0])
+    for folder, path in esde_media(media):
+        source = _source_of(plan.root, platform.folder, path)
         stem = PurePosixPath(rom).stem
         _add_medium(platform, source, base / folder / (stem + source.suffix.casefold()), used)
 
