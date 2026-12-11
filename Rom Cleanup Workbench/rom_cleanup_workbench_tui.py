@@ -1022,10 +1022,15 @@ class OverviewScreen(Screen):
             for column, cell in zip(columns, self._cells(row)):
                 table.update_cell(row.folder, column, cell)
             table.update_cell(row.folder, "platform", self._platform_cell(row))
+            from workbench_db import OWN_ROW
+
+            if OWN_ROW + row.folder in {key.value for key in table.rows}:  # a new name shows behind the arrow too
+                table.update_cell(OWN_ROW + row.folder, "platform", self._platform_cell(row, below=True, own=True))
             group = getattr(self, "_group_of", {}).get(row.folder)
             if group is not None:
                 label, key = group
-                members = [self.rows[folder] for folder, (other, _key) in self._group_of.items() if other == label]
+                members = [self.rows[folder] for folder, (other, _key) in self._group_of.items()
+                           if other == label and folder in self.rows]  # not the own folder's row
                 for column, cell in zip(columns, self._sums(members)):
                     table.update_cell(key, column, cell)
         for column, value in zip(self._NUMBERS, self._totals()):

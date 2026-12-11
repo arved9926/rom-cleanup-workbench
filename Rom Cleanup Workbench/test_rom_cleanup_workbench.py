@@ -2389,8 +2389,11 @@ class OverviewTerminalBase(unittest.IsolatedAsyncioTestCase):
     def overview_rows(self, app):
         table = app.screen.query_one("#overview-table")
         # The cells carry a space on either side (the table has no padding of its own).
+        from workbench_db import OWN_ROW
+
+        # the platforms, without their manufacturers' headings and the rows of their own folders (Merkliste 72)
         return {key.value: [str(cell).strip() for cell in table.get_row(key)] for key in table.rows
-                if not key.value.startswith("*maker*")}  # the platforms, without their manufacturers' headings
+                if not key.value.startswith(("*maker*", OWN_ROW))}
 
 
 class OverviewTerminalTests(OverviewTerminalBase):
@@ -2403,7 +2406,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
                 await self.settle(app, pilot)
                 row = app.screen.query_one("#overview-buttons")
                 shown = [widget for widget in row.children if widget.display]
-                self.assertEqual(len(shown), 12)  # ten buttons and two switches; Cancel only while scanning
+                self.assertEqual(len(shown), 11)  # nine buttons and two switches (no Enrich since Merkliste 65); Cancel only while scanning
                 for widget in shown:
                     region = widget.region
                     self.assertGreaterEqual(region.x, row.region.x, (width, widget.id))
@@ -8355,7 +8358,11 @@ class RenamePlatformTerminalTests(OverviewTerminalBase):
             field.value = "sfc x"
             await pilot.press("enter")
             await self.settle(app, pilot)
-            self.assertEqual(self.overview_rows(app)["my games"][0], "my games  → sfc x")
+            from workbench_db import OWN_ROW
+
+            self.assertEqual(self.overview_rows(app)["my games"][0], "sfc x")  # the heading: its new name (Merkliste 72)
+            own = str(app.screen.query_one("#overview-table").get_row(OWN_ROW + "my games")[0]).strip()  # a new overview
+            self.assertTrue(own.endswith("my games  → sfc x"), own)
             self.assertEqual(app.screen.selected(), "my games")
             await pilot.press("f2")
             await pilot.pause()
@@ -10155,7 +10162,10 @@ class ExportTerminalTests(OverviewTerminalBase):
             await self.settle(app, pilot)
             await pilot.press("b")
             await pilot.pause()
-            app.screen.query_one("#answer-1").press()  # Anbernic Linux
+            from textual.widgets import Button
+
+            # Anbernic Linux, wherever the variants below their bases put it
+            next(button for button in app.screen.query(Button) if str(button.label) == "Anbernic Linux").press()
             await self.settle(app, pilot)
             self.assertIn("Export for Anbernic Linux", str(app.screen.query_one("#question-text").render()))
             app.screen.query_one("#answer-0").press()
@@ -13282,9 +13292,9 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             page = await self.golden_page(app, pilot)
             release, real = threading.Event(), workbench_profiles.select
 
-            def select(root, profile):
+            def select(root, profile, **options):  # progress: the platforms counted (Merkliste 82)
                 release.wait(10)
-                return real(root, profile)
+                return real(root, profile, **options)
 
             with mock.patch.object(workbench_profiles, "select", select):
                 await pilot.press("p")

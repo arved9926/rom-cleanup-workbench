@@ -1486,13 +1486,14 @@ class OverviewPanel:
             return
         self.rows[row.folder] = row
         if self.tree.exists(row.folder):
-            from workbench_db import OWN_ROW, platform_heading
+            from workbench_db import OWN_ROW, own_folder_label, platform_heading
 
             heading = self.tree.exists(OWN_ROW + row.folder)  # a platform's heading (Merkliste 72)
             self.tree.item(row.folder, text=platform_heading(row) if heading else self._label(row),
                            values=self._values(row), tags=self._tags(row))
             if heading:
-                self.tree.item(OWN_ROW + row.folder, tags=self._tags(row))
+                self.tree.item(OWN_ROW + row.folder, text=own_folder_label(row, self.window.collection_root),
+                               tags=self._tags(row))  # a new name shows behind the arrow too
             group = self._group_of.get(row.folder)
             if group is not None and self.tree.exists(group):
                 self.tree.item(group, values=self._sums([self.rows[folder] for folder in self.tree.get_children(group)]))
