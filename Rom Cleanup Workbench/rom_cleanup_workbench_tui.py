@@ -729,7 +729,6 @@ class OverviewScreen(Screen):
         Binding("t,T", "system", show=False),
         Binding("v,V", "normalize", show=False),
         Binding("b,B", "export", show=False),
-        Binding("i,I", "enrich", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
         Binding("d,D", "toggle_full", show=False),
@@ -765,7 +764,6 @@ class OverviewScreen(Screen):
             yield Button(tr("overview.scan_all"), id="overview-scan-all", compact=True)
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
-            yield Button(tr("overview.enrich"), id="overview-enrich", compact=True)
             yield Button(tr("overview.sources"), id="overview-sources", compact=True)
             yield Button(tr("golden.view_button"), id="overview-golden-view", compact=True)
             yield Button(tr("golden.button"), id="overview-golden", compact=True)
@@ -1018,7 +1016,7 @@ class OverviewScreen(Screen):
         event.stop()
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
                    "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
-                   "overview-merge": self.action_merge, "overview-enrich": self.action_enrich,
+                   "overview-merge": self.action_merge,
                    "overview-sources": self.action_sources,
                    "overview-rename": self.action_rename,
                    "overview-golden": self.action_cleanup_all, "overview-export": self.action_export,
@@ -1113,11 +1111,6 @@ class OverviewScreen(Screen):
             self.show_status(tr("merge.cancelled"))
             return
         await self.run_action("app.quit")
-
-    def action_enrich(self) -> None:
-        """i or Enrich...: choose the other roms folder; the dry run asks afterwards."""
-        if not self._waiting():
-            self.dismiss("enrich")
 
     def action_sources(self) -> None:
         """Collections...: include another roms folder, only in the database, or take one out (Merkliste 50)."""
@@ -1214,7 +1207,7 @@ class OverviewScreen(Screen):
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
         for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-export",
-                          "#overview-enrich", "#overview-sources", "#overview-golden", "#overview-full"):
+                          "#overview-sources", "#overview-golden", "#overview-full"):
             self.query_one(widget_id).disabled = scanning
         if not scanning:
             self.refresh_export()
@@ -3455,8 +3448,6 @@ class WorkbenchApp(App):
     def _overview_closed(self, choice) -> None:
         if choice == "folder":
             self._open_folder_choice()
-        elif choice == "enrich":
-            self.push_screen(FolderScreen(self.collection_root.parent), self._donor_chosen)
         elif choice == "sources":
             self.manage_sources()
         elif isinstance(choice, tuple) and choice[0] == "reload":  # n changed a merge: every row anew
@@ -3699,6 +3690,7 @@ class WorkbenchApp(App):
         root = self.collection_root
         with Collection(root) as collection:
             sources, listed = listed_sources(collection)
+            donors = collection.donors()
         buttons = (("sources.add", "add"),) + ((("sources.remove", "remove"),) if sources else ()) \
             + (("settings.cancel", None),)
 
@@ -3733,13 +3725,13 @@ class WorkbenchApp(App):
             self.push_screen(NameScreen(title, tr("sources.name_prompt", folder=folder), folder.name),
                              lambda name: named(folder, name))
 
-        def removed(name, yes) -> None:
+        def removed(name, yes, keep=False) -> None:
             if not yes:
                 back()
                 return
             with Collection(root) as collection:
-                count = collection.remove_source(name)
-            back(tr("sources.removed", name=name, count=count))
+                count = collection.remove_source(name, keep=keep)
+            back(tr("sources.removed_kept" if keep else "sources.removed", name=name, count=count))
 
         def to_remove(name) -> None:
             name = (name or "").strip()
@@ -3747,6 +3739,11 @@ class WorkbenchApp(App):
                 back()
             elif name not in dict(sources):
                 self.show_message("info", title, tr("sources.unknown", name=name), then=lambda _answer: back())
+            elif name in dict(donors):  # one for its information and media: keep what it filled? (Merkliste 69)
+                self.ask("warning", title, tr("sources.remove_donor", name=name),
+                         (("sources.remove_keep", True), ("sources.remove_take_back", False),
+                          ("settings.cancel", None)), True,
+                         then=lambda keep: back() if keep is None else removed(name, True, keep=keep))
             else:
                 self.ask("warning", title, tr("sources.remove_confirm", name=name),
                          (("sources.remove", True), ("settings.cancel", False)), False,
@@ -3761,80 +3758,6 @@ class WorkbenchApp(App):
                 back()
 
         self.ask("question", title, tr("sources.intro", list=listed), buttons, "add", then=answered)
-
-    def _donor_chosen(self, folder: Path | None) -> None:
-        self.action_overview()
-        if folder is not None:
-            self.call_after_refresh(self.enrich_from, Path(folder))
-
-    def enrich_from(self, donor: Path) -> None:
-        """The dry run in the background, one question with its result, then the enrichment. Enriched from
-        this donor before: first the offer to discard what it gave."""
-        from workbench_enrich import EnrichOutcome, apply_enrich, discard_enrichment, enrich_plan, enriched_from
-
-        screen = self.screen
-        root = self.collection_root
-        if not isinstance(screen, OverviewScreen) or root is None or self.deleting:
-            return
-        title = tr("enrich.title")
-        try:
-            config = self.config_loader()
-        except (OSError, ValueError) as error:
-            self.show_message("error", title, str(error))
-            return
-
-        def planned(plan, error) -> None:
-            if error is not None:
-                self.show_message("error", title, error)
-                return
-            if not plan.games():
-                self.show_message("info", title, tr("enrich.nothing") + "\n\n" + plan.message().split("\n\n", 1)[-1])
-                return
-
-            def answered(yes) -> None:
-                if not yes or self.deleting:
-                    return
-                self._overview_rows = None  # every platform may change: the overview is computed anew
-                self._in_background(screen, lambda report: apply_enrich(plan, lambda done, total: report(
-                    tr("enrich.progress", done=done, total=total), done, total)),
-                    lambda outcome, error: self._enrich_finished(
-                        screen, outcome if error is None else EnrichOutcome(errors=[error])),
-                    banner=tr("enrich.patience"))
-
-            self.ask("question", title, plan.message(), then=answered)
-
-        def plan_it() -> None:
-            self._in_background(screen, lambda report: enrich_plan(
-                root, donor, config, lambda platform, done, total, phase: report(
-                    tr(f"enrich.{phase}", platform=platform, done=done, total=total), done, total)), planned,
-                banner=tr("enrich.patience"))
-
-        games, media = enriched_from(root, donor)
-        if games or media:
-            def chosen(answer) -> None:
-                if answer == "run":
-                    plan_it()
-                elif answer == "discard":
-                    games, media = discard_enrichment(root, donor)
-                    if self.screen is screen:
-                        self.pop_screen()
-                    self._show_overview(tr("enrich.discarded", games=games, media=media))
-
-            self.ask("question", title, tr("enrich.again", donor=donor, games=games, media=media),
-                     (("enrich.again_run", "run"), ("enrich.discard", "discard"), ("settings.cancel", None)),
-                     "run", then=chosen)
-        else:
-            plan_it()
-
-    def _enrich_finished(self, screen: OverviewScreen, outcome) -> None:
-        self.deleting = False
-        if self.screen is screen:
-            self.pop_screen()
-        message = outcome.message()
-        self._show_overview(message.split("\n")[0])
-        if outcome.errors:
-            self.had_errors = True
-        self.show_message("warning" if outcome.errors else "info", tr("enrich.title"), message)
 
     def merge_platforms(self, screen: OverviewScreen, source: str, target: str) -> None:
         """j on the target: plans that source goes into target in the golden copy; both are analysed as one

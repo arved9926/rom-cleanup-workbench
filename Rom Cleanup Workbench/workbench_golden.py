@@ -775,9 +775,13 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         if stale:
             rows = overview(root, config)
         # A collection only for information and media gives what is new in it or for new games (Merkliste 54).
-        from workbench_enrich import enrich_from_donors
+        from translations import tr as _tr
+        from workbench_enrich import enrich_from_donors, enrich_within
 
         plan.enriched = enrich_from_donors(root, config, progress)
+        within = enrich_within(root, config, progress)  # the arcade folders among themselves (Merkliste 69)
+        if within:
+            plan.enriched.append((_tr("golden.within"), within))
     with Collection(root) as collection:
         plan.to_keep = collection.donor_media_to_keep()
     jobs: dict[str, Job] = {}

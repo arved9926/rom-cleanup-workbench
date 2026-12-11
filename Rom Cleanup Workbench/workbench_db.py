@@ -46,7 +46,7 @@ CHANGED = "changed"
 
 DATABASE_FOLDER = ".rom_cleanup_workbench"
 DATABASE_NAME = "rom_cleanup_workbench.sqlite"
-SCHEMA_VERSION = 17  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
+SCHEMA_VERSION = 18  # 2: platforms.no_games; 3: game_info, media, gamelist_files; 4: gamelist_files.source;
 # 5: platforms.removed; 6: game_info.donor_json; 8: platforms.info_points (7, never released: info_games);
 # 9: platforms.system; 10: golden_files, golden_platforms (the golden copy);
 # 11: platforms.merge_into, platforms.golden_name (the plan: j, v and F2 no longer change the collection);
@@ -56,10 +56,12 @@ SCHEMA_VERSION = 17  # 2: platforms.no_games; 3: game_info, media, gamelist_file
 # 15: sources (other collections included in this one, Merkliste 50), donor_checksums (Merkliste 53)
 # 16: sources.kind, sources.stamp (a collection only for information and media, Merkliste 54)
 # 17: media.kept_from (a donor's medium copied into the game repository, Merkliste 66)
+# 18: stamps (what F12 did last by itself, such as the arcade folders among themselves, Merkliste 69)
 _UNREAD = object()  # a stamp not read yet (None means: there is no gamelist.xml)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_info (version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS stamps (name TEXT PRIMARY KEY, stamp TEXT);  -- see Collection.stamp
 CREATE TABLE IF NOT EXISTS platforms (
     id INTEGER PRIMARY KEY,
     folder TEXT NOT NULL UNIQUE,
@@ -485,6 +487,9 @@ class Collection:
                 if "kept_from" not in columns:
                     self._db.execute("ALTER TABLE media ADD COLUMN kept_from TEXT")
                 self._db.execute("UPDATE schema_info SET version = 17")
+        if version < 18:  # the table was created above
+            with self._db:
+                self._db.execute("UPDATE schema_info SET version = 18")
         _register_sources(self.root, self.sources())
 
     def close(self) -> None:
@@ -524,6 +529,29 @@ class Collection:
         with self._db:
             self._db.execute("UPDATE sources SET stamp = ? WHERE name = ?", (stamp, name))
 
+    def stamp(self, name: str) -> str | None:
+        """What a step F12 does by itself saw last time (arcade folders among themselves: "within")."""
+        row = self._db.execute("SELECT stamp FROM stamps WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else None
+
+    def set_stamp(self, name: str, stamp: str) -> None:
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO stamps (name, stamp) VALUES (?, ?)", (name, stamp))
+
+    def info_stamp(self, folders) -> str:
+        """The game information of these folders in short: entries, filled text and media."""
+        parts = []
+        for folder in sorted(folders):
+            platform_id = self._platform_id(folder, create=False)
+            if platform_id is None:
+                continue
+            info = self._db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(COALESCE(description, '')) + LENGTH(COALESCE(developer, '')) "
+                "+ LENGTH(COALESCE(genre, ''))), 0) FROM game_info WHERE platform_id = ?", (platform_id,)).fetchone()
+            media = self._db.execute("SELECT COUNT(*) FROM media WHERE platform_id = ?", (platform_id,)).fetchone()[0]
+            parts.append(f"{folder}={info[0]}:{info[1]}:{media}")
+        return ";".join(parts)
+
     def files_stamp(self) -> str:
         """The own collection's files in short: their number and size; new or gone games change it."""
         count, size = self._db.execute("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM files").fetchone()
@@ -553,12 +581,13 @@ class Collection:
                              (name, str(path), position, METADATA if kind == METADATA else WHOLE))
         _register_sources(self.root, self.sources())
 
-    def remove_source(self, name: str) -> int:
+    def remove_source(self, name: str, keep: bool = False) -> int:
         """Takes an included collection out again: its platforms leave the database (the next F12 takes their
-        games out of the golden copy). One only for information and media gives back what it filled. The
-        folder itself is not touched. Returns the platforms dropped."""
+        games out of the golden copy). One only for information and media gives back what it filled, unless
+        keep: then it only leaves the list (Merkliste 69). The folder itself is not touched. Returns the
+        platforms dropped."""
         donor = dict(self.donors()).get(name)
-        if donor is not None:
+        if donor is not None and not keep:
             self.discard_enrichment(donor.name, str(donor.absolute()))
         prefix = source_prefix(name)
         keys = [key for (key,) in self._db.execute("SELECT folder FROM platforms") if key.startswith(prefix)]

@@ -1322,7 +1322,7 @@ class CollectionDatabaseTests(CollectionDatabaseBase):
         self.assertTrue((folder / "rom_cleanup_workbench.sqlite").is_file())
         self.assertEqual(collection.path, folder / "rom_cleanup_workbench.sqlite")
         self.assertFalse((self.roms / ".rom_cleanup_workbench").exists())  # nothing in the collection
-        self.assertEqual(workbench_db.SCHEMA_VERSION, 17)
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 18)
 
     def test_platforms_are_the_visible_subfolders(self):
         (self.roms / ".git").mkdir()
@@ -2056,7 +2056,7 @@ class OverviewWindowTests(OverviewWindowBase):
             self.assertTrue(collection.is_no_games("nes"))
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
             tables = {name for (name,) in collection._db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertEqual(version, 17)  # and the tables of versions 3 and 4 are there as well
+        self.assertEqual(version, 18)  # and the tables of versions 3 and 4 are there as well
         self.assertTrue({"game_info", "media", "gamelist_files"} <= tables)
 
     def test_a_deleted_folder_is_dropped_from_the_database(self):
@@ -2461,96 +2461,6 @@ class OverviewTerminalTests(OverviewTerminalBase):
             self.assertTrue(all(button.region.bottom <= 30 and button.region.height for button in buttons))
             await pilot.press("tab")
             self.assertIn(app.focused, buttons)  # Tab stays on the buttons
-
-    async def test_i_enriches_from_another_roms_folder(self):
-        import workbench_db
-
-        donor = self.roms.parent / "donor"
-        (donor / "nes").mkdir(parents=True)
-        (donor / "nes" / "Title (USA).nes").write_bytes(b"u")
-        (donor / "nes" / "gamelist.xml").write_text(
-            "<gameList><game><path>./Title (USA).nes</path><name>Title</name><desc>From the donor</desc></game>"
-            "</gameList>", encoding="utf-8")
-        workbench_db.scan_all(self.roms)
-        app = self.app(self.roms)
-        async with app.run_test(size=(140, 30)) as pilot:
-            await self.settle(app, pilot)
-            await pilot.press("i")
-            await pilot.pause()
-            self.assertIsInstance(app.screen, self.tui.FolderScreen)
-            app.screen.dismiss(donor)
-            await self.settle(app, pilot)
-            self.assertTrue(app.question_open())
-            self.assertIn("1 game(s) get information: 2 field(s) filled", self.text_of(app.screen, "#question-text"))
-            await pilot.press("left", "enter")  # Yes
-            await self.settle(app, pilot)
-            self.assertIn("1 game(s) enriched", self.text_of(app.screen, "#question-text"))
-        info = workbench_db.load_game_info(self.roms / "nes")
-        self.assertEqual(info["Title (USA).nes"]["description"], "From the donor")
-
-    async def test_a_double_click_on_a_donor_enriched_before_asks_and_discard_works(self):
-        import workbench_db
-        import workbench_enrich
-
-        donor = self.roms.parent / "donor"
-        (donor / "nes").mkdir(parents=True)
-        (donor / "nes" / "Title (USA).nes").write_bytes(b"u")
-        (donor / "nes" / "gamelist.xml").write_text(
-            "<gameList><game><path>./Title (USA).nes</path><name>Title</name><desc>From the donor</desc></game>"
-            "</gameList>", encoding="utf-8")
-        workbench_db.scan_all(self.roms)
-        app = self.app(self.roms)
-        workbench_enrich.apply_enrich(workbench_enrich.enrich_plan(self.roms, donor, app.config_loader()))
-        self.assertEqual(workbench_enrich.enriched_from(self.roms, donor), (1, 0))
-        async with app.run_test(size=(140, 40)) as pilot:
-            await self.settle(app, pilot)
-            await pilot.press("i")
-            await pilot.pause()
-            screen = app.screen
-            self.assertIsInstance(screen, self.tui.FolderScreen)
-            screen.reveal(donor)
-            await pilot.pause()
-            await pilot.pause()
-            tree = screen.query_one("#folder-tree")
-            self.assertEqual(tree.cursor_node.data["path"].name, "donor")
-            row = tree.cursor_node.line - tree.scroll_offset.y
-            await pilot.click(tree, offset=(20, row), times=2)
-            await self.settle(app, pilot)
-            self.assertTrue(app.question_open())
-            self.assertIn("Discard", [str(button.label) for button in app.screen.query("#question-buttons Button")])
-            discard = next(button for button in app.screen.query("#question-buttons Button")
-                           if str(button.label) == "Discard")
-            await pilot.click(discard)
-            await self.settle(app, pilot)
-        self.assertEqual(workbench_enrich.enriched_from(self.roms, donor), (0, 0))
-
-    async def test_a_red_banner_shows_while_enrich_runs(self):
-        import threading
-
-        import workbench_enrich
-
-        donor = self.roms.parent / "slow-donor"
-        donor.mkdir()
-        release = threading.Event()
-
-        def slow_plan(*_args, **_kwargs):
-            release.wait(10)
-            raise ValueError("stopped")
-
-        app = self.app(self.roms)
-        with mock.patch.object(workbench_enrich, "enrich_plan", slow_plan):
-            async with app.run_test(size=(140, 30)) as pilot:
-                await self.settle(app, pilot)
-                overview = app.screen
-                app.enrich_from(donor)
-                await pilot.pause()
-                self.assertEqual(str(overview.query_one("#overview-banner").render()), "Enrich can take several minutes to hours. Please be patient.")
-                release.set()
-                for _ in range(50):
-                    await self.settle(app, pilot)
-                    if not app.deleting:
-                        break
-                self.assertFalse(overview.query("#overview-banner"))
 
     async def test_f12_builds_the_golden_copy_and_leaves_the_collection(self):
         import workbench_db
@@ -8465,6 +8375,28 @@ class EnrichTests(OverviewWindowBase):
         info = workbench_db.load_game_info(self.roms / "arcade")["joust.zip"]
         self.assertEqual((info["description"], info.get("developer")), ("Short", None))
 
+    def test_f12_lets_the_arcade_folders_fill_each_other_by_itself(self):
+        """Merkliste 69: with Enrich... gone, F12 does it, and only when something changed."""
+        import workbench_db
+        import workbench_golden
+
+        for folder in ("arcade", "mame"):
+            (self.roms / folder).mkdir()
+            with zipfile.ZipFile(self.roms / folder / "joust.zip", "w") as archive:
+                archive.writestr("a.rom", b"joust-a")
+                archive.writestr("b.rom", b"joust-b")
+        (self.roms / "mame" / "gamelist.xml").write_text(
+            "<gameList><game><path>./joust.zip</path><name>Joust</name><desc>The full history</desc></game>"
+            "</gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertIn(("the own arcade folders among themselves", 1), plan.enriched)
+        self.assertIn("Filled from the own arcade folders among themselves: 1 game(s)", plan.message())
+        info = workbench_db.load_game_info(self.roms / "arcade")["joust.zip"]
+        self.assertEqual(info["description"], "The full history")
+        again = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertEqual(again.enriched, [])  # nothing changed: not again
+
     def test_which_folders_are_arcade_folders(self):
         from workbench_enrich import is_arcade_folder
 
@@ -8628,22 +8560,6 @@ class EnrichTests(OverviewWindowBase):
             info = collection.game_info("nes/top")
         self.assertEqual(info["Contra Again (USA).nes"]["description"], "Run and gun")
 
-    def test_i_in_the_window_chooses_the_donor_and_asks(self):
-        window = self.make_window(self.roms)
-        window.open_folder(self.roms)
-        window._enrich_key()
-        self.assertIsNotNone(window.folder_panel)
-        self.assertTrue(window._choosing_donor)
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", side_effect=[True, False]) as ask, \
-                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
-            window.folder_chosen(self.donor)
-            self.finish(window)
-        self.assertIn("Enrich from", ask.call_args_list[0].args[1])
-        self.assertEqual(len(ask.call_args_list), 1)  # no offer to write the gamelist.xml any more
-        self.assertIn("3 game(s) enriched", info.call_args.args[1])
-        self.assertIsNotNone(window.overview_panel)
-        self.assertFalse(window._choosing_donor)
-
     def test_the_golden_copy_copies_the_media_and_names_missing_ones(self):
         import shutil
 
@@ -8667,46 +8583,6 @@ class EnrichTests(OverviewWindowBase):
         self.assertIn("1 medium/media cannot be found and stay out, for example nes/Contra (USA).nes (image)",
                       plan.message())
 
-    def test_a_red_banner_shows_while_enrich_runs(self):
-        import threading
-        import tkinter as tk
-
-        import workbench_enrich
-
-        window = self.make_window(self.roms)
-        window.open_folder(self.roms)
-        donor = self.roms.parent / "slow-donor"
-        donor.mkdir()
-        release = threading.Event()
-
-        def slow_plan(*_args, **_kwargs):
-            release.wait(10)
-            raise ValueError("stopped")
-
-        def banners():
-            return [widget.cget("text") for widget in window.middle.place_slaves() if isinstance(widget, tk.Label)]
-
-        def banners():  # above the overview, not over it
-            return [widget.cget("text") for widget in window.root.pack_slaves() if isinstance(widget, tk.Label)
-                    and widget.cget("text").startswith("Enrich")]
-
-        with mock.patch.object(workbench_enrich, "enrich_plan", slow_plan), \
-                mock.patch("rom_cleanup_workbench_window.messagebox.showerror"):
-            window.enrich_from(donor)
-            window.root.update()
-            self.assertEqual(banners(), ["Enrich can take several minutes to hours. Please be patient."])
-            self.assertIn("disabled", window.folder_button.state())  # nothing else meanwhile
-            with mock.patch.object(window, "ask", side_effect=AssertionError("asked")):
-                window.choose_directory()
-            self.assertIsNone(window.folder_panel)
-            release.set()
-            deadline = time.monotonic() + 10
-            while window._busy is not None and time.monotonic() < deadline:
-                window.root.update()
-                time.sleep(0.01)
-        self.assertEqual(banners(), [])
-        self.assertNotIn("disabled", window.folder_button.state())
-
     def test_enriching_again_offers_to_discard(self):
         import workbench_db
         import workbench_enrich
@@ -8725,32 +8601,6 @@ class EnrichTests(OverviewWindowBase):
         self.assertEqual(info["Pac-Man (USA).nes"]["name"], "Pac-Man")  # created entry: its file's title again
         self.assertIsNone(info["Pac-Man (USA).nes"]["players"])
         self.assertEqual(workbench_enrich.enriched_from(self.roms, self.donor), (0, 0))
-
-    def test_i_in_the_window_on_the_same_donor_offers_to_discard(self):
-        import workbench_db
-        import workbench_enrich
-
-        workbench_enrich.apply_enrich(self.plan())
-        window = self.make_window(self.roms)
-        window.open_folder(self.roms)
-        window._enrich_key()
-        # ask without a text field answers with the value alone (a pair here hid a crash: "run" unpacked)
-        with mock.patch.object(window, "ask", return_value="discard") as ask:
-            window.folder_chosen(self.donor)
-        self.assertIn("was enriched from", ask.call_args.args[2])
-        self.assertEqual(window.status.get(), "Discarded what the other collection gave: information of 3 game(s), "
-                                              "1 media file(s). Fields edited by hand stay.")
-        self.assertIsNone(workbench_db.load_game_info(self.roms / "nes")["Contra (USA).nes"]["description"])
-
-    def test_choosing_the_collection_itself_enriches_its_arcade_folders_among_themselves(self):
-        window = self.make_window(self.roms)
-        window.open_folder(self.roms)
-        window._enrich_key()
-        with mock.patch.object(window, "enrich_from") as enrich,                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
-            window.folder_chosen(self.roms)
-        enrich.assert_called_once_with(self.roms)  # no refusal any more (Merkliste 21)
-        info.assert_not_called()
-
 
 class EquivalentMediaTests(OverviewWindowBase):
     """Media a file name does not fit exactly, assigned by the rules' name comparison."""
@@ -9194,7 +9044,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(gamelist_files)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("source", columns)
-        self.assertEqual(version, 17)
+        self.assertEqual(version, 18)
 
     def test_an_older_database_gets_the_donor_column(self):
         import sqlite3
@@ -9212,7 +9062,7 @@ class FrontendPlacesTests(OverviewWindowBase):
             columns = {row[1] for row in collection._db.execute("PRAGMA table_info(game_info)")}
             version = collection._db.execute("SELECT version FROM schema_info").fetchone()[0]
         self.assertIn("donor_json", columns)
-        self.assertEqual(version, 17)
+        self.assertEqual(version, 18)
 
     def test_an_older_database_gets_the_removed_column_and_counts_again(self):
         import sqlite3
@@ -11307,6 +11157,60 @@ class GameRepositoryTerminalTests(OverviewTerminalBase):
         assert_collection_unchanged(self, before)
 
 
+class IncludedCollectionsWindowTests(OverviewWindowBase):
+    """Merkliste 67 and 69: Collections... in the window chooses the folder with the program's own folder
+    choice; taking out a collection for information and media asks whether what it filled stays."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("snes", "Mario (USA).sfc", b"mario")
+        apart = tempfile.TemporaryDirectory()
+        self.addCleanup(apart.cleanup)
+        self.donor = Path(apart.name) / "Scraped"
+        (self.donor / "snes").mkdir(parents=True)
+        (self.donor / "snes" / "Mario (USA).sfc").write_bytes(b"mario")
+        (self.donor / "snes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Mario (USA).sfc</path><name>Mario</name><desc>From Scraped</desc></game>"
+            "</gameList>", encoding="utf-8")
+
+    def test_add_uses_the_own_folder_choice_and_asks_name_and_kind(self):
+        import workbench_db
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        self.assertFalse(hasattr(window, "_enrich_key"))  # Enrich... is gone (Merkliste 69)
+        with mock.patch.object(window, "ask", return_value="add"), \
+                mock.patch("tkinter.filedialog.askdirectory", side_effect=AssertionError("Windows dialog")):
+            window._sources_key()
+        self.assertIsNotNone(window.folder_panel)  # Merkliste 67
+        self.assertTrue(window._choosing_source)
+        with mock.patch.object(window, "ask", side_effect=[(True, "Scraped"), workbench_db.METADATA]):
+            window.folder_chosen(self.donor)
+        self.assertIsNone(window.folder_panel)
+        self.assertIsNotNone(window.overview_panel)
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.donors(), [("Scraped", self.donor)])
+
+    def test_removing_a_collection_for_information_can_keep_what_it_filled(self):
+        import workbench_db
+        import workbench_golden
+
+        with workbench_db.Collection(self.roms) as collection:
+            collection.add_source("Scraped", self.donor, workbench_db.METADATA)
+        workbench_db.scan_all(self.roms)
+        workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        with mock.patch.object(window, "ask", side_effect=[(True, "Scraped"), True]) as ask:
+            window.remove_source(["Scraped"])
+        self.assertIn("Keep what it filled", ask.call_args.args[2])
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.donors(), [])
+        info = workbench_db.load_game_info(self.roms / "snes")["Mario (USA).sfc"]
+        self.assertEqual(info["description"], "From Scraped")  # kept
+        self.assertIn("what it filled stays", window.status.get())
+
+
 class IncludedCollectionsTerminalTests(OverviewTerminalBase):
     """Merkliste 50, step 5: Collections... in the terminal version, as in the window."""
 
@@ -11354,6 +11258,33 @@ class IncludedCollectionsTerminalTests(OverviewTerminalBase):
             with workbench_db.Collection(self.roms) as collection:
                 self.assertEqual(collection.sources(), [])
         assert_collection_unchanged(self, before)
+
+
+    async def test_taking_out_a_collection_for_information_asks_whether_to_keep(self):
+        import workbench_db
+
+        apart = tempfile.TemporaryDirectory()
+        self.addCleanup(apart.cleanup)
+        donor = Path(apart.name) / "Scraped"
+        (donor / "snes").mkdir(parents=True)
+        with workbench_db.Collection(self.roms) as collection:
+            collection.add_source("Scraped", donor, workbench_db.METADATA)
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            self.assertFalse(hasattr(app.screen, "action_enrich"))  # Enrich... is gone (Merkliste 69)
+            app.screen.action_sources()
+            await self.settle(app, pilot)
+            app.screen.dismiss("remove")
+            await self.settle(app, pilot)
+            app.screen.dismiss("Scraped")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)  # keep or take back (Merkliste 69)
+            app.screen.dismiss(True)
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            with workbench_db.Collection(self.roms) as collection:
+                self.assertEqual(collection.donors(), [])
 
 
 class GoldenCopyTests(OverviewWindowBase):
