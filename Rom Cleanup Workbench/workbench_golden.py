@@ -452,12 +452,15 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
 
 def _renamed_references(path: Path, renamed: dict[str, str]) -> str | None:
     """The text of a .cue or .m3u with the names of renamed files replaced; None if it cannot be read."""
-    try:
-        text = path.read_bytes().decode("utf-8")
-    except UnicodeDecodeError:
-        text = path.read_bytes().decode("latin-1")
-    except OSError:
+    from workbench_profiles import read_index_file
+
+    data = read_index_file(path)  # a disc image under the wrong extension is copied as it is (Merkliste 95)
+    if data is None:
         return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
     for old in sorted(renamed, key=len, reverse=True):
         text = re.sub(re.escape(old), lambda _match, new=renamed[old]: new, text, flags=re.IGNORECASE)
     return text

@@ -334,16 +334,33 @@ class Selection:
         return {folder: tuple(entry) for folder, entry in result.items()}
 
 
+INDEX_FILE_LIMIT = 1024 * 1024  # a real .cue, .gdi or .m3u has a few hundred bytes (Merkliste 95)
+
+
+def read_index_file(path: Path) -> bytes | None:
+    """The content of a .cue, .gdi or .m3u, None if it cannot be read or is no such list: larger than
+    INDEX_FILE_LIMIT, or not text (Merkliste 95: a 770 MB "Daytona USA (USA).gdi", a disc image under the wrong
+    extension, was read whole over the NAS at each choice of a profile)."""
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(INDEX_FILE_LIMIT + 1)
+    except OSError:
+        return None
+    if len(data) > INDEX_FILE_LIMIT or b"\x00" in data:
+        return None
+    return data
+
+
 def _referenced(folder: Path, rom: str) -> list[str]:
     """The files a .cue, .gdi or .m3u names, relative to the folder."""
     path = folder / rom
     suffix = path.suffix.casefold()
     if suffix not in (".cue", ".gdi", ".m3u"):
         return []
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    data = read_index_file(path)
+    if data is None:
         return []
+    text = data.decode("utf-8", errors="replace")
     names = []
     for line in text.splitlines():
         line = line.strip()
