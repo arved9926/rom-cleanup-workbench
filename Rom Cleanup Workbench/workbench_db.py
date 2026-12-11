@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS media (
     kept_from TEXT,  -- a donor's medium kept in the game repository: where it was in the donor
     UNIQUE (platform_id, rom, category, path)
 );
+CREATE INDEX IF NOT EXISTS media_path ON media (path);  -- keeping a donor's media finds its rows (Merkliste 71)
 -- The gamelist.xml read last: to see whether it changed, and what its import reported.
 CREATE TABLE IF NOT EXISTS gamelist_files (
     platform_id INTEGER NOT NULL UNIQUE REFERENCES platforms(id) ON DELETE CASCADE,
@@ -160,6 +161,7 @@ CREATE TABLE IF NOT EXISTS golden_files (
     size INTEGER,
     mtime_ns INTEGER
 );
+CREATE INDEX IF NOT EXISTS golden_files_source ON golden_files (source);  -- the same (Merkliste 71)
 -- What the golden copy of a platform was built from (golden_key), to show whether it is up to date.
 CREATE TABLE IF NOT EXISTS golden_platforms (
     folder TEXT PRIMARY KEY,

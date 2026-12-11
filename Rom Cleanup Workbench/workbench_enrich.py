@@ -55,7 +55,8 @@ def _same_system(first: str, second: str) -> bool:
 
 
 def pair_platforms(root: Path, donor: Path) -> tuple[list[tuple[Path, Path]], list[str]]:
-    """(our platform folder, donor folder) for every donor folder with a gamelist.xml; and the donor
+    """(our platform folder, donor folder) for every donor folder with a gamelist.xml, or without one but with
+    subfolders (only media, as a scraper keeps them: downloaded_images, manuals; Merkliste 70); and the donor
     folders without a partner."""
     from workbench_db import Collection, folder_path
     from workbench_gamelist import GAMELIST_NAME
@@ -67,7 +68,8 @@ def pair_platforms(root: Path, donor: Path) -> tuple[list[tuple[Path, Path]], li
         no_games = {key for key in merges if collection.is_no_games(key)}
     try:
         donors = sorted((folder for folder in Path(donor).iterdir()
-                         if folder.is_dir() and (folder / GAMELIST_NAME).is_file()), key=lambda folder: folder.name.casefold())
+                         if folder.is_dir() and ((folder / GAMELIST_NAME).is_file() or _media_only(folder))),
+                        key=lambda folder: folder.name.casefold())
     except OSError:
         donors = []
 
@@ -99,6 +101,15 @@ def pair_platforms(root: Path, donor: Path) -> tuple[list[tuple[Path, Path]], li
                 taken.add(directory)
                 pairs.append((directory, folder))
     return pairs, unpaired
+
+
+def _media_only(folder: Path) -> bool:
+    """A donor folder without a gamelist.xml whose subfolders may hold media (Merkliste 70)."""
+    try:
+        with os.scandir(folder) as found:
+            return any(entry.is_dir() and not entry.name.startswith(".") for entry in found)
+    except OSError:
+        return False
 
 
 def _sha256(path: Path) -> str | None:
@@ -262,6 +273,9 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
     except OSError as error:
         plan.problem = str(error)
         return plan
+    if not (donor / GAMELIST_NAME).is_file():
+        _plan_media_only(plan, root, donor, facts, info)
+        return plan
     donor_roms = {name: donor / name for name in donor_stamps}
     gamelist = read_gamelist(donor / GAMELIST_NAME, donor, donor_roms, any_rom=True)
     if gamelist.unreadable:
@@ -399,6 +413,38 @@ def _plan_platform(root: Path, directory: Path, donor: Path, config, report=None
             plan.matches.append(found)
     plan.unmatched = sum(1 for entry in entries if id(entry) not in used)
     return plan
+
+
+def _plan_media_only(plan: PlatformPlan, root: Path, donor: Path, facts, info: dict) -> None:
+    """A donor folder of only media, as a scraper keeps them (Skraper: downloaded_images/<name>-boxart.png,
+    manuals/<name>_(us).pdf; Merkliste 70): they go to our ROMs by the name, exactly or strictly by the rules'
+    name comparison, as the media a donor's gamelist.xml does not link. Only a category our game lacks."""
+    from rom_cleanup_workbench import save_file_stem
+    from workbench_gamelist import find_media
+
+    ours = [item.name for item in facts if save_file_stem(Path(item.name)) is None
+            and (info.get(item.name) or {}).get("kind") != "no_game"]
+    found = find_media(donor, ours, strict=True)
+    media: dict[str, list] = {}
+    for rom, category, path, _stamp in found.assigned:
+        media.setdefault(rom, []).append((category, path, False))
+    for rom, category, path, _stamp in found.equivalent:
+        media.setdefault(rom, []).append((category, path, True))
+    plan.entries = len(media)
+    for rom in sorted(media):
+        mine = info.get(rom) or {}
+        have = set((mine.get("media") or {}).keys())
+        match = Match(rom, rom, 2)
+        stem = Path(rom).stem
+        for category, path, by_name in sorted(media[rom], key=lambda item: (item[2], item[1])):
+            if category is None or category in have:
+                continue
+            source = donor / path
+            target = f"{_media_folder(category, mine, path)}/{stem}-{category}{source.suffix.casefold()}"
+            have.add(category)
+            match.media.append((category, source, target, by_name))
+        if match.gives():
+            plan.matches.append(match)
 
 
 def _add_content(by_content: dict, digest: str, entry) -> None:
@@ -556,6 +602,13 @@ def donor_stamp(collection, donor: Path) -> str:
         try:
             stat = (folder / GAMELIST_NAME).stat()
         except OSError:
+            try:  # only media (Merkliste 70): a file added or taken away changes its folder's time
+                with os.scandir(folder) as found:
+                    times = sorted(f"{entry.name}:{entry.stat().st_mtime_ns}" for entry in found if entry.is_dir())
+            except OSError:
+                continue
+            if times:
+                parts.append(f"{folder.name}=" + ",".join(times))
             continue
         parts.append(f"{folder.name}={stat.st_size}:{stat.st_mtime_ns}")
     return collection.files_stamp() + "|" + ";".join(parts)

@@ -9186,7 +9186,7 @@ class FrontendPlacesTests(OverviewWindowBase):
 
         folder = self.repository.database
         db = sqlite3.connect(folder / "rom_cleanup_workbench.sqlite")
-        db.executescript(workbench_db._SCHEMA.replace(",\n    source TEXT", ""))
+        db.executescript(workbench_db._SCHEMA.replace(",\n    source TEXT\n", "\n", 1))
         db.execute("INSERT INTO schema_info (version) VALUES (3)")
         db.commit()
         db.close()
@@ -13891,6 +13891,32 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
         self.assertEqual(workbench_golden.golden_states(self.roms, self.config, self.rows().values()).get("snes"),
                          "current")
         self.assertEqual([path.read_bytes() for path in shown], [b"box"])
+
+    def test_a_scrapers_media_folder_without_gamelist_fills_media_and_manuals(self):
+        import workbench_db
+        import workbench_golden
+
+        donor = self.other.parent / "Scraped"
+        images, manuals = donor / "snes" / "downloaded_images", donor / "snes" / "manuals"
+        images.mkdir(parents=True)
+        manuals.mkdir()
+        (images / "Mario (USA)-boxart.png").write_bytes(b"box")
+        (images / "Mario (USA)-video.mp4").write_bytes(b"vid")
+        (images / "Unknown Game-boxart.png").write_bytes(b"other")
+        (manuals / "Mario (USA)_(us).pdf").write_bytes(b"pdf")
+        with self.open() as collection:
+            collection.add_source("Scraped", donor, workbench_db.METADATA)
+        workbench_db.scan_all(self.roms)
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertEqual(plan.enriched, [("Scraped", 1)])  # Merkliste 70
+        media = workbench_db.load_game_info(self.roms / "snes")["Mario (USA).sfc"]["media"]
+        self.assertEqual(sorted(media), ["boxart", "manual", "video"])
+        self.assertTrue(media["manual"][0].endswith("Mario (USA)_(us).pdf"))
+        self.assertEqual(workbench_golden.golden_plan(self.roms, self.config, scan=True).enriched, [])  # unchanged
+        (images / "Mario (USA)-wheel.png").write_bytes(b"wheel")  # a new medium: the folder's time changes
+        import os
+        os.utime(images, ns=(images.stat().st_atime_ns, images.stat().st_mtime_ns + 5_000_000_000))
+        self.assertEqual(workbench_golden.golden_plan(self.roms, self.config, scan=True).enriched, [("Scraped", 1)])
 
     def test_discarding_a_donor_also_drops_its_kept_media(self):
         import workbench_db
