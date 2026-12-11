@@ -533,6 +533,16 @@ def is_frontend_helper(name: str) -> bool:
     return bool(_FRONTEND_HELPER.match(Path(PurePosixPath(name).name).stem))
 
 
+# RetroPie's scripts that start an emulator without a game (amiga/+Start Amiberry.sh, pc/+Start DOSBox.sh): no
+# games, and of no use on another device, so they stay out of the golden copy altogether (Merkliste 74).
+_LAUNCHER = re.compile(r"^\+\s*start\b.*\.sh$", re.IGNORECASE)
+
+
+def is_launcher(name: str) -> bool:
+    """A start script of RetroPie, such as "+Start Amiberry.sh"."""
+    return bool(_LAUNCHER.match(PurePosixPath(name).name))
+
+
 def is_no_game_file(name: str, size: int | None = None) -> bool:
     """A file among the games that is none: a helper file of a frontend (Scan_for_new_games.easyrpg) or an
     empty file (menu.ldb, menu.scummvm of ArkOS: 0 bytes). Merkliste 45."""

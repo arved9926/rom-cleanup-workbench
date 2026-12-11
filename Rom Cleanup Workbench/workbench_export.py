@@ -210,7 +210,7 @@ def _game_files(directory: Path, skip=()) -> list[str]:
     folders), without the gamelist.xml, side files, hidden files, media and emulator folders (hi, nvram,
     saves) and the subfolders in skip (collection subfolders: they go in on their own, if at all)."""
     from workbench_db import EMULATOR_FOLDERS, PLATFORM_SIDE_EXTENSIONS
-    from workbench_gamelist import category_of
+    from workbench_gamelist import category_of, is_launcher
 
     found = []
     for current, folders, names in os.walk(directory):
@@ -224,6 +224,8 @@ def _game_files(directory: Path, skip=()) -> list[str]:
             if name.startswith(".") or (top and (name.casefold().startswith("gamelist")
                                                  or Path(name).suffix.casefold() in PLATFORM_SIDE_EXTENSIONS)):
                 continue
+            if is_launcher(name):
+                continue  # RetroPie's +Start Amiberry.sh: no game, of no use elsewhere (Merkliste 74)
             found.append((here / name).relative_to(directory).as_posix())
     return found
 

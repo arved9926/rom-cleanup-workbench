@@ -1121,8 +1121,20 @@ def rom_files_with_stat(directory: Path) -> list[tuple[Path, os.stat_result]]:
 
     On Windows the folder listing already holds sizes, times and attributes, so this needs no call
     per file; that keeps the overview fast on large and slow drives. A folder without files of its own
-    whose subfolders are all initials (A to Z, 0-9, #) gives the files of those subfolders.
+    whose subfolders are all initials (A to Z, 0-9, #) gives the files of those subfolders. A mixed folder's
+    files of one platform (Merkliste 68): those of the folder and its subfolders that belong there.
     """
+    if getattr(directory, "platform", None):
+        from workbench_distribute import files_of
+
+        found = []
+        for name in files_of(directory):
+            path = Path(directory) / name
+            try:
+                found.append((path, path.stat()))
+            except OSError:
+                continue
+        return found
     found, folders = _listing(directory)
     if not found and len(folders) >= 2 and all(_INDEX_FOLDER_RE.match(name) for name in folders):
         for name in folders:
@@ -1134,13 +1146,19 @@ def rom_files_with_stat(directory: Path) -> list[tuple[Path, os.stat_result]]:
     return found
 
 
+def _is_launcher(name: str) -> bool:
+    from workbench_gamelist import is_launcher
+
+    return is_launcher(name)
+
+
 def _listing(directory: Path) -> tuple[list[tuple[Path, os.stat_result]], list[str]]:
     """The visible files of one folder with their stat, and its visible subfolders."""
     found, folders = [], []
     with os.scandir(directory) as entries:
         for entry in entries:
             name = entry.name
-            if name.startswith(".") or name.casefold().startswith(_NO_ROM_PREFIX):
+            if name.startswith(".") or name.casefold().startswith(_NO_ROM_PREFIX) or _is_launcher(name):
                 continue
             try:
                 is_file = entry.is_file()
