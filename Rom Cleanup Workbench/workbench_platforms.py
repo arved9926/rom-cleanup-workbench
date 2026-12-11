@@ -168,7 +168,41 @@ def release_year(folder: str) -> int | None:
 BATOCERA = "batocera"
 ANBERNIC_LINUX = "anbernic_linux"
 ANBERNIC_ANDROID = "anbernic_android"
-BACKENDS = (BATOCERA, ANBERNIC_LINUX, ANBERNIC_ANDROID)
+MUOS = "muos"
+BACKENDS = (BATOCERA, ANBERNIC_LINUX, ANBERNIC_ANDROID, MUOS)
+
+# muOS (Merkliste 80): standard name -> (folder name muOS assigns a core to by itself, its catalogue). Read from
+# /opt/muos/share/info/manifest/core.json of MustardOS 2606.0 (Andromeda): each system's "friendly" folder names
+# and "catalogue". The folder is the standard name where muOS knows it. Systems not in here: muOS has no core
+# (ps2, pgm2).
+MUOS_SYSTEMS = {
+    "nes": ("nes", "Nintendo NES - Famicom"), "fds": ("fds", "Nintendo Famicom Disk System"),
+    "snes": ("snes", "Nintendo SNES - SFC"), "n64": ("n64", "Nintendo N64"), "gb": ("gb", "Nintendo Game Boy"),
+    "gbc": ("gbc", "Nintendo Game Boy Color"), "gba": ("gba", "Nintendo Game Boy Advance"),
+    "nds": ("nds", "Nintendo DS"), "3ds": ("3ds", "Nintendo 3DS"), "virtualboy": ("virtualboy", "Nintendo Virtual Boy"),
+    "gameandwatch": ("gameandwatch", "Handheld Electronic - Game and Watch"),
+    "pokemini": ("pokemini", "Nintendo Pokemon Mini"), "mastersystem": ("mastersystem", "Sega Master System"),
+    "megadrive": ("megadrive", "Sega Mega Drive - Genesis"), "segacd": ("segacd", "Sega Mega CD - Sega CD"),
+    "sega32x": ("sega32x", "Sega 32X"), "gamegear": ("gamegear", "Sega Game Gear"),
+    "sg1000": ("sg1000", "Sega SG-1000"), "saturn": ("saturn", "Sega Saturn"),
+    "dreamcast": ("dreamcast", "Sega Dreamcast"), "psx": ("psx", "Sony PlayStation"),
+    "psp": ("psp", "Sony PlayStation Portable"), "pcengine": ("pcengine", "NEC PC Engine"),
+    "pcenginecd": ("pcenginecd", "NEC PC Engine CD"), "supergrafx": ("supergrafx", "NEC PC Engine SuperGrafx"),
+    "neogeo": ("neogeo", "SNK Neo Geo"), "neogeocd": ("neogeocd", "SNK Neo Geo CD"),
+    "ngp": ("ngp", "SNK Neo Geo Pocket - Color"), "ngpc": ("ngpc", "SNK Neo Geo Pocket - Color"),
+    "wswan": ("ws", "Bandai WonderSwan Color"), "wswanc": ("wsc", "Bandai WonderSwan Color"),
+    "mame": ("mame", "Arcade"), "fbneo": ("fbneo", "Arcade"), "cps1": ("cps1", "Arcade"), "cps2": ("cps2", "Arcade"),
+    "cps3": ("cps3", "Arcade"), "hbmame": ("hbmame", "Arcade"), "naomi": ("naomi", "Sega Atomiswave Naomi"),
+    "atomiswave": ("atomiswave", "Sega Atomiswave Naomi"), "atari2600": ("atari2600", "Atari 2600"),
+    "atari5200": ("atari5200", "Atari 5200"), "atari7800": ("atari7800", "Atari 7800"),
+    "atari800": ("atari800", "Atari 800"), "lynx": ("lynx", "Atari Lynx"), "jaguar": ("jaguar", "Atari Jaguar"),
+    "atarist": ("atarist", "Atari ST-STE-TT-Falcon"), "amiga500": ("amiga500", "Commodore Amiga"),
+    "c64": ("c64", "Commodore C64"), "c20": ("vic20", "Commodore VIC-20"), "msx1": ("msx1", "Microsoft MSX"),
+    "dos": ("dos", "PC DOS"), "pico8": ("pico8", "PICO-8"), "colecovision": ("colecovision", "ColecoVision"),
+    "intellivision": ("intellivision", "Mattel Intellivision"), "openbor": ("openbor", "OpenBOR"),
+    "scummvm": ("scummvm", "ScummVM"), "easyrpg": ("easyrpg", "RPG Maker 2000 - 2003"),
+    "ports": ("ports", "External - Ports"),
+}
 
 _CATALOG = """
 nes            FC          nes              famicom fc
@@ -311,9 +345,16 @@ def system_of(folder: str, family: str = "es") -> str | None:
 def target_name(system: str, backend: str) -> str | None:
     """The folder name a backend expects for a system; None if it does not know it. Systems outside the
     catalog keep their name in Batocera and are unknown elsewhere."""
+    if backend == MUOS:
+        return MUOS_SYSTEMS[system][0] if system in MUOS_SYSTEMS else None
     if system in CATALOG:
         return CATALOG[system].name_in(backend)
     return system if backend == BATOCERA else None
+
+
+def muos_catalogue(system: str) -> str | None:
+    """The folder of muOS's catalogue (box art, preview, text, manual) for a system; None if muOS has none."""
+    return MUOS_SYSTEMS[system][1] if system in MUOS_SYSTEMS else None
 
 
 def all_systems() -> list[str]:

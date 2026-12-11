@@ -26,7 +26,8 @@ Game information and media go along in the form of the target, read from the gol
 Knulli and Batocera get the gamelist.xml and the media in the platform folder, as in the golden copy;
 Anbernic's stock Linux one picture per game, Imgs/<ROM name>.png, and no gamelist; Android (ES-DE)
 ES-DE/gamelists/<system>/gamelist.xml and the media in ES-DE/downloaded_media/<system>/<covers, screenshots
-...>, named like the ROM.
+...>, named like the ROM; muOS the games in ROMS/<folder muOS knows> and box art, preview, manual and the
+description in MUOS/info/catalogue/<system>/<box, preview, manual, text>/<ROM name> (Merkliste 80).
 """
 from __future__ import annotations
 
@@ -35,16 +36,17 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from workbench_platforms import ANBERNIC_ANDROID, ANBERNIC_LINUX, BATOCERA, BACKENDS, target_name
+from workbench_platforms import ANBERNIC_ANDROID, ANBERNIC_LINUX, BATOCERA, BACKENDS, MUOS, muos_catalogue, target_name
 
 # The folder below the target that holds the platform folders.
-ROOT_FOLDERS = {BATOCERA: "roms", ANBERNIC_LINUX: "Roms", ANBERNIC_ANDROID: "ROMs"}
+ROOT_FOLDERS = {BATOCERA: "roms", ANBERNIC_LINUX: "Roms", ANBERNIC_ANDROID: "ROMs", MUOS: "ROMS"}
 TARGETS_FOLDER = "Targets"  # in the game repository, beside Golden Copy
 # In the folder of a profile's export: the files that export wrote, so that the next one removes what the
 # profile no longer takes (and nothing else).
 EXPORT_LIST = ".rcw-export.json"
 # The folder of each target system in Targets (Knulli takes the one of Batocera).
-TARGET_FOLDERS = {BATOCERA: "Batocera", ANBERNIC_LINUX: "Anbernic Linux", ANBERNIC_ANDROID: "Anbernic Android"}
+TARGET_FOLDERS = {BATOCERA: "Batocera", ANBERNIC_LINUX: "Anbernic Linux", ANBERNIC_ANDROID: "Anbernic Android",
+                  MUOS: "muOS"}
 # Folders of a platform that hold media, not games: the games' media go along by the database instead.
 _MEDIA_FOLDERS = {"media", "downloaded_images", "downloaded_media", "imgs", "art", "artwork"}
 # Anbernic's stock Linux shows one picture per game: the first category a game has, in this order.
@@ -109,7 +111,8 @@ class ExportPlan:
     wanted: set = field(default_factory=set)  # every file this export puts in place (written or already there)
     deletions: list = field(default_factory=list)  # files an earlier export wrote that are no longer taken (a
     # profile's: all it no longer takes; the whole golden copy's: the games locked since)
-    esde: Path | None = None  # Android: ES-DE's folder (gamelists, downloaded_media)
+    esde: Path | None = None  # Android: ES-DE's folder (gamelists, downloaded_media); muOS: its MUOS folder
+    texts: list = field(default_factory=list)  # [(path, text)]: muOS's descriptions, catalogue/<system>/text
     own: set = field(default_factory=set)  # the files an earlier export of the profile wrote (EXPORT_LIST)
     foreign: list = field(default_factory=list)  # [(target folder, games)]: games there no export of it wrote
     fresh: bool = False  # the gamelists are written anew, not mixed into what the target has
@@ -120,7 +123,8 @@ class ExportPlan:
     @property
     def files(self) -> int:
         """Everything to write: games, media and gamelists."""
-        return sum(len(platform.copies) + len(platform.media) for platform in self.platforms) + len(self.gamelists)
+        return (sum(len(platform.copies) + len(platform.media) for platform in self.platforms) + len(self.gamelists)
+                + len(self.texts))
 
     @property
     def size(self) -> int:
@@ -137,6 +141,8 @@ class ExportPlan:
         lines.append(tr("export.media", media=media,
                         current=sum(platform.media_current for platform in self.platforms),
                         gamelists=len(self.gamelists)))
+        if self.texts:
+            lines.append(tr("export.texts", count=len(self.texts)))
         no_png = sum(platform.no_png for platform in self.platforms)
         if no_png:
             lines.append(tr("export.no_png", count=no_png))
@@ -329,10 +335,10 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         plan.parents = len(selection.parents())
         plan.orphans = selection.orphans
     plan.esde = (Path(profile.esde_dir) if profile is not None and profile.esde_dir
-                 else plan.target.parent / "ES-DE")
+                 else plan.target.parent / ("MUOS" if backend == MUOS else "ES-DE"))
     if profile is not None:
         plan.own = set(_exported_before(plan.target))
-        if backend == ANBERNIC_ANDROID:
+        if backend in (ANBERNIC_ANDROID, MUOS):
             plan.own |= set(_exported_before(plan.esde))
         if target == default:  # an export before Merkliste 35 kept one list beside ROMs and ES-DE
             plan.own |= set(_exported_before(plan.target.parent))
@@ -661,6 +667,8 @@ def _plan_information(plan: ExportPlan) -> None:
                 gamelists.setdefault(plan.target / platform.target / "gamelist.xml", []).append(entry)
             elif plan.backend == ANBERNIC_LINUX:
                 _anbernic_picture(plan, platform, rom, media, converting)
+            elif plan.backend == MUOS:
+                _muos_media(plan, platform, rom, media, item, converting)
             else:
                 _esde_media(plan, platform, rom, media, used)
                 gamelists.setdefault(plan.esde / "gamelists" / platform.target / "gamelist.xml",
@@ -743,7 +751,65 @@ def exported_media(backend: str, media: dict) -> list:
         return [picture] if picture is not None else []
     if backend == ANBERNIC_ANDROID:
         return [path for _folder, path in esde_media(media)]
+    if backend == MUOS:
+        return [path for _kind, path in muos_media(media)]
     return [path for paths in media.values() for path in paths]
+
+
+_MUOS_PREVIEW = ("image", "screenshot", "titlescreen", "titleshot", "mix", "miximage")
+_MUOS_MANUALS = (".pdf", ".epub", ".cbz", ".txt")  # what muOS opens as a manual
+
+
+def muos_media(media: dict) -> list:
+    """[(muOS's catalogue folder, path)] of a game's media: box (the picture Anbernic Linux gets too), preview
+    (a screenshot, another than the box) and manual."""
+    chosen = []
+    box = anbernic_picture(media)
+    if box is not None:
+        chosen.append(("box", box))
+    for category in _MUOS_PREVIEW:
+        found = next((path for path in media.get(category, []) if path != box
+                      and PurePosixPath(path).suffix.casefold() in _PICTURE_SUFFIXES), None)
+        if found is not None:
+            chosen.append(("preview", found))
+            break
+    manual = next((path for path in media.get("manual", [])
+                   if PurePosixPath(path).suffix.casefold() in _MUOS_MANUALS), None)
+    if manual is not None:
+        chosen.append(("manual", manual))
+    return chosen
+
+
+def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, item: dict,
+                converting: bool) -> None:
+    """muOS: MUOS/info/catalogue/<system's catalogue>/box|preview/<ROM name>.png, manual/<ROM name>.pdf and the
+    description as text/<ROM name>.txt (Merkliste 80); a picture in another format is converted if Pillow is
+    there, else counted as left out."""
+    catalogue = muos_catalogue(platform.system)
+    if catalogue is None:
+        return
+    base = plan.esde / "info" / "catalogue" / catalogue
+    stem = PurePosixPath(rom).stem
+    for kind, path in muos_media(media):
+        source = _source_of(plan.root, platform.folder, path)
+        if kind == "manual":
+            _add_medium(platform, source, base / kind / (stem + source.suffix.casefold()), {})
+        elif source.suffix.casefold() == ".png":
+            _add_medium(platform, source, base / kind / (stem + ".png"), {})
+        elif converting:
+            _add_medium(platform, source, base / kind / (stem + ".png"), {}, convert=True)
+        else:
+            platform.no_png += 1
+    description = str(item.get("description") or "").strip()
+    if description:
+        path = base / "text" / (stem + ".txt")
+        plan.wanted.add(path)
+        try:
+            if path.read_text(encoding="utf-8") == description:
+                return
+        except (OSError, UnicodeDecodeError):
+            pass
+        plan.texts.append((path, description))
 
 
 def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, converting: bool) -> None:
@@ -838,6 +904,14 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                 left.add(target.stat().st_size)
             except Exception as error:  # OSError, or a picture Pillow cannot read
                 outcome.errors.append(f"{platform.folder}: {source.name}: {error}")
+    for path, text in plan.texts:  # muOS's descriptions
+        done += 1
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            outcome.copied += 1
+        except OSError as error:
+            outcome.errors.append(f"{path}: {error}")
     for path, text in plan.gamelists:
         done += 1
         if progress:
@@ -856,7 +930,7 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
         import json
 
         wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
-        folders = [plan.target] + ([plan.esde] if plan.backend == ANBERNIC_ANDROID else [])
+        folders = [plan.target] + ([plan.esde] if plan.backend in (ANBERNIC_ANDROID, MUOS) else [])
         for folder in folders:
             try:
                 folder.mkdir(parents=True, exist_ok=True)

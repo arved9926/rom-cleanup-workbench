@@ -10034,6 +10034,26 @@ class ExportInformationTests(OverviewWindowBase):
                                            "Anbernic Linux/Roms/SFC/Imgs/C (USA).png"])
         self.assertEqual((self.targets / "Anbernic Linux/Roms/SFC/Imgs/C (USA).png").read_bytes(), b"png")
 
+    def test_muos_gets_its_folders_and_the_catalogue(self):
+        """Merkliste 80: the games in ROMS/<folder muOS knows>, box art and the description in
+        MUOS/info/catalogue/<system's catalogue>, named like the ROM without its extension."""
+        plan = self.export("muos")
+        self.assertIn("1 description(s) to write as text", plan.message())
+        catalogue = "muOS/MUOS/info/catalogue/Nintendo SNES - SFC"
+        self.assertEqual(self.exported(), [f"{catalogue}/box/C (USA).png", f"{catalogue}/text/C (USA).txt",
+                                           "muOS/ROMS/snes/C (USA).sfc", "muOS/ROMS/snes/D (USA).sfc"])
+        self.assertEqual((self.targets / catalogue / "text" / "C (USA).txt").read_text(encoding="utf-8"), "Text")
+
+    def test_muos_knows_the_folders_and_catalogues_of_its_core_list(self):
+        from workbench_export import muos_media
+        from workbench_platforms import MUOS, muos_catalogue, target_name
+
+        self.assertEqual((target_name("wswanc", MUOS), muos_catalogue("wswanc")), ("wsc", "Bandai WonderSwan Color"))
+        self.assertEqual((target_name("fbneo", MUOS), muos_catalogue("fbneo")), ("fbneo", "Arcade"))
+        self.assertIsNone(target_name("ps2", MUOS))
+        media = {"boxart": ["b.jpg"], "screenshot": ["s.png"], "manual": ["m.pdf"], "video": ["v.mp4"]}
+        self.assertEqual(muos_media(media), [("box", "b.jpg"), ("preview", "s.png"), ("manual", "m.pdf")])
+
     def test_a_picture_that_is_no_png_is_counted(self):
         import workbench_db
         import workbench_export
