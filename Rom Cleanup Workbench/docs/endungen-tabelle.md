@@ -190,7 +190,7 @@ Nach der Grundregel bleiben Spiele mit diesen Endungen draußen. In der Spalte �
 
 1. Teil 1 passt.
 2. Die Vorschläge aus Teil 2 werden zugeordnet.
-3. `.bin`: offen.
+3. `.bin` wird nicht zugeordnet (zu komplex und fehleranfällig); solche Spiele bleiben draußen und stehen in der Info-Datei.
 4. Das Programm darf Ordner neu anlegen, die die Golden Copy noch nicht hat (ändert Regel 6 von Merkliste 68).
 
 ## Fragen an dich
