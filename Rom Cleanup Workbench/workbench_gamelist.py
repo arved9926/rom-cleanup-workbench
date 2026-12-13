@@ -351,6 +351,17 @@ _LANGUAGE = re.compile(r"_\([a-z]{2}(?:[-,][a-z]{2})*\)$", re.IGNORECASE)  # Skr
 _SKIPPED_FOLDERS = {".rom_cleanup_workbench"}
 
 
+# Folder names of target systems that name no category in themselves (Merkliste 108): Anbernic's stock
+# Linux and Onion keep one picture per game in Imgs, muOS its screenshot in preview. Only as folder names:
+# a file "Game-preview.png" keeps no category.
+_FOLDER_CATEGORIES = {"imgs": "image", "img": "image", "preview": "screenshot", "previews": "screenshot"}
+
+
+def folder_category_of(name: str) -> str | None:
+    """The category a folder of media stands for: as category_of, and the folders of target systems."""
+    return category_of(name) or _FOLDER_CATEGORIES.get(name.casefold())
+
+
 def category_of(word: str) -> str | None:
     """The category a folder name or name ending stands for (plural as singular); None if none."""
     word = word.casefold()
@@ -463,7 +474,7 @@ def find_media(directory: Path, rom_names, known_paths=(), root: Path | None = N
                 continue
             stamp = (stat.st_size, stat.st_mtime_ns)
             stem = Path(entry.name).stem
-            folder_category = category_of(folder.name)
+            folder_category = folder_category_of(folder.name)
             roms, category = None, None
             if folder_category is not None:  # 1. a folder per category
                 roms = exact.get(stem) or stems.get(stem.casefold())

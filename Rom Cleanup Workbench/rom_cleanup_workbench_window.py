@@ -1406,7 +1406,7 @@ class OverviewPanel:
             self.tree.insert("", "end", group, text=label, values=self._sums(rows), tags=("maker",), open=True)
             for row in rows:
                 self._group_of[row.folder] = group
-                from workbench_db import OWN_ROW, own_folder_label, platform_heading, rows_below
+                from workbench_db import OWN_ROW, own_folder_label, own_folder_row, platform_heading, rows_below
 
                 # Every platform a heading with its folders below, the own one first (Merkliste 72).
                 self.tree.insert(group, "end", row.folder, text=platform_heading(row), values=self._values(row),
@@ -1414,7 +1414,7 @@ class OverviewPanel:
                 self._group_of[OWN_ROW + row.folder] = group
                 self.tree.insert(row.folder, "end", OWN_ROW + row.folder,
                                  text=own_folder_label(row, self.window.collection_root),
-                                 values=("",) * len(self._COLUMNS), tags=self._tags(row))
+                                 values=self._values(own_folder_row(row)), tags=self._tags(row))  # Merkliste 107
 
                 for below in rows_below(row, self.rows):  # folders that go into it, collection subfolders
                     self._group_of[below.folder] = group
@@ -1486,14 +1486,15 @@ class OverviewPanel:
             return
         self.rows[row.folder] = row
         if self.tree.exists(row.folder):
-            from workbench_db import OWN_ROW, own_folder_label, platform_heading
+            from workbench_db import OWN_ROW, own_folder_label, own_folder_row, platform_heading
 
             heading = self.tree.exists(OWN_ROW + row.folder)  # a platform's heading (Merkliste 72)
             self.tree.item(row.folder, text=platform_heading(row) if heading else self._label(row),
                            values=self._values(row), tags=self._tags(row))
             if heading:
                 self.tree.item(OWN_ROW + row.folder, text=own_folder_label(row, self.window.collection_root),
-                               tags=self._tags(row))  # a new name shows behind the arrow too
+                               values=self._values(own_folder_row(row)),
+                               tags=self._tags(row))  # a new name shows behind the arrow too; its numbers (107)
             group = self._group_of.get(row.folder)
             if group is not None and self.tree.exists(group):
                 self.tree.item(group, values=self._sums([self.rows[folder] for folder in self.tree.get_children(group)]))
