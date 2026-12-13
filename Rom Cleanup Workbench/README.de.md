@@ -133,6 +133,32 @@ Alle Befehle gibst du in einem Terminal ein. Die Beispiele gelten für Debian un
    ~/venvs/rom-cleanup-workbench/bin/pip install textual==8.2.8
    ```
 
+### Docker (zum Beispiel auf einer Synology)
+
+Auf einem NAS mit Docker, bei Synology der Container Manager, läuft die Terminal-Version in einem eigenen Container. Python und Textual brauchst du dann nicht auf dem NAS; der Container bringt beides mit und sieht nur die Ordner, die du ihm gibst. Die Befehle gibst du über SSH ein; Docker braucht dort `sudo`.
+
+1. **Das Programm auf das NAS bringen,** mit `git clone` wie unter Linux oder als ZIP-Datei, unter Windows entpackt und in eine Freigabe kopiert. Danach in den Programmordner wechseln, zum Beispiel:
+
+   ```bash
+   cd "/volume1/docker/rom-cleanup-workbench/Rom Cleanup Workbench"
+   ```
+
+2. **Das Image bauen** (einmal, und nach jeder neuen Version des Programms):
+
+   ```bash
+   sudo docker build -t rom-cleanup-workbench .
+   ```
+
+3. **Starten** mit dem Skript `workbench-docker.sh` und dem Ordner, den das Programm öffnen soll (ein Game-Repository oder eine Sammlung). `-m` gibt dem Container weitere Ordner, etwa den Ordner, in dem Sammlungen und Game-Repository nebeneinander liegen:
+
+   ```bash
+   sudo sh workbench-docker.sh -m /volume1/Spiele/Test /volume1/Spiele/Test/Game-Repository
+   ```
+
+Das Skript bindet jeden Ordner unter seinem eigenen Pfad ein, denn die Datenbank merkt sich Pfade, die beim nächsten Start wieder passen müssen. Ohne Ordner öffnet das Programm den zuletzt geöffneten; der muss dann mit `-m` dabei sein. Die Einstellungen und `redundanz_config.json` liegen in `~/.rom-cleanup-workbench` des Benutzers, der `sudo` aufruft (ein anderer Ort mit `WORKBENCH_CONFIG=…`), denn das Programm selbst liegt im Image. Das Programm läuft mit der Benutzer-ID dieses Benutzers, Golden Copy und Exporte gehören also ihm und nicht `root`. Ohne Skript gilt dasselbe: `docker run -it` mit `--user`, einem Ordner für `/config` und jedem Ordner unter seinem eigenen Pfad.
+
+Ein Game-Repository, das unter Windows angelegt wurde, gehört nicht in den Container: Es kennt die Sammlung unter einem Windows-Pfad (`O:\…`). Lege für den Container ein eigenes an, indem du die Sammlung im Container öffnest.
+
 ## Aufruf
 
 ### Windows

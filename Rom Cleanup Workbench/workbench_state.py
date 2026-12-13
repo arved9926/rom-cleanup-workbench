@@ -26,8 +26,19 @@ from pathlib import Path
 
 from translations import tr
 
+CONFIG_FOLDER_VARIABLE = "ROM_CLEANUP_WORKBENCH_CONFIG"
+
+
+def config_folder() -> Path:
+    """Where the settings and redundanz_config.json are kept: next to the program, or the folder the
+    environment variable ROM_CLEANUP_WORKBENCH_CONFIG names (the Docker container: the program lies in the
+    image, its settings in a folder of the NAS, Merkliste 99)."""
+    value = os.environ.get(CONFIG_FOLDER_VARIABLE, "").strip()
+    return Path(value) if value else Path(__file__).parent
+
+
 # A file of its own, so that the front ends do not rewrite the hand-maintained redundanz_config.json.
-SETTINGS_PATH = Path(__file__).with_name("rom_cleanup_workbench_settings.json")
+SETTINGS_PATH = config_folder() / "rom_cleanup_workbench_settings.json"
 _SCOPE_KEY = "scope"
 _CONFIRMED_KEY = "confirmed_save_files"
 _COLLECTION_KEY = "last_collection"

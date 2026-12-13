@@ -33,12 +33,13 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from translations import DEFAULT_LANGUAGE, LANGUAGES, NO_REGION_WORDS, set_language, tr
+from workbench_state import config_folder
 
 NO_REGION = "none"
 REVIEW_ALL = "all"
 # The radio button values in the window; without --review the saved choice applies there.
 _REVIEW_SCOPES = {REVIEW_ALL: "marked"}
-DEFAULT_CONFIG_PATH = Path(__file__).with_name("redundanz_config.json")
+DEFAULT_CONFIG_PATH = config_folder() / "redundanz_config.json"  # next to the program, or in the Docker container's /config
 DEFAULT_CONFIG = {
     # Entries after "none", such as "Beta", push a file back (see Config.rank). Japan stays a
     # region there, because it has other spellings: Japanese files come after files without region.
