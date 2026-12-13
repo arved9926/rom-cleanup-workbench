@@ -1121,8 +1121,8 @@ class TimeLeft:
             return ""
         seconds = elapsed * (self.total - self.done) / self.done
         if seconds < 60:
-            span = tr("time.under_minute")
-        elif seconds < 3600:
+            return tr("time.under_minute")  # not "about less than a minute" (Merkliste 100)
+        if seconds < 3600:
             span = tr("time.minutes", minutes=max(1, round(seconds / 60)))
         else:
             hours, minutes = divmod(round(seconds / 60), 60)

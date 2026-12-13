@@ -1706,6 +1706,7 @@ class ReviewWindow:
         # The ConfigFile from rom_cleanup_workbench.py; without one, the settings are not offered.
         self.config_file = config_file
         self.settings_panel = None
+        self._settings_from_overview = False  # s in the overview: closing the settings goes back there
         self.folder_panel = None
         self.keys_panel = None  # all keys, on F1 or ?
         self.info_panel = None  # the game view (i) or the gamelist report (g)
@@ -4219,15 +4220,25 @@ class ReviewWindow:
         return "break"
 
     def open_settings(self) -> None:
-        if self.config_file is None or self.settings_panel is not None or self.overview_panel is not None:
-            return  # in the overview there are no settings, as in the terminal version
+        """In a platform its settings; in the overview the general ones, for all platforms (Merkliste 102),
+        and closing them brings the overview back."""
+        if self.config_file is None or self.settings_panel is not None:
+            return
+        from_overview = self.overview_panel is not None
+        if from_overview:
+            if not self._overview_keys_work():
+                return  # something runs, or lies on top of the overview
+            self.close_overview()
         try:
             panel = SettingsPanel(self)
         except ValueError as error:
             # A broken file is not overwritten: It may contain entries the settings do not know.
             messagebox.showerror(tr("settings.error_title"), str(error), parent=self.root)
+            if from_overview:
+                self.show_overview()
             return
         self.settings_panel = panel
+        self._settings_from_overview = from_overview
         self._show_panel(panel.frame)
 
     def close_settings(self) -> None:
@@ -4237,6 +4248,9 @@ class ReviewWindow:
         self.settings_panel.frame.destroy()
         self.settings_panel = None
         self._hide_panel()
+        if self._settings_from_overview:  # opened in the overview: back there (Merkliste 102)
+            self._settings_from_overview = False
+            self.show_overview()
 
     def settings_platform(self) -> tuple[Path | None, str | None]:
         """(roms folder, platform) while a platform of a collection is open; else (None, None)."""
@@ -4266,10 +4280,11 @@ class ReviewWindow:
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("settings.error_title"), str(error), parent=self.root)
             return
-        self.close_settings()
+        from_overview = self._settings_from_overview
+        self.close_settings()  # from the overview: the overview again, computed anew when the rules changed
         if language != before["language"]:
             messagebox.showinfo(tr("settings.restart_title"), tr("settings.language_hint"), parent=self.root)
-        if rules_changed:
+        if rules_changed and not from_overview:
             self.start_analysis()
 
     def close(self) -> None:

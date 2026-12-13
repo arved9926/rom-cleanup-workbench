@@ -1902,7 +1902,7 @@ class OverviewWindowTests(OverviewWindowBase):
                 mock.patch.object(window, "open_platform", side_effect=AssertionError("opened")):
             press("<KeyPress-r>")
         scan_all.assert_called_once_with(only="nes")  # scanned in the overview, not opened
-        press("<KeyPress-s>")  # no settings in the overview
+        press("<KeyPress-s>")  # no settings without a configuration file (with one: the general ones, Merkliste 102)
         self.assertIsNone(window.settings_panel)
         press("<KeyPress-f>")
         self.assertIsNotNone(window.folder_panel)
@@ -2823,6 +2823,58 @@ class OwnPlatformSettingsTerminalTests(OverviewTerminalBase):
             with workbench_db.Collection(self.roms) as collection:
                 self.assertEqual(collection.own_config("nes")["region_priority"], ["Japan", "none", "USA"])
             self.assertEqual(rf.ConfigFile(config).read()["region_priority"], ["USA", "none", "Japan"])
+
+
+class GeneralSettingsInOverviewTests(OverviewWindowBase):
+    """Merkliste 102: s in the overview opens the general settings; closing them brings the overview back."""
+
+    def test_s_in_the_overview_opens_the_general_settings(self):
+        config = self.roms.parent / "redundanz_config.json"
+        config.write_text('{"language": "en", "region_priority": ["USA", "none", "Japan"]}', encoding="utf-8")
+        window = self.make_window(self.roms)
+        window.config_file = rf.ConfigFile(config)
+        window.open_folder(self.roms)
+        self.assertIsNotNone(window.overview_panel)
+        window.toggle_settings()
+        self.assertIsNotNone(window.settings_panel)
+        self.assertIsNone(window.overview_panel)
+        self.assertIsNone(window.settings_panel.platform)  # the general settings, for all platforms
+        window.toggle_settings()  # closed: the overview again
+        self.assertIsNone(window.settings_panel)
+        self.assertIsNotNone(window.overview_panel)
+        window.toggle_settings()
+        with mock.patch.object(window, "start_analysis", side_effect=AssertionError("analysed")):
+            window.save_settings(window.settings_panel)
+        self.assertIsNotNone(window.overview_panel)
+        self.assertEqual(window.directory, self.roms)
+
+
+class GeneralSettingsInOverviewTerminalTests(OverviewTerminalBase):
+    """Merkliste 102 and 105 in the terminal version: s opens the general settings, and the overview has the
+    title row of the program like every other page."""
+
+    async def test_s_in_the_overview_and_the_title_row(self):
+        config = self.roms.parent / "redundanz_config.json"
+        config.write_text('{"language": "en", "region_priority": ["USA", "none", "Japan"]}', encoding="utf-8")
+        app = self.tui.WorkbenchApp(self.analyze, self.roms, "all", config_file=rf.ConfigFile(config),
+                                    settings_path=self.settings, config_loader=lambda: self.config)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            self.assertEqual(str(app.screen.query_one("#title").render()), "Rom Cleanup Workbench")
+            self.assertIn(str(self.roms), str(app.screen.query_one("#folder").render()))
+            await pilot.press("s")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.SettingsScreen)
+            self.assertIsNone(app.screen.platform)  # the general settings
+            await pilot.press("escape")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            await pilot.press("s")
+            await self.settle(app, pilot)
+            await pilot.press("ctrl+s")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())  # back in the overview, no platform analysed
 
 
 class RescanFlagTests(unittest.TestCase):
@@ -12003,6 +12055,10 @@ class GoldenCopyTests(OverviewWindowBase):
         left.add(25_000)  # a quarter in an hour: three hours to go (Merkliste 63)
         self.assertEqual(left.text(), translations.tr(
             "time.left", span=translations.tr("time.hours", hours=3, minutes=0)))
+        now[0] += 1199  # 20 minutes for the last quarter: under a minute left, without "about" (Merkliste 100)
+        left.add(74_000)
+        self.assertEqual(left.text(), translations.tr("time.under_minute"))
+        self.assertNotIn("about", left.text())
 
     def test_f12_shows_the_time_left(self):
         import workbench_db
