@@ -20,8 +20,10 @@ ENV PYTHONUTF8=1 \
     HOME=/config
 
 COPY . /app
+# Files copied onto a Synology share often may be read by their owner only (ACLs). The container runs
+# with the ID of the user who starts it, so everybody gets read access to the program.
 # Writable for any user, in case the container starts without a folder of its own for /config.
-RUN mkdir -p /config && chmod 777 /config
+RUN chmod -R a+rX /app && mkdir -p /config && chmod 777 /config
 
 WORKDIR /app
 ENTRYPOINT ["python", "/app/rom_cleanup_workbench.py", "--tui"]
