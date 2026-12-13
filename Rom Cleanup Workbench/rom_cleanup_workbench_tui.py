@@ -743,6 +743,7 @@ class OverviewScreen(Screen):
         Binding("n,N", "toggle_no_games", show=False),
         Binding("g,G", "golden_view", show=False),
         Binding("f,F", "folder", show=False),
+        Binding("s,S", "settings", show=False),
     ]
     TOTAL = "*total*"
     LINE = "*line*"
@@ -757,9 +758,11 @@ class OverviewScreen(Screen):
         self.select_after = None  # the platform the cursor starts on (a renamed one, say)
 
     def compose(self) -> ComposeResult:
+        with Horizontal(id="title-row"):  # the program's name on top, as on every other page (Merkliste 105)
+            yield Static(APP_NAME, id="title")
+            yield Static(self.app._folder_text(), id="folder", markup=False)
         with Horizontal(id="overview-head"):
             yield Static(tr("overview.title"), id="overview-title", markup=False)
-            yield Static(tr("window.folder", directory=self.root_folder), id="overview-folder", markup=False)
         yield ShortKeys("overview", id="overview-keys")
         # No padding of its own: every cell carries a space on either side, so that the first heading line
         # can run on from one column into the next (Delete and Metadata above two columns each).
@@ -1159,6 +1162,11 @@ class OverviewScreen(Screen):
         """Collections...: include another roms folder, only in the database, or take one out (Merkliste 50)."""
         if not self._waiting():
             self.dismiss("sources")
+
+    def action_settings(self) -> None:
+        """s: the general settings, for all platforms (Merkliste 102); the overview comes back afterwards."""
+        if not self._waiting():
+            self.dismiss(("settings", self.selected()))
 
     def action_merge(self) -> None:
         """j or Merge...: first on the platform to merge, then on the target."""
@@ -2660,7 +2668,6 @@ class WorkbenchApp(App):
     #overview-keys { height: auto; margin-bottom: 1; text-align: right; }
     #overview-title { width: auto; text-style: bold; padding: 0 2 0 0; color: #3fb950; }
     .-colors16 #overview-title { color: #00aa00; }
-    #overview-folder { width: 1fr; text-align: right; }  /* as in the platform view */
     #overview-table { height: 1fr; }
     #golden-table { height: 1fr; margin: 0 1; }
     #golden-games { height: 1fr; margin: 0 1; }
@@ -3539,6 +3546,8 @@ class WorkbenchApp(App):
             self.manage_sources()
         elif isinstance(choice, tuple) and choice[0] == "reload":  # n changed a merge: every row anew
             self._show_overview(choice[2], select=choice[1])
+        elif isinstance(choice, tuple) and choice[0] == "settings":
+            self.open_general_settings(select=choice[1])
         elif choice:
             platform, rescan, full = choice
             from workbench_db import folder_path
@@ -4055,6 +4064,21 @@ class WorkbenchApp(App):
             return
         self.push_screen(screen, lambda _result: self._focus_now(self.query_one("#games", GameTable)))
 
+    def open_general_settings(self, select: str | None = None) -> None:
+        """s in the overview: the general settings (Merkliste 102). Afterwards the overview again, computed anew
+        when the rules changed."""
+        if self.config_file is None:
+            self._show_overview(select=select)
+            return
+        try:
+            screen = SettingsScreen(self.config_file, None, None)
+        except ValueError as error:
+            self.show_message("error", tr("settings.error_title"), str(error),
+                              then=lambda _answer: self._show_overview(select=select))
+            return
+        screen.from_overview = True
+        self.push_screen(screen, lambda _result: self._show_overview(select=select))
+
     def save_settings(self, screen: SettingsScreen) -> None:
         """Writes the settings, as the window does; a new priority or new tags take effect at once."""
         from workbench_db import save_settings_for
@@ -4077,7 +4101,7 @@ class WorkbenchApp(App):
             if language != before["language"]:
                 # The open program keeps its language, so that the list and its notes match.
                 self.show_message("info", tr("settings.restart_title"), tr("settings.language_hint"))
-            if rules_changed and self.directory is not None:
+            if rules_changed and self.directory is not None and not getattr(screen, "from_overview", False):
                 self.start_analysis()
 
         if rules_changed:
