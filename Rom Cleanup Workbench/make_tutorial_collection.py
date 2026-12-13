@@ -16,12 +16,14 @@
 
     python make_tutorial_collection.py [folder] [--language de] [--replace]
 
-The folder (default: RCW-Tutorial in your home folder) is a game repository and gets:
-    Originals/             the collection: nes, famicom, snes, megadrive (only ever read)
-    Database/              the database of the workbench
-    other_roms/            an older scraped collection, only read when enriching
+The folder (default: RCW-Tutorial in your home folder) gets:
+    Game-Repository/       the game repository of the practice collection:
+        Originals/         the collection: nes, famicom, snes, megadrive (only ever read)
+        Database/          the database of the workbench
+    other_roms/            an older scraped collection, included for information and media in lesson 8;
+                           it lies next to the game repository, for an included collection may not lie in it
     tutorial_config.json   the settings of the tutorial, so that yours stay as they are
-Golden Copy/ and Targets/ appear when the tutorial builds the golden copy and exports it.
+Golden Copy/ and Targets/ appear in the game repository when the tutorial builds the golden copy and exports it.
 
 The ROMs are a few KB of random bytes: no emulator can start them, and nothing real is at risk.
 """
@@ -36,6 +38,7 @@ import zlib
 from pathlib import Path
 
 MARKER = ".rcw-tutorial"  # only a folder with this file is ever replaced
+REPOSITORY = "Game-Repository"  # the game repository inside the practice folder
 ORIGINALS = "Originals"  # the collection inside the game repository
 LANGUAGES = ("en", "de", "it", "es", "fr", "ja")
 
@@ -115,7 +118,7 @@ def _media(folder: Path, names: list[str]) -> None:
 
 
 def build(target: Path, language: str) -> None:
-    roms = target / ORIGINALS
+    roms = target / REPOSITORY / ORIGINALS
     _write(roms / "nes", NES)
     (roms / "nes" / "Tetris (USA).srm").write_bytes(rom("nes/Tetris (USA).srm", 8))  # a save that stays
     _media(roms / "nes", ["images/Contra (USA)-image.png", "images/Contra (Japan)-image.png",
@@ -202,10 +205,11 @@ def main(argv: list[str] | None = None) -> int:
     build(target, args.language or _default_language())
     from workbench_db import create_repository
 
-    create_repository(target, target / ORIGINALS)  # the practice folder is the game repository of its collection
+    repository = target / REPOSITORY
+    create_repository(repository, repository / ORIGINALS)
     print(f"Practice collection created in {target}")
     print("Start the tutorial with:")
-    print(f'  python rom_cleanup_workbench.py "{target}" --config "{target / "tutorial_config.json"}"')
+    print(f'  python rom_cleanup_workbench.py "{repository}" --config "{target / "tutorial_config.json"}"')
     return 0
 
 

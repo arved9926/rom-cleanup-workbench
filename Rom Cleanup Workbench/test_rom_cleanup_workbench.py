@@ -10361,18 +10361,22 @@ class TutorialCollectionTests(unittest.TestCase):
     def marked(self, platform, config):
         import workbench_db
 
-        roms = self.target / "Originals"
+        roms = self.target / "Game-Repository" / "Originals"
         results = workbench_db.open_platform(roms, roms / platform, config)
         return {result.title: sorted(entry.path.name for entry in result.marked) for result in results}, results
 
     def test_the_lessons_find_what_the_tutorial_describes(self):
         import workbench_db
-        import workbench_enrich
+        import workbench_export
+        import workbench_golden
 
         self.assertEqual(self.make(), 0)
-        roms = self.target / "Originals"
+        roms = self.target / "Game-Repository" / "Originals"
+        # other_roms lies next to the game repository: an included collection may not lie in it (Merkliste 96)
         self.assertEqual(sorted(path.name for path in self.target.iterdir() if not path.name.startswith(".")),
-                         ["Database", "Originals", "other_roms", "tutorial_config.json"])
+                         ["Game-Repository", "other_roms", "tutorial_config.json"])
+        self.assertEqual(sorted(path.name for path in (self.target / "Game-Repository").iterdir()),
+                         ["Database", "Originals"])
         config = self.config()
         self.assertEqual(json.loads((self.target / "tutorial_config.json").read_text(encoding="utf-8"))["language"], "de")
         workbench_db.scan_all(roms, config=config)
@@ -10405,9 +10409,22 @@ class TutorialCollectionTests(unittest.TestCase):
         snes, _results = self.marked("snes", config)
         self.assertEqual(snes["Street Fighter II"], ["Street Fighter II (USA) (Hack).sfc"])
 
-        plan = workbench_enrich.enrich_plan(roms, self.target / "other_roms", config)  # lesson 8
-        steps = {platform.directory.name: platform.steps() for platform in plan.platforms}
-        self.assertEqual((steps["megadrive"][1], steps["megadrive"][3]), (2, 1))
+        translations.set_language("de")  # the numbers as the German tutorial quotes them
+        self.addCleanup(translations.set_language, "en")
+        plan = workbench_golden.golden_plan(roms, config)  # lesson 7
+        self.assertIn("23 Datei(en) zu schreiben", plan.message())
+        self.assertFalse(workbench_golden.run_golden(plan).errors)
+        with workbench_db.Collection(roms) as collection:  # lesson 8: Collections... > Add, information and media
+            collection.add_source("other_roms", self.target / "other_roms", workbench_db.METADATA)
+        plan = workbench_golden.golden_plan(roms, config, scan=True)  # lesson 9: F12 fills in from other_roms
+        message = plan.message()
+        self.assertIn("4 Datei(en) zu schreiben (1 KB), 22 schon aktuell", message)
+        self.assertIn("Ergänzt aus other_roms: 4 Spiel(e)", message)
+        self.assertIn("Danach werden 3 Medien", message)
+        self.assertFalse(workbench_golden.run_golden(plan).errors)
+        export = workbench_export.export_plan(roms, workbench_export.BATOCERA, config).message()
+        self.assertIn("16 Datei(en)", export)
+        self.assertIn("6 Medien zu kopieren, 0 schon da; 3 gamelist.xml", export)
 
     def test_an_existing_folder_is_only_replaced_when_it_is_a_practice_collection(self):
         self.target.mkdir()
@@ -10418,9 +10435,9 @@ class TutorialCollectionTests(unittest.TestCase):
         (self.target / "mine.txt").unlink()
         self.assertEqual(self.make(), 0)
         self.assertEqual(self.make(), 1)  # already there: only with --replace
-        (self.target / "Originals" / "nes" / "Contra (USA).nes").unlink()
+        (self.target / "Game-Repository" / "Originals" / "nes" / "Contra (USA).nes").unlink()
         self.assertEqual(self.make("--replace"), 0)
-        self.assertTrue((self.target / "Originals" / "nes" / "Contra (USA).nes").is_file())
+        self.assertTrue((self.target / "Game-Repository" / "Originals" / "nes" / "Contra (USA).nes").is_file())
 
 
 class CollectionUnchangedHelperTests(unittest.TestCase):
