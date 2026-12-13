@@ -36,7 +36,7 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.geometry import Region
 from textual.renderables.bar import Bar as BarRenderable
 from textual.screen import ModalScreen, Screen
@@ -56,6 +56,27 @@ from workbench_state import (
 )
 
 APP_NAME = "Rom Cleanup Workbench"
+
+
+def split_hint(text: str) -> tuple[str, str]:
+    """"Size at most in GB (empty: no limit); filled by rating" -> ("Size at most in GB", "empty: no limit;
+    filled by rating"): the label of a field and, apart, what it means when empty (Merkliste 104)."""
+    start = text.find(" (")
+    if start < 0:
+        label, hint = text, ""
+    else:
+        rest = text[start + 2:]
+        close = rest.rfind(")") if rest.count("(") else rest.find(")")
+        if close < 0:
+            label, hint = text[:start], rest
+        else:
+            after = rest[close + 1:].lstrip(";；。 ").strip()
+            label, hint = text[:start], rest[:close] + (f"; {after}" if after else "")
+    # "Folder for the games, e.g. an SD card's ROMs": what follows the comma is a hint too
+    comma = label.find(", ")
+    if comma > 0:
+        label, hint = label[:comma], label[comma + 2:] + (f"; {hint}" if hint else "")
+    return label, hint
 # As in the window: Rebuilding a long list on every keystroke would make typing sluggish.
 FILTER_DELAY = 0.2
 YES_NO = (("dialog.yes", True), ("dialog.no", False))
@@ -457,7 +478,19 @@ class QuestionScreen(ModalScreen):
             else:
                 color = "#e5383b" if red else "#1a7f37"
             self.query_one("#question").styles.border = ("ascii" if getattr(app, "ascii", False) else "tall", color)
+        self.query_one("#question").styles.width = self.width_for(self.message, app.size.width)
         self._focus_choice()
+
+    QUESTION_WIDTH, QUESTION_MAX = 72, 110  # the usual width; a long question grows up to the second
+
+    @classmethod
+    def width_for(cls, message: str, screen_width: int) -> int:
+        """A long line (a path, the dry run of an export) widens the question, up to 110 columns and never
+        beyond the terminal, so that it does not break in the middle of a word (Merkliste 101). Border,
+        padding, margins and the scroll bar take 12 columns."""
+        longest = max((len(line) for line in message.splitlines()), default=0)
+        limit = max(cls.QUESTION_WIDTH, min(cls.QUESTION_MAX, screen_width - 4))
+        return min(max(cls.QUESTION_WIDTH, longest + 12), limit)
 
     def _focus_choice(self) -> None:
         buttons = list(self.query(Button))
@@ -1782,10 +1815,15 @@ class GoldenOverviewScreen(Screen):
     COLUMNS = ("folder", "sources", "taken", "games", "size", "media", "complete", "gamelist", "state")
     TOTAL = "*total*"
 
+    # The buttons of the page, as the window has them above the table (Merkliste 103); the keys stay.
+    BUTTONS = {"golden-profile": "next_profile", "golden-new": "new_profile", "golden-edit": "edit_profile",
+               "golden-delete": "delete_profile", "golden-export": "export", "golden-back": "close"}
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "golden-back":  # Merkliste 18: back to the collection's overview, as g
+        action = self.BUTTONS.get(event.button.id)
+        if action is not None:  # Merkliste 18: Back to the collection goes to the overview, as g
             event.stop()
-            self.action_close()
+            getattr(self, f"action_{action}")()
 
     def __init__(self, root, rows, golden):
         from workbench_profiles import load_profiles
@@ -1813,6 +1851,11 @@ class GoldenOverviewScreen(Screen):
             yield Static(tr("golden.overview.hint"), id="keys-hint", markup=False)
         yield DataTable(id="golden-table", cursor_type="row", zebra_stripes=False)
         with Horizontal(id="golden-buttons"):
+            yield Button(self._profile_label(), id="golden-profile", compact=True)
+            yield Button(tr("profile.new"), id="golden-new", compact=True)
+            yield Button(tr("profile.edit"), id="golden-edit", compact=True)
+            yield Button(tr("profile.delete"), id="golden-delete", compact=True)
+            yield Button(tr("profile.export"), id="golden-export", compact=True)
             yield Button(tr("golden.back_button"), id="golden-back", compact=True)
         yield Static("", id="golden-summary")
         yield Static(tr("profile.hint"), id="golden-profile-hint", markup=False)
@@ -1821,6 +1864,25 @@ class GoldenOverviewScreen(Screen):
     def on_mount(self) -> None:
         self.fill()
         self.query_one("#golden-table", DataTable).focus()
+        self.call_after_refresh(self._wrap_buttons)
+
+    def on_resize(self, _event) -> None:
+        self.call_after_refresh(self._wrap_buttons)
+
+    def _wrap_buttons(self) -> None:
+        """The buttons in as many columns as the terminal is wide, the rest on a further line (as the overview)."""
+        rows = self.query("#golden-buttons")
+        if not rows:
+            return
+        row = rows.first()
+        shown = [widget for widget in row.children if widget.display]
+        if not shown or not row.size.width:
+            return
+        columns = OverviewScreen.button_columns([widget.outer_size.width for widget in shown], row.size.width)
+        lines = -(-len(shown) // columns)
+        if row.styles.grid_size_columns != columns or row.styles.height.value != lines:
+            row.styles.grid_size_columns = columns
+            row.styles.height = lines
         if not self.rows:
             self.app.notify(tr("golden.overview.empty"), timeout=6)
 
@@ -1930,6 +1992,10 @@ class GoldenOverviewScreen(Screen):
         from workbench_profiles import select
 
         self.profile = self.profiles[index] if index is not None and index < len(self.profiles) else None
+        try:
+            self.query_one("#golden-profile", Button).label = self._profile_label()
+        except Exception:  # noqa: BLE001 - not composed (yet)
+            pass
         if self.profile is None:
             self.selection = None
             self.fill()
@@ -1961,11 +2027,17 @@ class GoldenOverviewScreen(Screen):
 
         self.app.run_worker(work, thread=True, group="profile", exit_on_error=False)
 
+    def _profile_label(self) -> str:
+        """The first button: the profile chosen, p (or a click) the next one."""
+        name = self.profile.name if self.profile is not None else tr("profile.whole")
+        return f"{tr('profile.label')} {name} (p)"
+
     def _set_busy(self, busy: bool) -> None:
-        """While a profile's games are chosen: the button greyed out, the keys without effect (Merkliste 37, 38)."""
+        """While a profile's games are chosen: the buttons greyed out, the keys without effect (Merkliste 37, 38)."""
         self.busy = busy
         try:
-            self.query_one("#golden-back", Button).disabled = busy
+            for button in self.query("#golden-buttons > Button"):
+                button.disabled = busy
         except Exception:  # noqa: BLE001 - not composed (yet)
             pass
 
@@ -2103,46 +2175,69 @@ class ProfileScreen(Screen):
         with Horizontal(id="keys-head"):
             yield Static(Text(title, style=f"bold {yellow}"), id="keys-title")
             yield Static(tr("game.edit.tui_hint"), id="keys-hint", markup=False)
-        with Vertical(id="profile-body"):
+        # Merkliste 104: each label in one line with its field, at one width; what a field means when empty
+        # stands grey behind a short field or inside a long one; the groups apart by an empty line.
+        labels = {key: split_hint(tr(key, default=default)) for key, default in (
+            ("profile.field.name", ""), ("profile.field.backend", ""), ("profile.field.years", ""),
+            ("profile.field.size", ""), ("profile.field.stars", ""), ("profile.field.metadata", ""),
+            ("profile.field.games_dir", "Targets/…/ROMs"), ("profile.field.esde_dir", "Targets/…/ES-DE"))}
+        from rich.cells import cell_len
+
+        width = min(max(cell_len(label) for label, _hint in labels.values()) + 2, 34)  # longer ones wrap
+
+        def label(key: str) -> Static:
+            widget = Static(labels[key][0], classes="profile-label", markup=False)
+            widget.styles.width = width
+            return widget
+
+        def hint(key: str) -> Static:
+            return Static(labels[key][1], classes="profile-hint", markup=False)
+
+        with VerticalScroll(id="profile-body"):
             with Horizontal(classes="edit-row"):
-                yield Static(tr("profile.field.name"), classes="profile-label", markup=False)
+                yield label("profile.field.name")
                 yield Input(profile.name if profile is not None else "", id="profile-name", select_on_focus=False,
-                            compact=True)
+                            placeholder=labels["profile.field.name"][1], compact=True)
             with Horizontal(classes="edit-row"):
-                yield Static(tr("profile.field.backend"), classes="profile-label", markup=False)
+                yield label("profile.field.backend")
                 backend = profile.backend if profile is not None and profile.backend in BACKENDS else BACKENDS[0]
                 yield Select([(backend_label(name), name) for name in BACKENDS], value=backend, allow_blank=False,
                              id="profile-backend", compact=True)
-            with Horizontal(classes="edit-row"):
-                yield Static(tr("profile.field.years"), classes="profile-label", markup=False)
+            with Horizontal(classes="edit-row profile-group"):
+                yield label("profile.field.years")
                 yield Input(str(profile.year_from) if profile is not None and profile.year_from else "",
                             id="profile-year-from", classes="profile-short", compact=True)
+                yield Static("–", classes="profile-dash")
                 yield Input(str(profile.year_to) if profile is not None and profile.year_to else "",
                             id="profile-year-to", classes="profile-short", compact=True)
+                yield hint("profile.field.years")
             with Horizontal(classes="edit-row"):
-                yield Static(tr("profile.field.size"), classes="profile-label", markup=False)
+                yield label("profile.field.size")
                 yield Input(f"{size:g}" if size else "", id="profile-size", classes="profile-short", compact=True)
+                yield hint("profile.field.size")
             with Horizontal(classes="edit-row"):
-                yield Static(tr("profile.field.stars"), classes="profile-label", markup=False)
+                yield label("profile.field.stars")
                 yield Input(f"{profile.min_stars:g}" if profile is not None and profile.min_stars else "",
                             id="profile-stars", classes="profile-short", compact=True)
+                yield hint("profile.field.stars")
             with Horizontal(classes="edit-row"):
                 from textual.widgets import Checkbox
                 from workbench_profiles import PROFILE_METADATA
 
-                yield Static(tr("profile.field.metadata"), classes="profile-label", markup=False)
-                for name in PROFILE_METADATA:
-                    yield Checkbox(tr(f"profile.metadata.{name}"), profile is not None and name in profile.metadata,
-                                   id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
+                yield label("profile.field.metadata")
+                with Container(id="profile-metadata-grid"):  # three columns, so that a narrow terminal shows all
+                    for name in PROFILE_METADATA:
+                        yield Checkbox(tr(f"profile.metadata.{name}"),
+                                       profile is not None and name in profile.metadata,
+                                       id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
+                yield hint("profile.field.metadata")
             # Where the export goes (Merkliste 35): empty for Targets; typed, as the terminal has no folder dialog
-            for key, ident, value, default in (
-                    ("profile.field.games_dir", "profile-games-dir", profile.games_dir if profile else None,
-                     "Targets/…/ROMs"),
-                    ("profile.field.esde_dir", "profile-esde-dir", profile.esde_dir if profile else None,
-                     "Targets/…/ES-DE")):
-                with Horizontal(classes="edit-row"):
-                    yield Static(tr(key, default=default), classes="profile-label", markup=False)
-                    yield Input(value or "", id=ident, compact=True)
+            for number, (key, ident, value) in enumerate((
+                    ("profile.field.games_dir", "profile-games-dir", profile.games_dir if profile else None),
+                    ("profile.field.esde_dir", "profile-esde-dir", profile.esde_dir if profile else None))):
+                with Horizontal(classes="edit-row profile-group" if number == 0 else "edit-row"):
+                    yield label(key)
+                    yield Input(value or "", id=ident, placeholder=labels[key][1], compact=True)
             # Merkliste 34: each list as wide as its longest entry, side by side on the left
             heading = tr("profile.field.platforms")
             names = [genre_name(number) + ("  " if main else "") for number, main in genre_items()]
@@ -2554,10 +2649,15 @@ class WorkbenchApp(App):
     GoldenOverviewScreen > #status { height: 1; margin-top: 1; }
     #golden-profile-hint { height: auto; margin: 0 1; color: #aaaaaa; }
     #profile-body { height: 1fr; padding: 0 1; }
-    .profile-label { width: 50; color: #aaaaaa; }
-    .profile-short { width: 10; margin-right: 2; background: #222222; }
-    .profile-metadata { width: auto; margin-right: 2; }
-    #profile-lists { height: 1fr; margin-top: 1; }
+    .profile-label { color: #aaaaaa; }  /* the width: the longest label (ProfileScreen.compose) */
+    .edit-row > Input.profile-short { width: 12; background: #222222; }  /* short fields stay short (Merkliste 104) */
+    .profile-dash { width: 3; text-align: center; }
+    .profile-hint { width: 1fr; color: #777777; margin-left: 2; }
+    .profile-group { margin-top: 1; }
+    #profile-metadata-grid { layout: grid; grid-size: 3; grid-columns: auto; grid-gutter: 0 2; width: auto;
+                             height: auto; }
+    .profile-metadata { width: auto; }
+    #profile-lists { height: 16; margin-top: 1; }  /* smaller, so that the fields above have room (Merkliste 104) */
     #profile-lists > Vertical { margin-right: 2; }
     .profile-list-label { height: auto; color: #aaaaaa; }
     #profile-lists SelectionList { height: 1fr; background: #111111; }
@@ -2609,7 +2709,7 @@ class WorkbenchApp(App):
     #question-scroll { height: auto; max-height: 70vh; }
     #question-scroll.with-many { max-height: 35vh; }
     #choice-scroll { height: auto; max-height: 35vh; }
-    #question-text { margin: 1 0 1 2; }
+    #question-text { margin: 1 1 1 2; }  /* a column of air before the scroll bar (Merkliste 101) */
     #question-input { margin: 0 0 1 2; }
     .question-choice { width: auto; height: 1; background: #111111; color: #ffffff; margin-left: 2; }
     .question-choice > .toggle--button { color: #222222; background: #222222; }
@@ -2677,7 +2777,7 @@ class WorkbenchApp(App):
     #overview-buttons { layout: grid; grid-size: 12; grid-columns: auto; grid-gutter: 0 2; height: 1;
                         margin-top: 1; }
     /* compact buttons have no frame: a lighter surface of their own shows where each begins and ends */
-    #golden-buttons { height: 1; margin-top: 1; }
+    #golden-buttons { layout: grid; grid-size: 6; grid-columns: auto; grid-gutter: 0 2; height: 1; margin-top: 1; }
     #overview-buttons > Button, #edit-buttons > Button, #golden-buttons > Button { background: #3a3a3a; color: #ffffff; padding: 0 1;
                                                          width: auto; min-width: 6; }
     #overview-buttons > Button:hover, #edit-buttons > Button:hover { background: #4a4a4a; }

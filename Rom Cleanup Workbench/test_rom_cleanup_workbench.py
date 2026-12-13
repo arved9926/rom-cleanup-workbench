@@ -2877,6 +2877,30 @@ class GeneralSettingsInOverviewTerminalTests(OverviewTerminalBase):
             self.assertTrue(app.overview_open())  # back in the overview, no platform analysed
 
 
+class LongQuestionTerminalTests(OverviewTerminalBase):
+    """Merkliste 101: a long question grows wider (up to 110 columns, never beyond the terminal) and keeps a
+    column of air before the scroll bar."""
+
+    def test_the_width_follows_the_longest_line(self):
+        width = self.tui.QuestionScreen.width_for
+        self.assertEqual(width("Delete it?", 200), 72)  # short: the usual width
+        path = "Export into /volume1/orange/Software/WorkbenchTest/muOS/MuOSExport/Game-Repository/Targets"
+        self.assertEqual(width(path, 200), len(path) + 12)
+        self.assertEqual(width("x" * 300, 200), 110)  # a long paragraph: at most 110
+        self.assertEqual(width("x" * 300, 90), 86)  # never beyond the terminal
+        self.assertEqual(width("x" * 300, 40), 72)  # a narrow terminal: max-width 100% takes over
+
+    async def test_a_long_question_is_shown_wider(self):
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            app.show_message("info", "Export", "into /volume1/" + "folder/" * 12 + "Roms: 571 file(s)")
+            await pilot.pause()
+            box = app.screen.query_one("#question")
+            self.assertGreater(box.size.width, 72)
+            self.assertEqual(app.screen.query_one("#question-text").styles.margin.right, 1)
+
+
 class RescanFlagTests(unittest.TestCase):
     """F5 asks for a new scan; analyses without the parameter (as in many tests) still work."""
 
@@ -13144,6 +13168,33 @@ class ProfilePageTests(GoldenViewTests):
 
 
 class GoldenViewTerminalTests(OverviewTerminalBase):
+
+    async def test_the_golden_copy_page_has_the_buttons_of_the_window(self):
+        """Merkliste 103: Profile, New..., Edit..., Delete, Export... as buttons beside the keys."""
+        import workbench_db
+        import workbench_golden
+        import workbench_profiles
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("All", "batocera"))
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("g")
+            await self.settle(app, pilot)
+            page = app.screen
+            self.assertIsInstance(page, self.tui.GoldenOverviewScreen)
+            labels = [str(button.label) for button in page.query("#golden-buttons > Button")]
+            self.assertEqual(labels, ["Profile: Whole golden copy (p)", "New...", "Edit...", "Delete", "Export...",
+                                      "Back to the collection (g)"])
+            page.query_one("#golden-profile").press()
+            await self.settle(app, pilot)
+            self.assertEqual(page.profile.name, "All")
+            self.assertEqual(str(page.query_one("#golden-profile").label), "Profile: All (p)")
+            page.query_one("#golden-new").press()
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.ProfileScreen)
 
     async def test_buttons_switch_between_the_two_overviews(self):
         """Merkliste 18: "View golden copy (g)" in the overview, "Back to the collection (g)" on the golden copy."""
