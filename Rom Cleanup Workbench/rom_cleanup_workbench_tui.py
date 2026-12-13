@@ -4386,7 +4386,9 @@ class WorkbenchApp(App):
         highlighted = self._highlighted()
         if highlighted is None:
             return
-        info = self.game_info.get(highlighted[1].path.name)
+        from workbench_db import info_of
+
+        info = info_of(self.game_info, highlighted[1].path)
         if info is not None and info.get("kind") == "no_game":
             self._set_status(tr("game.no_game"))
             return

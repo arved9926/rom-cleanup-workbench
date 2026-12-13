@@ -2009,7 +2009,7 @@ def summary_of(results: list[GroupResult], points=None) -> tuple[int, int, int, 
     points = points or {}
     return (len(results), sum(len(result.marked) for result in results),
             sum(1 for result in results if removes_whole_game(result)),
-            sum(max((points.get(entry.path.name, 0) for entry in (*result.keep, *result.marked)), default=0)
+            sum(max((info_of(points, entry.path) or 0 for entry in (*result.keep, *result.marked)), default=0)
                 for result in results))
 
 
@@ -2249,19 +2249,52 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
     return results
 
 
-def members_info(collection: "Collection", folders: list[str]) -> dict[str, dict]:
-    """rom -> information, over the folders of one platform; the first folder's wins a shared name."""
-    info: dict[str, dict] = {}
+class ByFile(dict):
+    """rom -> information over the folders of one platform (the first folder's wins a shared name), and each
+    file's own under its path (Merkliste 109): three folders may hold "Berzerk (USA).zip", and the kept one from
+    Batocera has a rating the own folder's has not. Look a file up with info_of; values() are every file's."""
+
+    def __init__(self):
+        super().__init__()
+        self.files: dict[str, object] = {}
+
+    def values(self):
+        return list(self.files.values()) if self.files else list(super().values())
+
+
+def _file_key(path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def info_of(info: dict, path):
+    """What info knows about the file at path: its own entry where info knows files (ByFile), else the entry
+    of its name."""
+    files = getattr(info, "files", None)
+    if files:
+        found = files.get(_file_key(path))
+        if found is not None:
+            return found
+    return info.get(Path(path).name)
+
+
+def _by_file(collection: "Collection", folders: list[str], read) -> ByFile:
+    result = ByFile()
     for folder in reversed(folders):
-        info.update(collection.game_info(folder))
-    return info
+        values = read(folder)
+        result.update(values)
+        directory = folder_path(collection.root, folder)
+        for rom, value in values.items():
+            result.files[_file_key(directory / rom)] = value
+    return result
+
+
+def members_info(collection: "Collection", folders: list[str]) -> dict[str, dict]:
+    """rom -> information, over the folders of one platform; each file's own with info_of (ByFile)."""
+    return _by_file(collection, folders, collection.game_info)
 
 
 def members_points(collection: "Collection", folders: list[str]) -> dict[str, int]:
-    points: dict[str, int] = {}
-    for folder in reversed(folders):
-        points.update(collection.metadata_points(folder))
-    return points
+    return _by_file(collection, folders, collection.metadata_points)
 
 
 def members_summary_key(collection: "Collection", folders: list[str], config: Config) -> str:
