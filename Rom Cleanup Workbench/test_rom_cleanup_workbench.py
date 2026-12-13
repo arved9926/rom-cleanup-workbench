@@ -8214,6 +8214,29 @@ class MergePlatformsTests(OverviewWindowBase):
         if alone is not None:  # a platform without folders going into it: the same files as its heading
             self.assertEqual(alone.files, rows["snes"].files)
 
+    def test_each_file_shows_its_own_information(self):
+        """Merkliste 109: Contra (Japan).nes lies in nes and famicom; famicom's entry has a description and a
+        rating, nes's not. The file in famicom shows its own, not the one of its name in the first folder."""
+        import types
+
+        import workbench_db
+        from workbench_view import game_facts, info_of
+
+        (self.roms / "famicom" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (Japan).nes</path><name>Contra</name><desc>Run and gun</desc>"
+            "<rating>0.8</rating><players>2</players><releasedate>19870220T000000</releasedate></game></gameList>",
+            encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        workbench_db.plan_merge(self.roms, "famicom", "nes")
+        info = workbench_db.load_game_info(self.roms / "nes")
+        famicom, nes = self.roms / "famicom" / "Contra (Japan).nes", self.roms / "nes" / "Contra (Japan).nes"
+        self.assertEqual(info_of(info, famicom)["description"], "Run and gun")
+        self.assertFalse(info_of(info, nes).get("description"))
+        game = types.SimpleNamespace(keep=[types.SimpleNamespace(path=famicom)],
+                                     marked=[types.SimpleNamespace(path=nes)])
+        self.assertEqual(game_facts(game, info, ascii=True)["year"], "1987")
+        self.assertIn("Run and gun", [item.get("description") for item in info.values()])
+
     def test_same_names_with_other_content_stay_apart_when_opened_again(self):
         """The checksums kept while deciding belong to each folder's own file: the second opening reads them
         from the database and must still see two different Zeldas (a tie), not one file twice."""

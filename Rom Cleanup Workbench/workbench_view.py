@@ -90,7 +90,7 @@ def game_blocks(result, entry, info_by_rom: dict, size_text, directory=None) -> 
     info_by_rom: what the database knows (workbench_db.game_info); size_text(entry): its size as shown.
     """
     name = entry.path.name
-    info = info_by_rom.get(name)
+    info = info_of(info_by_rom, entry.path)
     title = (info or {}).get("name") or result.title
     blocks: list = [("heading", tr("game.section.files"))]
     for sign, key, entries in (("+", "game.keep", result.keep), ("-", "game.marked", result.marked)):
@@ -171,10 +171,17 @@ def genre_of(info: dict | None):
     return None
 
 
+def info_of(info_by_rom: dict, path):
+    """The information of the file at path, its own also where several folders hold its name (Merkliste 109)."""
+    from workbench_db import info_of as lookup
+
+    return lookup(info_by_rom, path)
+
+
 def game_genre(result, info_by_rom: dict):
     """A game's genre number: that of its first kept file with one, else of any of its files."""
     for entry in result.keep + result.marked:
-        value = genre_of(info_by_rom.get(entry.path.name))
+        value = genre_of(info_of(info_by_rom, entry.path))
         if value:
             return value
     return None
@@ -274,7 +281,7 @@ def game_heading(result, info_by_rom: dict) -> str:
     """The heading of a game in the list: the name the scraper gave the kept file, our title in
     brackets ("10-Yard Fight (10yard)"); our title alone if there is no such name or it is the same."""
     for entry in result.keep:
-        info = info_by_rom.get(entry.path.name)
+        info = info_of(info_by_rom, entry.path)
         name = (info or {}).get("name")
         if info and info.get("kind") == "game" and name and not info.get("created"):
             return name if name.casefold() == result.title.casefold() else f"{name} ({result.title})"
@@ -303,7 +310,7 @@ def game_facts(result, info_by_rom: dict, ascii: bool = False) -> dict[str, str]
     """Rating (as stars), players and release year of a game, for its heading row: from the first of
     its files (kept ones first) that has any; empty texts where nothing is known."""
     for entry in result.keep + result.marked:
-        info = info_by_rom.get(entry.path.name)
+        info = info_of(info_by_rom, entry.path)
         if not info or info.get("kind") != "game":
             continue
         year = str(info.get("release_date") or "")[:4]
@@ -321,7 +328,7 @@ LIST_ORDERS = ("name", "genre", *FACT_COLUMNS)  # how the list may be sorted: a 
 def _fact_values(result, info_by_rom: dict) -> dict:
     """Rating (0 to 1), most players and year as numbers, from the same file as game_facts; None if unknown."""
     for entry in result.keep + result.marked:
-        info = info_by_rom.get(entry.path.name)
+        info = info_of(info_by_rom, entry.path)
         if not info or info.get("kind") != "game":
             continue
         rating = info.get("rating")
@@ -370,6 +377,6 @@ def heading_note(result, info_by_rom: dict | None = None, ascii: bool = False) -
 
 def file_notes(entry, info_by_rom: dict) -> list:
     """Notes of a file in the list from the database: "no game" for a BIOS file or one marked with n."""
-    info = info_by_rom.get(entry.path.name)
+    info = info_of(info_by_rom, entry.path)
     return [tr("game.no_game_short")] if info and info.get("kind") == "no_game" else []
 

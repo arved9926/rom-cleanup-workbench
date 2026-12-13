@@ -2998,7 +2998,9 @@ class ReviewWindow:
         if highlighted is None or self.edit_panel is not None:
             return
         result, entry = highlighted
-        info = self._game_info.get(entry.path.name)
+        from workbench_db import info_of
+
+        info = info_of(self._game_info, entry.path)
         if info is not None and info.get("kind") == "no_game":
             self.status.set(tr("game.no_game"))
             return
