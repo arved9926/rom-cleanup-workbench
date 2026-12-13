@@ -3387,9 +3387,14 @@ class WorkbenchApp(App):
         collection opens as part of it, so that q and Esc lead to its overview. The next start without
         a folder opens the game repository (its overview).
         """
-        from workbench_db import collection_root, is_collection, originals_of, start_folder
+        from workbench_db import collection_root, is_collection, originals_of, other_system_message, start_folder
 
         if self.config_loader is not None:
+            refused = other_system_message(folder)  # created under the other operating system (Merkliste 98)
+            if refused is not None:
+                self.show_message("error", tr("repository.title"), refused,
+                                  then=lambda _answer: self._open_folder_choice())
+                return
             originals = originals_of(folder)
             if originals is None and is_collection(folder):
                 self.offer_repository(Path(folder))

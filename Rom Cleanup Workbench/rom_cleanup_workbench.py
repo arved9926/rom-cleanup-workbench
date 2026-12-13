@@ -1649,9 +1649,13 @@ def _golden_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParse
 
     if args.directory is None:
         parser.error(tr("terminal.need_directory"))
-    from workbench_db import is_collection, originals_of
+    from workbench_db import is_collection, originals_of, other_system_message
 
     folder = args.directory
+    refused = other_system_message(folder)
+    if refused is not None:
+        print(refused, file=sys.stderr)
+        return 1
     if folder.is_dir() and collection_root(folder) is None and originals_of(folder) is None \
             and not is_collection(folder):
         print(tr("golden.only_repository"), file=sys.stderr)  # a folder on its own
@@ -1682,8 +1686,12 @@ def _collection_in_terminal(folder: Path) -> Path | None:
 
     Without a window nothing asks, so a roms folder without a game repository gets none here.
     """
-    from workbench_db import is_collection, originals_of
+    from workbench_db import is_collection, originals_of, other_system_message
 
+    refused = other_system_message(folder)  # created under the other operating system (Merkliste 98)
+    if refused is not None:
+        print(refused, file=sys.stderr)
+        return None
     roms = originals_of(folder) if folder.is_dir() else None
     if roms is not None and roms.is_dir():
         return roms
