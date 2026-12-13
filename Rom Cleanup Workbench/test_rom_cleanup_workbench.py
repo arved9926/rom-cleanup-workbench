@@ -11097,7 +11097,7 @@ class GameRepositoryTests(unittest.TestCase):
         repository, taken_over = workbench_db.create_repository(repository_folder, originals)
         self.assertFalse(taken_over)
         self.assertEqual(json.loads((repository_folder / "Database" / "repository.json").read_text(encoding="utf-8")),
-                         {"originals": "Originals", "name": "Game-Repository"})
+                         {"originals": "Originals", "name": "Game-Repository", "system": workbench_db.this_system()})
         workbench_db.forget_repositories()  # found again from the folder around it
         self.assertEqual(workbench_db.repository_of(originals).folder, repository_folder)
         self.assertEqual(workbench_db.collection_root(originals / "nes"), originals)
@@ -11225,6 +11225,60 @@ class GameRepositoryTests(unittest.TestCase):
                 self.assertEqual(rf.main([str(folder), "--scan-all"]), 0)
             self.assertIn("2 platform(s) scanned", output.getvalue())
 
+    def other_system_repository(self, noted: bool) -> tuple[Path, str]:
+        """A game repository as the other operating system leaves it: with its system noted, or (older)
+        only with the path of its collection; returns it and its repository.json as written."""
+        import workbench_db
+
+        other = workbench_db.LINUX if workbench_db.this_system() == workbench_db.WINDOWS else workbench_db.WINDOWS
+        import shutil
+
+        folder = self.temp / f"Game-Repository {'noted' if noted else 'by path'}"
+        (folder / "Database").mkdir(parents=True)
+        shutil.copytree(self.roms, folder / "Originals")
+        data = {"originals": "/volume1/Spiele/BUDZ71" if other == workbench_db.LINUX else "O:\\Spiele\\BUDZ71",
+                "name": "Elsewhere"}
+        if noted:
+            data = {"originals": "Originals", "name": "Elsewhere", "system": other}
+        text = json.dumps(data)
+        (folder / "Database" / "repository.json").write_text(text, encoding="utf-8")
+        return folder, text
+
+    def test_a_repository_of_the_other_system_is_refused_and_left_alone(self):
+        import workbench_db
+
+        system = "Linux" if workbench_db.this_system() == workbench_db.WINDOWS else "Windows"
+        for noted in (True, False):
+            with self.subTest(noted=noted):
+                folder, text = self.other_system_repository(noted)
+                self.assertIsNone(workbench_db.read_repository(folder))
+                self.assertFalse(workbench_db.is_collection(folder))  # no question to create one
+                for chosen in (folder, folder / "Originals", folder / "Originals" / "nes"):
+                    message = workbench_db.other_system_message(chosen)
+                    self.assertIn(f"{folder} is a game repository created under {system}", message)
+                with self.assertRaises(ValueError) as refused:
+                    workbench_db.create_repository(folder, folder / "Originals")
+                self.assertIn("created under", str(refused.exception))
+                self.assertEqual((folder / "Database" / "repository.json").read_text(encoding="utf-8"), text)
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(rf.main([str(folder), "--scan-all"]), 1)
+                self.assertIn("stays on the operating system it was created on", error.getvalue())
+                self.assertFalse((folder / "Database" / "rom_cleanup_workbench.sqlite").exists())
+
+    def test_a_repository_of_this_system_or_with_a_relative_collection_opens(self):
+        import workbench_db
+
+        folder = self.temp / "Game-Repository"
+        (folder / "Database").mkdir(parents=True)
+        self.roms.rename(folder / "Originals")
+        for data in ({"originals": "Originals"}, {"originals": "Originals", "system": workbench_db.this_system()},
+                     {"originals": str((folder / "Originals").absolute())}):
+            with self.subTest(data=data):
+                (folder / "Database" / "repository.json").write_text(json.dumps(data), encoding="utf-8")
+                self.assertIsNotNone(workbench_db.read_repository(folder))
+                self.assertIsNone(workbench_db.other_system_message(folder))
+
 
 class GameRepositoryWindowTests(OverviewWindowBase):
     """Step 1 in the window: a roms folder without a game repository asks for one."""
@@ -11299,6 +11353,22 @@ class GameRepositoryWindowTests(OverviewWindowBase):
         self.assertIn("was copied into", info.call_args.args[1])
         self.assertIn("may be deleted", info.call_args.args[1])
         self.assertTrue(old.is_dir())
+
+    def test_a_repository_of_the_other_system_is_refused_without_a_question(self):
+        import workbench_db
+
+        other = workbench_db.LINUX if workbench_db.this_system() == workbench_db.WINDOWS else workbench_db.WINDOWS
+        description = self.repository.database / "repository.json"
+        text = json.dumps({"originals": "roms", "system": other})
+        description.write_text(text, encoding="utf-8")
+        workbench_db.forget_repositories()
+        window = self.make_window(self.roms)
+        with mock.patch.object(window, "ask", side_effect=AssertionError("asked")), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showerror") as error:
+            window.open_folder(self.repository.folder)
+        self.assertIn("created under", error.call_args.args[1])
+        self.assertIsNone(window.overview_panel)
+        self.assertEqual(description.read_text(encoding="utf-8"), text)
 
 
 class ScanInOverviewTests(OverviewWindowBase):
@@ -11596,6 +11666,23 @@ class GameRepositoryTerminalTests(OverviewTerminalBase):
         description = self.roms.parent / "Game-Repository" / "Database" / "repository.json"
         self.assertEqual(json.loads(description.read_text(encoding="utf-8"))["name"], "Retro")
         assert_collection_unchanged(self, before)
+
+    async def test_a_repository_of_the_other_system_is_refused(self):
+        import workbench_db
+
+        self.addCleanup(workbench_db.forget_repositories)
+        other = workbench_db.LINUX if workbench_db.this_system() == workbench_db.WINDOWS else workbench_db.WINDOWS
+        description = workbench_db.repository_of(self.roms).database / "repository.json"
+        text = json.dumps({"originals": "roms", "system": other})
+        description.write_text(text, encoding="utf-8")
+        workbench_db.forget_repositories()
+        app = self.app(self.roms.parent)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
+            self.assertIn("created under", str(app.screen.query_one("#question-text").render()))
+            self.assertFalse(app.overview_open())
+        self.assertEqual(description.read_text(encoding="utf-8"), text)
 
 
 class IncludedCollectionsWindowTests(OverviewWindowBase):
@@ -14565,3 +14652,6 @@ class DockerContainerTests(unittest.TestCase):
         self.assertIn('"/app/rom_cleanup_workbench.py", "--tui"', dockerfile)
         # the container runs with the starting user's ID; files from a Synology share may be the owner's only
         self.assertIn("chmod -R a+rX /app", dockerfile)
+        # the NAS's time zone, so that scan times are not in UTC
+        script = (self.HERE / "workbench-docker.sh").read_text(encoding="utf-8")
+        self.assertIn("-v /etc/localtime:/etc/localtime:ro", script)
