@@ -1,1 +1,4 @@
+# Shell scripts and the Dockerfile run on Linux (the NAS): always with Unix line ends.
 *.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf

@@ -1,0 +1,15 @@
+# Only the program goes into the image: no documents, tests or settings of this computer.
+__pycache__/
+docs/
+test_rom_cleanup_workbench.py
+run_tests.py
+make_tutorial_collection.py
+rom_cleanup_workbench_settings.json
+redundanz_config.json
+*.pptx
+~$*
+.~lock.*
+Dockerfile
+.dockerignore
+.gitattributes
+workbench-docker.sh

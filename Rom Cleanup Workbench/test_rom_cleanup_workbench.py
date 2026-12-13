@@ -14519,3 +14519,47 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
         plan = workbench_golden.golden_plan(self.roms, self.config)
         self.assertFalse([path for path in plan.deletions if "Zelda" in path or path.startswith("gb/")],
                          plan.deletions)
+
+
+class DockerContainerTests(unittest.TestCase):
+    """Merkliste 99: the terminal version in a Docker container; the program lies in the image, its
+    settings and redundanz_config.json in the folder ROM_CLEANUP_WORKBENCH_CONFIG names (/config)."""
+
+    HERE = Path(__file__).parent
+
+    def paths_with(self, environment: dict) -> list[str]:
+        import subprocess
+
+        code = ("import rom_cleanup_workbench as r, workbench_state as s; "
+                "print(r.DEFAULT_CONFIG_PATH); print(s.SETTINGS_PATH)")
+        env = {key: value for key, value in os.environ.items() if key != "ROM_CLEANUP_WORKBENCH_CONFIG"}
+        env.update(environment)
+        result = subprocess.run([sys.executable, "-c", code], cwd=self.HERE, env=env, capture_output=True,
+                                text=True, check=True)
+        return result.stdout.split("\n")[:2]
+
+    def test_the_settings_go_where_the_variable_says(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config, settings = self.paths_with({"ROM_CLEANUP_WORKBENCH_CONFIG": folder})
+            self.assertEqual(Path(config), Path(folder) / "redundanz_config.json")
+            self.assertEqual(Path(settings), Path(folder) / "rom_cleanup_workbench_settings.json")
+
+    def test_without_the_variable_they_stay_next_to_the_program(self):
+        config, settings = self.paths_with({})
+        self.assertEqual(Path(config), self.HERE / "redundanz_config.json")
+        self.assertEqual(Path(settings), self.HERE / "rom_cleanup_workbench_settings.json")
+
+    def test_the_image_leaves_out_nothing_the_program_needs(self):
+        """.dockerignore keeps tests, documents and this computer's settings out of the image; no module
+        the program imports may be among them."""
+        ignored = {line.strip() for line in (self.HERE / ".dockerignore").read_text(encoding="utf-8").splitlines()
+                   if line.strip() and not line.startswith("#")}
+        for name in ("rom_cleanup_workbench_settings.json", "redundanz_config.json", "docs/"):
+            self.assertIn(name, ignored)
+        program = [path for path in self.HERE.glob("*.py") if path.name not in ignored]
+        for path in program:
+            for module in re.findall(r"^\s*(?:from|import) (\w+)", path.read_text(encoding="utf-8"), re.M):
+                self.assertNotIn(f"{module}.py", ignored, f"{path.name} imports {module}")
+        dockerfile = (self.HERE / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("ROM_CLEANUP_WORKBENCH_CONFIG=/config", dockerfile)
+        self.assertIn('"/app/rom_cleanup_workbench.py", "--tui"', dockerfile)
