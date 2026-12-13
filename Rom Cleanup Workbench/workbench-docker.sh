@@ -69,6 +69,8 @@ fi
 
 # The docker command line, built up in "$@" (sh has no arrays).
 set -- run -it --rm --user "$USER_ID:$GROUP_ID" -v "$CONFIG:/config"
+# the time zone of the NAS: without it the container counts in UTC, and scan times are an hour or two off
+[ -f /etc/localtime ] && set -- "$@" -v /etc/localtime:/etc/localtime:ro
 OLD_IFS="$IFS"
 IFS='
 '
