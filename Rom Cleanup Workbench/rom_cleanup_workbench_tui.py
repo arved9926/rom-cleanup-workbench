@@ -982,14 +982,14 @@ class OverviewScreen(Screen):
             keys.append(self.MAKER + label)
             for row in rows:
                 self._group_of[row.folder] = (label, self.MAKER + label)
-                from workbench_db import OWN_ROW, rows_below
+                from workbench_db import OWN_ROW, own_folder_row, rows_below
 
                 # Every platform a heading with its folders below, the own one first (Merkliste 72).
                 table.add_row(self._platform_cell(row), *self._cells(row), key=row.folder)
                 keys.append(row.folder)
                 self._group_of[OWN_ROW + row.folder] = (label, self.MAKER + label)
-                table.add_row(self._platform_cell(row, below=True, own=True), *(_padded("") for _ in self._cells(row)),
-                              key=OWN_ROW + row.folder)
+                table.add_row(self._platform_cell(row, below=True, own=True), *self._cells(own_folder_row(row)),
+                              key=OWN_ROW + row.folder)  # with its own numbers (Merkliste 107)
                 keys.append(OWN_ROW + row.folder)
 
                 for below in rows_below(row, self.rows):  # folders that go into it, collection subfolders
@@ -1058,10 +1058,12 @@ class OverviewScreen(Screen):
             for column, cell in zip(columns, self._cells(row)):
                 table.update_cell(row.folder, column, cell)
             table.update_cell(row.folder, "platform", self._platform_cell(row))
-            from workbench_db import OWN_ROW
+            from workbench_db import OWN_ROW, own_folder_row
 
             if OWN_ROW + row.folder in {key.value for key in table.rows}:  # a new name shows behind the arrow too
                 table.update_cell(OWN_ROW + row.folder, "platform", self._platform_cell(row, below=True, own=True))
+                for column, cell in zip(columns, self._cells(own_folder_row(row))):  # Merkliste 107
+                    table.update_cell(OWN_ROW + row.folder, column, cell)
             group = getattr(self, "_group_of", {}).get(row.folder)
             if group is not None:
                 label, key = group

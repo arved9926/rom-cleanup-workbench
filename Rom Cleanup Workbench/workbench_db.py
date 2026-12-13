@@ -2566,6 +2566,8 @@ class OverviewRow:
     file_twins: list = field(default_factory=list)  # files differing only in case (QIX.zip, Qix.zip)
     golden_name: str | None = None  # planned (F2): its name in the golden copy
     unassignable: bool = False  # a subfolder of a folder of no system whose files fit no platform (Merkliste 91)
+    own_files: int | None = None  # with folders going into it: the files of its own folder alone (Merkliste 107)
+    own_state: str | None = None  # with folders going into it: the state of its own folder alone
 
     @property
     def shown_system(self) -> str | None:
@@ -3025,6 +3027,7 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
     folders = [folder for folder in collection.members(name)
                if folder_path(root, folder).is_dir() and not collection.is_no_games(folder)]
     listings = listings or {}
+    own_state = state
     states = [state] + [collection.state(folder_path(root, folder), listings.get(folder)) for folder in folders[1:]]
     for worst in (NOT_SCANNED, CHANGED):
         if worst in states:
@@ -3044,7 +3047,8 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
                        row.last_scan, row.has_own_config, has_game_files(stamps),
                        None if state == NOT_SCANNED else sum(collection.info_count(folder) for folder in folders),
                        None if record is None else len(record["problems"]), row.removed,
-                       None if state == NOT_SCANNED else row.info_points, sources=folders[1:])
+                       None if state == NOT_SCANNED else row.info_points, sources=folders[1:],
+                       own_files=row.files, own_state=own_state)
 
 
 def game_file_count(names) -> int:
@@ -3151,6 +3155,15 @@ def rows_below(row, rows: dict) -> list:
 
 
 OWN_ROW = "*own*"  # + a platform's key: the row below its heading that stands for the folder itself (Merkliste 72)
+
+
+def own_folder_row(row) -> OverviewRow:
+    """What the row of a platform's own folder below its heading shows (Merkliste 107): its files, its last scan
+    and its state, as the folders that go into the platform show theirs. Games, deletions and metadata are
+    decided over all folders of the platform and stand in the heading."""
+    files = row.files if getattr(row, "own_files", None) is None else row.own_files
+    return OverviewRow(row.folder, getattr(row, "own_state", None) or row.state, files, last_scan=row.last_scan,
+                       has_games=row.has_games, merged_into=row.folder)
 
 
 def platform_heading(row) -> str:

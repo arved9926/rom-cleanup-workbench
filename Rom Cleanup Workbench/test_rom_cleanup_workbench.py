@@ -7670,6 +7670,37 @@ class MediaSearchTests(OverviewWindowBase):
         self.assertIn(("Game (USA).nes", "media/Game (USA)-box.png"), assigned)
         self.assertIn(("Game (USA).zip", "media/Game (USA)-box.png"), assigned)
 
+    def test_the_media_folders_of_target_systems_are_recognised(self):
+        """Merkliste 108: Anbernic Linux and Onion keep a picture in Imgs, muOS a screenshot in preview."""
+        import workbench_gamelist
+
+        for path in ("Imgs/Game (USA).png", "preview/10yard.png", "media/10yard-preview.png"):
+            (self.roms / "nes" / path).parent.mkdir(parents=True, exist_ok=True)
+            self.write("nes", path, b"m")
+        assigned = {(rom, category, path) for rom, category, path, _stamp in self.found().assigned}
+        self.assertIn(("Game (USA).nes", "image", "Imgs/Game (USA).png"), assigned)
+        self.assertIn(("10yard.zip", "screenshot", "preview/10yard.png"), assigned)
+        self.assertNotIn("media/10yard-preview.png", {path for _rom, _category, path in assigned})  # an ending
+        self.assertEqual(workbench_gamelist.folder_category_of("IMGS"), "image")
+        self.assertIsNone(workbench_gamelist.category_of("imgs"))
+
+    def test_a_picture_in_imgs_counts_for_the_game_after_a_scan(self):
+        """Merkliste 108: an Anbernic Linux folder without a gamelist.xml still brings its pictures."""
+        import workbench_db
+
+        def scanned():
+            workbench_db.open_platform(self.roms, self.roms / "nes", self.config, rescan=True)
+            row = next(row for row in workbench_db.overview(self.roms, self.config) if row.folder == "nes")
+            with workbench_db.Collection(self.roms) as collection:
+                return collection.media_counts("nes")[0], row.complete
+
+        media, complete = scanned()
+        (self.roms / "nes" / "Imgs").mkdir()
+        self.write("nes", "Imgs/Game (USA).png", b"m")
+        more, higher = scanned()
+        self.assertEqual(more, media + 1)
+        self.assertGreater(higher, complete)
+
     def test_what_is_not_clear_stays_without_a_rom(self):
         found = self.found()
         unassigned = {path: category for category, path, _stamp in found.unassigned}
@@ -8168,6 +8199,21 @@ class MergePlatformsTests(OverviewWindowBase):
         self.assertTrue(info["Only (Japan).nes"]["favorite"])
         assert_collection_unchanged(self, before)
 
+    def test_the_own_folder_row_shows_its_own_numbers(self):
+        """Merkliste 107: below the heading nes (5 files of both folders) the row of nes itself shows its 2 files,
+        its last scan and its state, as famicom shows its 3."""
+        import workbench_db
+
+        workbench_db.plan_merge(self.roms, "famicom", "nes")
+        rows = self.rows()
+        own = workbench_db.own_folder_row(rows["nes"])
+        self.assertEqual((rows["nes"].files, own.files, rows["famicom"].files), (5, 2, 3))
+        self.assertEqual((own.state, own.last_scan), (rows["nes"].own_state, rows["nes"].last_scan))
+        self.assertIsNone(own.games)  # games and deletions stand in the heading
+        alone = workbench_db.own_folder_row(rows["snes"]) if "snes" in rows else None
+        if alone is not None:  # a platform without folders going into it: the same files as its heading
+            self.assertEqual(alone.files, rows["snes"].files)
+
     def test_same_names_with_other_content_stay_apart_when_opened_again(self):
         """The checksums kept while deciding belong to each folder's own file: the second opening reads them
         from the database and must still see two different Zeldas (a tie), not one file twice."""
@@ -8318,6 +8364,12 @@ class MergePlatformsTerminalTests(OverviewTerminalBase):
             rows = list(self.overview_rows(app))
             self.assertEqual(rows[rows.index("nes") + 1], "famicom")
             self.assertEqual(self.overview_rows(app)["famicom"][0], "famicom  → nes")
+            from workbench_db import OWN_ROW
+
+            table = app.screen.query_one("#overview-table")
+            own = [str(cell).strip() for cell in table.get_row(OWN_ROW + "nes")]  # its numbers (Merkliste 107)
+            heading = self.overview_rows(app)["nes"]
+            self.assertEqual(own[1:-1], heading[1:-1])  # not scanned yet: dashes, never, not scanned (no blanks)
             self.assertIn("famicom goes into nes", str(app.screen.query_one("#overview-status").render()))
             table = app.screen.query_one("#overview-table")
             table.move_cursor(row=table.get_row_index("famicom"))
