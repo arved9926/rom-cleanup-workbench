@@ -14563,3 +14563,5 @@ class DockerContainerTests(unittest.TestCase):
         dockerfile = (self.HERE / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("ROM_CLEANUP_WORKBENCH_CONFIG=/config", dockerfile)
         self.assertIn('"/app/rom_cleanup_workbench.py", "--tui"', dockerfile)
+        # the container runs with the starting user's ID; files from a Synology share may be the owner's only
+        self.assertIn("chmod -R a+rX /app", dockerfile)
