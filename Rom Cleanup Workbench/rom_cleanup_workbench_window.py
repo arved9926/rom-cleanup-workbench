@@ -1958,9 +1958,15 @@ class ReviewWindow:
         collection opens as part of it, so that Esc leads to its overview. The next start without a
         folder opens the game repository (its overview).
         """
-        from workbench_db import collection_root, is_collection, originals_of, start_folder
+        from workbench_db import collection_root, is_collection, originals_of, other_system_message, start_folder
 
         if self.config_loader is not None:
+            refused = other_system_message(folder)  # created under the other operating system (Merkliste 98)
+            if refused is not None:
+                messagebox.showerror(tr("repository.title"), refused, parent=self.root)
+                self.directory = None
+                self.status.set(tr("window.choose_folder_status"))
+                return
             originals = originals_of(folder)
             if originals is None and is_collection(folder):
                 self.offer_repository(Path(folder))

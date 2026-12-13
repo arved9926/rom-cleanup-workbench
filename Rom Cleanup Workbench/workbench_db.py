@@ -246,6 +246,55 @@ class NoRepository(ValueError):
     """A roms folder without a game repository: the program writes nothing next to it on its own."""
 
 
+# A game repository stays on the operating system it was created on (Merkliste 98): repository.json and
+# the database keep Windows paths (O:\..., \\NAS\...) or Linux paths (/volume1/...), and nothing translates
+# them. repository.json notes the system; an older one without the note shows it by its collection's path.
+WINDOWS, LINUX = "windows", "linux"
+SYSTEM_NAMES = {WINDOWS: "Windows", LINUX: "Linux"}
+
+
+def this_system() -> str:
+    return WINDOWS if os.name == "nt" else LINUX
+
+
+def _system_of(data: dict) -> str | None:
+    """The system a repository.json belongs to; None where it does not tell (a relative collection)."""
+    system = data.get("system")
+    if system in SYSTEM_NAMES:
+        return system
+    originals = data.get("originals")
+    if not isinstance(originals, str):
+        return None
+    if re.match(r"[A-Za-z]:[\\/]", originals) or originals.startswith("\\\\"):
+        return WINDOWS
+    if originals.startswith("/"):
+        return LINUX
+    return None
+
+
+def other_system(folder: Path) -> str | None:
+    """The system a game repository of another operating system was created on; None for any other folder."""
+    try:
+        with open(Path(folder) / REPOSITORY_DATABASE / REPOSITORY_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    system = _system_of(data) if isinstance(data, dict) else None
+    return system if system is not None and system != this_system() else None
+
+
+def other_system_message(folder: Path) -> str | None:
+    """The message for a game repository of another operating system: the folder itself or the game
+    repository around a roms folder or a platform folder; None if it is none."""
+    folder = Path(folder)
+    for candidate in (folder, folder.parent, folder.parent.parent):
+        system = other_system(candidate)
+        if system is not None:
+            return tr_error("repository.other_system", folder=candidate, system=SYSTEM_NAMES[system],
+                            this=SYSTEM_NAMES[this_system()])
+    return None
+
+
 @dataclass(frozen=True)
 class Repository:
     folder: Path
@@ -285,6 +334,8 @@ def read_repository(folder: Path) -> Repository | None:
     originals = data.get("originals") if isinstance(data, dict) else None
     if not isinstance(originals, str) or not originals:
         return None
+    if _system_of(data) not in (None, this_system()):
+        return None  # created on another operating system: other_system_message tells why it does not open
     name = data.get("name") if isinstance(data.get("name"), str) else ""
     repository = Repository(folder, folder / originals, name.strip())  # an absolute path replaces the folder
     _repositories[_same_key(repository.originals)] = folder
@@ -325,6 +376,8 @@ def create_repository(folder: Path, originals: Path, name: str | None = None) ->
         raise ValueError(tr_error("repository.no_originals", originals=originals))
     if _inside(folder, originals):
         raise ValueError(tr_error("repository.inside_originals", folder=folder, originals=originals))
+    if other_system(folder) is not None:
+        raise ValueError(other_system_message(folder))  # its repository.json stays as it is
     existing = read_repository(folder)
     if existing is not None and _same_key(existing.originals) != _same_key(originals):
         raise ValueError(tr_error("repository.other_originals", folder=folder, originals=existing.originals))
@@ -335,8 +388,8 @@ def create_repository(folder: Path, originals: Path, name: str | None = None) ->
     else:
         reference = str(originals.absolute())
     with open(database / REPOSITORY_FILE, "w", encoding="utf-8") as handle:
-        json.dump({"originals": reference, "name": (name or "").strip() or folder.name}, handle, indent=2,
-                  ensure_ascii=False)
+        json.dump({"originals": reference, "name": (name or "").strip() or folder.name, "system": this_system()},
+                  handle, indent=2, ensure_ascii=False)
         handle.write("\n")
     taken_over = False
     old = old_database(originals)
@@ -2477,7 +2530,7 @@ def is_collection(folder: Path) -> bool:
     folder = Path(folder)
     if repository_of(folder) is not None or old_database(folder) is not None:
         return True
-    if is_repository(folder):
+    if is_repository(folder) or other_system(folder) is not None:
         return False  # the game repository around a collection is none itself
     try:
         if any(path.suffix.casefold() not in SIDE_FILE_EXTENSIONS for path in rom_files(folder)):
