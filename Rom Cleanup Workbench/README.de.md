@@ -143,13 +143,13 @@ Auf einem NAS mit Docker, bei Synology der Container Manager, läuft die Termina
    cd "/volume1/docker/rom-cleanup-workbench/Rom Cleanup Workbench"
    ```
 
-2. **Das Image bauen** (einmal, und nach jeder neuen Version des Programms):
+2. **Das Image bauen** (einmal, und nach jeder neuen Version des Programms); kürzer geht es mit `sh rebuild-container.sh`, das von überall aus im Programmordner baut, nach `sudo` fragt und das alte Image danach wegräumt:
 
    ```bash
    sudo docker build -t rom-cleanup-workbench .
    ```
 
-3. **Starten** mit dem Skript `workbench-docker.sh` und dem Ordner, den das Programm öffnen soll (ein Game-Repository oder eine Sammlung). `-m` gibt dem Container weitere Ordner, etwa den Ordner, in dem Sammlungen und Game-Repository nebeneinander liegen:
+3. **Starten** mit dem Skript `workbench-docker.sh` und dem Ordner, den das Programm öffnen soll (ein Game-Repository oder eine Sammlung). `-m` gibt dem Container weitere Ordner, etwa den Ordner, in dem Sammlungen und Game-Repository nebeneinander liegen. Kürzer: `sh start-container.sh` mit denselben Angaben; ohne Angaben nimmt es sie aus `start-container.conf` daneben (eine Angabe je Zeile, etwa `-m` und darunter der Ordner), das nur auf dem NAS liegt und nicht ins Repository gehört:
 
    ```bash
    sudo sh workbench-docker.sh -m /volume1/Spiele/Test /volume1/Spiele/Test/Game-Repository
