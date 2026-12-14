@@ -20,3 +20,8 @@ rom_cleanup_workbench_settings.json
 
 # The own start options of the Docker container (folders on the NAS).
 start-container.conf
+
+# What installer/build_windows.ps1 builds (Merkliste 114).
+/Rom Cleanup Workbench/installer/build/
+/Rom Cleanup Workbench/installer/dist/
+/Rom Cleanup Workbench/installer/Output/

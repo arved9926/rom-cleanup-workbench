@@ -1754,6 +1754,16 @@ def origin_label(folder: Path) -> str:
     return Path(folder).name
 
 
+def collection_of(folder: Path) -> str | None:
+    """The short name of the included collection a folder belongs to; None for one of the own collection."""
+    key = os.path.normcase(os.path.abspath(folder))
+    for sources in _sources.values():
+        for name, base in sources.items():
+            if key.startswith(_plain_key(base) + os.sep):
+                return name
+    return None
+
+
 def source_prefix(name: str) -> str:
     return f"{SOURCE_MARK}{name}{SOURCE_SEPARATOR}"
 

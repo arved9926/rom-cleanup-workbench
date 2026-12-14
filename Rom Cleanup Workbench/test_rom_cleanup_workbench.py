@@ -8237,6 +8237,48 @@ class MergePlatformsTests(OverviewWindowBase):
         self.assertEqual(game_facts(game, info, ascii=True)["year"], "1987")
         self.assertIn("Run and gun", [item.get("description") for item in info.values()])
 
+    def test_the_game_view_says_what_the_golden_copy_makes_of_a_kept_file(self):
+        """Merkliste 113: Berzerk lies with the same content in nes (kept by hand, no entry) and famicom (kept, a
+        full entry). The view of nes's file says that it comes into the golden copy only once and that the
+        information comes from famicom; famicom's own file needs no such note about its information."""
+        import types
+
+        import workbench_db
+        from rom_cleanup_workbench import Entry
+        from workbench_view import game_blocks
+
+        for folder in ("nes", "famicom"):
+            (self.roms / folder / "Berzerk (USA).nes").write_bytes(b"berzerk")
+        (self.roms / "famicom" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Berzerk (USA).nes</path><name>Berzerk</name><desc>Robots</desc></game></gameList>",
+            encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        workbench_db.plan_merge(self.roms, "famicom", "nes")
+        info = workbench_db.load_game_info(self.roms / "nes")
+        nes = Entry(self.roms / "nes" / "Berzerk (USA).nes", "Berzerk", [])
+        famicom = Entry(self.roms / "famicom" / "Berzerk (USA).nes", "Berzerk", [])
+
+        def notes(result, entry):
+            _title, _name, blocks = game_blocks(result, entry, info, lambda item: "", self.roms / "nes")
+            return [text for kind, text, *_rest in blocks if kind == "note"]
+
+        both = types.SimpleNamespace(keep=[nes, famicom], marked=[], title="Berzerk")
+        shown = notes(both, nes)
+        self.assertIn("Comes into the golden copy only once: the same content as Berzerk (USA).nes  [famicom].",
+                      shown)
+        self.assertIn("In the golden copy the information and media come from famicom.", shown)
+        shown = notes(both, famicom)
+        self.assertIn("Comes into the golden copy only once: the same content as Berzerk (USA).nes.", shown)
+        self.assertFalse([text for text in shown if "come from" in text])
+        # a marked copy hands its entry over to the first kept file; the marked one itself says nothing
+        handed = types.SimpleNamespace(keep=[nes], marked=[famicom], title="Berzerk")
+        self.assertIn("In the golden copy the information and media come from famicom.", notes(handed, nes))
+        self.assertFalse([text for text in notes(handed, famicom) if "golden copy" in text])
+        (self.roms / "famicom" / "Berzerk (USA).nes").write_bytes(b"other!!")  # other content: two files
+        nes, famicom = (Entry(entry.path, "Berzerk", []) for entry in (nes, famicom))
+        apart = types.SimpleNamespace(keep=[nes, famicom], marked=[], title="Berzerk")
+        self.assertFalse([text for text in notes(apart, nes) if "golden copy" in text])
+
     def test_same_names_with_other_content_stay_apart_when_opened_again(self):
         """The checksums kept while deciding belong to each folder's own file: the second opening reads them
         from the database and must still see two different Zeldas (a tie), not one file twice."""
