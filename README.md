@@ -16,6 +16,8 @@ The documentation is the user guide (PDF): [English](<Rom Cleanup Workbench/docs
 
 ## Quick start
 
+**Easiest:** take an installation package from the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), no Python needed: `RomCleanupWorkbench-<version>-Setup.exe` for Windows (the window), the AppImage or the `.tar.gz` for Linux (window and terminal version). The user guide explains them under *Installation*. To work with the source code instead:
+
 Install Python 3.10 or newer, then download this repository (**Code → Download ZIP**, unpack it and rename the folder `rom-cleanup-workbench-main` to `rom-cleanup-workbench`) or clone it with Git.
 
 On Windows, the window needs no further packages:
