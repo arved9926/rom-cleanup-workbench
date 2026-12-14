@@ -1,3 +1,10 @@
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Rom%20Cleanup%20Workbench/docs/logo/logo-banner-dark.jpg">
+  <img src="Rom%20Cleanup%20Workbench/docs/logo/logo-banner-light.jpg" alt="Rom Cleanup Workbench" width="720">
+</picture>
+</p>
+
 # Rom Cleanup Workbench
 
 Finds duplicate ROM files in a folder by game name, shows the decision for every game and deletes the duplicates only after your confirmation. A window for Windows, a terminal version for Linux, a UI in English, German, Italian, Spanish, French and Japanese.
