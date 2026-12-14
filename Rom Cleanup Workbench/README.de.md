@@ -72,6 +72,12 @@ Alle Befehle gibst du in PowerShell ein.
 
 ### Linux
 
+**Am einfachsten: das Installationspaket.** Bei einem Release liegen neben dem Quellcode zwei Pakete für PCs mit x86_64 (die üblichen PCs und Laptops); sie laufen auf den gängigen Distributionen ab etwa 2022 (Ubuntu, Mint, Debian, Fedora, openSUSE, Arch …) und brauchen weder Python noch Textual. Mit grafischer Anzeige öffnet das Programm das Fenster, über SSH oder auf der Konsole die Terminal-Version. Die Einstellungen liegen in `~/.config/rom-cleanup-workbench`.
+- `RomCleanupWorkbench-<Version>-x86_64.AppImage`: eine einzige Datei. Ausführbar machen mit `chmod +x RomCleanupWorkbench-*.AppImage`, dann starten. Fehlt dem System FUSE (Meldung mit „libfuse.so.2“), entweder das Paket `libfuse2` installieren (auf Ubuntu ab 24.04 `libfuse2t64`) oder mit `--appimage-extract-and-run` starten.
+- `rom-cleanup-workbench-<Version>-linux-x86_64.tar.gz`: entpacken mit `tar -xzf rom-cleanup-workbench-*.tar.gz`, dann `./rom-cleanup-workbench` im entpackten Ordner starten. `./install.sh` legt einen Eintrag im Menü des Desktops und den Befehl `rom-cleanup-workbench` an, nur für dich und ohne sudo; `./install.sh --remove` nimmt beides wieder weg.
+
+Wer lieber mit dem Quellcode arbeitet, installiert wie folgt.
+
 Alle Befehle gibst du in einem Terminal ein. Die Beispiele gelten für Debian und Ubuntu.
 
 1. **Prüfen, ob Python installiert ist:**
@@ -681,7 +687,7 @@ Das Programm ist freie Software: Du kannst das Repository klonen und es mit [Cla
 
 Die Pläne früherer Änderungen stehen in `docs/`. Wer seine Änderungen weitergibt, muss sie ebenfalls unter der GPL veröffentlichen.
 
-**Das Installationspaket bauen.** `installer\build_windows.ps1` baut mit PyInstaller `RomCleanupWorkbench.exe` (nur das Fenster) und mit Inno Setup 6 daraus die Setup.exe und eine ZIP-Datei, nach `installer\Output`; die Version kommt aus dem letzten Git-Tag oder aus `-Version`. Nötig sind `python -m pip install pyinstaller pillow` und `winget install JRSoftware.InnoSetup`.
+**Das Installationspaket bauen.** `installer\build_windows.ps1` baut mit PyInstaller `RomCleanupWorkbench.exe` (nur das Fenster) und mit Inno Setup 6 daraus die Setup.exe und eine ZIP-Datei, nach `installer\Output`; die Version kommt aus dem letzten Git-Tag oder aus `-Version`. Nötig sind `python -m pip install pyinstaller pillow` und `winget install JRSoftware.InnoSetup`. Für Linux baut `sh installer/build_linux.sh [Version]` das AppImage und die `.tar.gz`, ebenfalls nach `installer/Output`, mit Fenster und Terminal-Version. Gebaut wird am besten auf Ubuntu 22.04 (etwa als zweites System in WSL: `wsl --install Ubuntu-22.04`), damit das Paket auch auf älteren Distributionen läuft; nötig sind dort `sudo apt install python3-venv python3-tk binutils` und in einer virtuellen Umgebung `pip install pyinstaller textual==8.2.8 pillow`, deren Python `PYTHON=…` nennt. appimagetool lädt das Skript beim ersten Mal selbst.
 
 ## Lizenz und Haftungsausschluss
 

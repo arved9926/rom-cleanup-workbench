@@ -38,15 +38,24 @@ def config_folder() -> Path:
     environment variable ROM_CLEANUP_WORKBENCH_CONFIG names (the Docker container: the program lies in the
     image, its settings in a folder of the NAS, Merkliste 99). The Windows program (RomCleanupWorkbench.exe,
     Merkliste 114) lies in a folder of its installation: its settings go to %APPDATA%\\Rom Cleanup Workbench;
-    without a redundanz_config.json there it starts with the defaults, as the script does."""
+    the Linux program (Merkliste 116) keeps them in ~/.config/rom-cleanup-workbench (or $XDG_CONFIG_HOME).
+    Without a redundanz_config.json there it starts with the defaults, as the script does."""
     value = os.environ.get(CONFIG_FOLDER_VARIABLE, "").strip()
     if value:
         return Path(value)
     if getattr(sys, "frozen", False):
-        folder = Path(os.environ.get("APPDATA") or Path.home()) / APP_DATA_NAME
+        folder = _user_config_folder()
         folder.mkdir(parents=True, exist_ok=True)
         return folder
     return Path(__file__).parent
+
+
+def _user_config_folder() -> Path:
+    """The folder of the user's settings for a packaged program: Windows %APPDATA%, else the XDG folder."""
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or Path.home()) / APP_DATA_NAME
+    base = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return (Path(base) if base else Path.home() / ".config") / "rom-cleanup-workbench"
 
 
 # A file of its own, so that the front ends do not rewrite the hand-maintained redundanz_config.json.
