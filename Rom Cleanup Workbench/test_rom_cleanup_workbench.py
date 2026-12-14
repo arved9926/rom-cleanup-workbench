@@ -13020,6 +13020,34 @@ class ProfilePageTests(GoldenViewTests):
             window.export_to("batocera")
         self.assertEqual(background.call_args.kwargs["banner"], translations.tr("export.dry_run"))
 
+    def test_a_target_folder_is_chosen_with_the_program_s_own_folder_choice(self):
+        """Merkliste 112: Choose... opens the own folder choice in place of the form, not Windows' dialog; it starts
+        at the typed folder (or the nearest that exists), and Cancel brings the form back unchanged."""
+        card = self.roms.parent / "card"
+        (card / "ROMs").mkdir(parents=True)
+        window = self.page()
+        window.new_profile()
+        form = window.profile_form
+        form.games_dir.set(str(card / "ROMs" / "not yet"))
+        with mock.patch("tkinter.filedialog.askdirectory", side_effect=AssertionError("Windows dialog")):
+            form._choose_folder(form.games_dir)
+        panel = form.choosing
+        self.assertIsNotNone(panel)
+        self.assertFalse(form.frame.winfo_manager())  # the folder choice in place of the form
+        self.assertEqual(Path(panel.path.get()), card / "ROMs")
+        panel.close()
+        self.assertIsNone(form.choosing)
+        self.assertTrue(form.frame.winfo_manager())
+        self.assertEqual(form.games_dir.get(), str(card / "ROMs" / "not yet"))
+        form._choose_folder(form.esde_dir)  # empty: starts at the home folder
+        form.choosing.path.set(str(card))
+        form.choosing.choose()
+        self.assertEqual(form.esde_dir.get(), str(card))
+        self.assertIsNone(form.choosing)
+        self.assertIsNone(window.folder_panel)  # the window opened no folder
+        self.assertIs(window.profile_form, form)
+        window.close_profile_form()
+
     def test_a_new_profile_is_saved_from_its_form_and_the_rows_show_what_it_takes(self):
         import workbench_profiles
 
@@ -13478,6 +13506,51 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             await pilot.pause()
         [profile] = workbench_profiles.load_profiles(self.roms)
         self.assertEqual((profile.games_dir, profile.esde_dir), (card, None))
+
+    async def test_a_target_folder_is_chosen_with_the_folder_choice(self):
+        """Merkliste 112: the button behind the field opens the program's folder choice at the typed folder; the
+        chosen folder goes into the field, Esc leaves it as it was."""
+        from textual.widgets import Input
+
+        card = self.roms.parent / "card"
+        (card / "ROMs").mkdir(parents=True)
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await self.golden_page(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            form = app.screen
+            form.query_one("#profile-games-dir", Input).value = str(card / "ROMs" / "not yet")
+            form.choose_folder("profile-games-dir")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.FolderScreen)
+            self.assertEqual(Path(app.screen.start), card / "ROMs")
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIs(app.screen, form)
+            self.assertEqual(form.query_one("#profile-games-dir", Input).value, str(card / "ROMs" / "not yet"))
+            await pilot.click("#profile-esde-dir-choose")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.FolderScreen)
+            app.screen.dismiss(card)
+            await pilot.pause()
+            self.assertIs(app.screen, form)
+            self.assertEqual(form.query_one("#profile-esde-dir", Input).value, str(card))
+
+    async def test_both_lists_of_the_form_begin_in_the_same_row(self):
+        """Merkliste 110: the genres' heading wraps in its narrow column; the platforms' list still begins in the
+        same row as the genres'."""
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await self.golden_page(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            await pilot.pause()
+            headings = list(app.screen.query(".profile-list-label"))
+            self.assertGreater(max(heading.size.height for heading in headings), 1)  # it does wrap here
+            platforms = app.screen.query_one("#profile-platforms")
+            genres = app.screen.query_one("#profile-genres")
+            self.assertEqual(platforms.region.y, genres.region.y)
 
     async def test_plus_makes_a_profile_p_chooses_e_edits_and_del_deletes(self):
         import workbench_profiles

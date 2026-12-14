@@ -140,8 +140,11 @@ class FolderPanel:
 
     _PLACEHOLDER = "…"
 
-    def __init__(self, window: "ReviewWindow", start: Path | None):
+    def __init__(self, window: "ReviewWindow", start: Path | None, on_chosen=None, on_close=None):
         self.window = window
+        # A form's own choice (Merkliste 112) hands the folder to on_chosen and closes with on_close; without them
+        # the window opens the folder.
+        self.on_chosen, self.on_close = on_chosen, on_close
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(1, weight=1)
         frame.rowconfigure(2, weight=1)
@@ -250,11 +253,17 @@ class FolderPanel:
                 tr("window.choose_folder"), tr("error.directory_not_found", directory=text), parent=self.window.root,
             )
             return "break"
-        self.window.folder_chosen(folder)
+        if self.on_chosen is not None:
+            self.on_chosen(folder)
+        else:
+            self.window.folder_chosen(folder)
         return "break"
 
     def close(self) -> str:
-        self.window.close_folder_panel()
+        if self.on_close is not None:
+            self.on_close()
+        else:
+            self.window.close_folder_panel()
         return "break"
 
 
@@ -931,6 +940,7 @@ class ProfileForm:
         from workbench_profiles import genre_items
 
         self.window = window
+        self.choosing = None  # the folder choice of a target folder while it is open (Merkliste 112)
         self.old_name = profile.name if profile is not None else None
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         # Platforms and genres side by side on the left, each as wide as its longest entry; the free room stays
@@ -1068,13 +1078,29 @@ class ProfileForm:
                                  self.stars.get(), self.games_dir.get(), self.esde_dir.get())
 
     def _choose_folder(self, variable) -> None:
-        """Windows' folder dialog for a target folder (an SD card's ROMs)."""
-        from tkinter import filedialog
+        """The program's own folder choice for a target folder (an SD card's ROMs), in place of the form, as
+        everywhere (Merkliste 112, before Windows' dialog). It starts at the typed folder or the nearest one of it
+        that exists; Cancel and Esc bring the form back unchanged."""
+        text = variable.get().strip().strip('"')
+        start = Path(text) if text else None
+        while start is not None and not start.is_dir():
+            start = start.parent if start.parent != start else None
+        form = self.frame
 
-        chosen = filedialog.askdirectory(parent=self.window.root, initialdir=variable.get() or None,
-                                         mustexist=False)
-        if chosen:
-            variable.set(str(Path(chosen)))
+        def back() -> None:
+            panel.frame.destroy()
+            self.choosing = None
+            form.pack(fill="both", expand=True)
+            self.window._refresh_locks()
+
+        def chosen(folder: Path) -> None:
+            variable.set(str(folder))
+            back()
+
+        form.pack_forget()
+        panel = self.choosing = FolderPanel(self.window, start, on_chosen=chosen, on_close=back)
+        panel.frame.pack(fill="both", expand=True)
+        panel.tree.focus_set()
 
 
 class InfoPanel:
@@ -2716,6 +2742,8 @@ class ReviewWindow:
     def close_profile_form(self) -> None:
         if self.profile_form is None:
             return
+        if self.profile_form.choosing is not None:  # its folder choice goes with it
+            self.profile_form.choosing.frame.destroy()
         self.profile_form.frame.destroy()
         self.profile_form = None
         if self.golden_panel is not None:

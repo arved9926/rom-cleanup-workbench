@@ -2233,13 +2233,16 @@ class ProfileScreen(Screen):
                                        profile is not None and name in profile.metadata,
                                        id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
                 yield hint("profile.field.metadata")
-            # Where the export goes (Merkliste 35): empty for Targets; typed, as the terminal has no folder dialog
+            # Where the export goes (Merkliste 35): empty for Targets; typed, or chosen with the program's own folder
+            # choice behind the field (Merkliste 112)
             for number, (key, ident, value) in enumerate((
                     ("profile.field.games_dir", "profile-games-dir", profile.games_dir if profile else None),
                     ("profile.field.esde_dir", "profile-esde-dir", profile.esde_dir if profile else None))):
                 with Horizontal(classes="edit-row profile-group" if number == 0 else "edit-row"):
                     yield label(key)
                     yield Input(value or "", id=ident, placeholder=labels[key][1], compact=True)
+                    yield Button(tr("profile.choose_folder"), id=f"{ident}-choose", classes="profile-choose",
+                                 compact=True)
             # Merkliste 34: each list as wide as its longest entry, side by side on the left
             heading = tr("profile.field.platforms")
             names = [genre_name(number) + ("  " if main else "") for number, main in genre_items()]
@@ -2263,6 +2266,27 @@ class ProfileScreen(Screen):
 
     def on_mount(self) -> None:
         self.query_one("#profile-name", Input).focus()
+        self.call_after_refresh(self._align_lists)
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self._align_lists)
+
+    def _align_lists(self) -> None:
+        """Both lists begin in the same row (Merkliste 110): the headings get the height of the higher one, which
+        wraps in a narrow column (the genres' hint)."""
+        headings = list(self.query(".profile-list-label").results(Static))
+        if len(headings) < 2:
+            return
+        for heading in headings:
+            heading.styles.height = "auto"
+        self.refresh(layout=True)
+        self.call_after_refresh(self._match_heights, headings)
+
+    def _match_heights(self, headings) -> None:
+        height = max(heading.size.height for heading in headings)
+        if height > 0:
+            for heading in headings:
+                heading.styles.height = height
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -2270,6 +2294,24 @@ class ProfileScreen(Screen):
             self.action_save()
         elif event.button.id == "profile-cancel":
             self.action_cancel()
+        elif event.button.id in ("profile-games-dir-choose", "profile-esde-dir-choose"):
+            self.choose_folder(event.button.id.removesuffix("-choose"))
+
+    def choose_folder(self, ident: str) -> None:
+        """The program's own folder choice for a target folder (Merkliste 112); it starts at the typed folder, or
+        the nearest one of it that exists. The chosen folder goes into the field; Esc leaves it as it was."""
+        field = self.query_one(f"#{ident}", Input)
+        text = field.value.strip().strip('"')
+        start = Path(text) if text else None
+        while start is not None and not start.is_dir():
+            start = start.parent if start.parent != start else None
+
+        def chosen(folder) -> None:
+            if folder is not None:
+                field.value = str(folder)
+            field.focus()
+
+        self.app.push_screen(FolderScreen(start), chosen)
 
     def action_save(self) -> None:
         from textual.widgets import SelectionList
@@ -2662,6 +2704,7 @@ class WorkbenchApp(App):
     #profile-lists { height: 16; margin-top: 1; }  /* smaller, so that the fields above have room (Merkliste 104) */
     #profile-lists > Vertical { margin-right: 2; }
     .profile-list-label { height: auto; color: #aaaaaa; }
+    .edit-row > Button.profile-choose { margin-left: 2; min-width: 10; }
     #profile-lists SelectionList { height: 1fr; background: #111111; }
     .edit-row { height: auto; }
     .edit-row > Input { width: 1fr; background: #222222; }
