@@ -13537,6 +13537,23 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             self.assertIs(app.screen, form)
             self.assertEqual(form.query_one("#profile-esde-dir", Input).value, str(card))
 
+    async def test_the_short_fields_can_be_told_apart(self):
+        """Merkliste 111: year, size and stars stand one under the other; each has its own width and, when empty,
+        a grey word, so that they do not look like one field three rows high."""
+        from textual.widgets import Input
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(125, 36)) as pilot:
+            await self.golden_page(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            fields = [app.screen.query_one(f"#profile-{name}", Input) for name in ("year-from", "size", "stars")]
+            self.assertEqual([field.region.height for field in fields], [1, 1, 1])
+            self.assertEqual(len({field.region.width for field in fields}), 3)
+            self.assertEqual([field.region.y - fields[0].region.y for field in fields], [0, 1, 2])
+            self.assertEqual([field.placeholder for field in fields], ["from", "GB", "stars"])
+            self.assertEqual(app.screen.query_one("#profile-year-to", Input).placeholder, "to")
+
     async def test_both_lists_of_the_form_begin_in_the_same_row(self):
         """Merkliste 110: the genres' heading wraps in its narrow column; the platforms' list still begins in the
         same row as the genres'."""

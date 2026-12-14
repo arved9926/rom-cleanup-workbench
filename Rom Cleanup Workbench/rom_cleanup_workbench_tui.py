@@ -2208,19 +2208,23 @@ class ProfileScreen(Screen):
             with Horizontal(classes="edit-row profile-group"):
                 yield label("profile.field.years")
                 yield Input(str(profile.year_from) if profile is not None and profile.year_from else "",
-                            id="profile-year-from", classes="profile-short", compact=True)
+                            id="profile-year-from", classes="profile-short profile-year", compact=True,
+                            placeholder=tr("profile.placeholder.year_from"))
                 yield Static("–", classes="profile-dash")
                 yield Input(str(profile.year_to) if profile is not None and profile.year_to else "",
-                            id="profile-year-to", classes="profile-short", compact=True)
+                            id="profile-year-to", classes="profile-short profile-year", compact=True,
+                            placeholder=tr("profile.placeholder.year_to"))
                 yield hint("profile.field.years")
             with Horizontal(classes="edit-row"):
                 yield label("profile.field.size")
-                yield Input(f"{size:g}" if size else "", id="profile-size", classes="profile-short", compact=True)
+                yield Input(f"{size:g}" if size else "", id="profile-size", classes="profile-short profile-size",
+                            compact=True, placeholder=tr("profile.placeholder.size"))
                 yield hint("profile.field.size")
             with Horizontal(classes="edit-row"):
                 yield label("profile.field.stars")
                 yield Input(f"{profile.min_stars:g}" if profile is not None and profile.min_stars else "",
-                            id="profile-stars", classes="profile-short", compact=True)
+                            id="profile-stars", classes="profile-short profile-stars", compact=True,
+                            placeholder=tr("profile.placeholder.stars"))
                 yield hint("profile.field.stars")
             with Horizontal(classes="edit-row"):
                 from textual.widgets import Checkbox
@@ -2695,6 +2699,11 @@ class WorkbenchApp(App):
     #profile-body { height: 1fr; padding: 0 1; }
     .profile-label { color: #aaaaaa; }  /* the width: the longest label (ProfileScreen.compose) */
     .edit-row > Input.profile-short { width: 12; background: #222222; }  /* short fields stay short (Merkliste 104) */
+    /* Each as wide as what goes in, with a grey word when empty: one under the other they no longer look like one
+       high field (Merkliste 111) */
+    .edit-row > Input.profile-year { width: 7; }
+    .edit-row > Input.profile-size { width: 9; }
+    .edit-row > Input.profile-stars { width: 11; }
     .profile-dash { width: 3; text-align: center; }
     .profile-hint { width: 1fr; color: #777777; margin-left: 2; }
     .profile-group { margin-top: 1; }
