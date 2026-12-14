@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import string
+import sys
 from pathlib import Path
 
 from translations import tr
@@ -29,12 +30,23 @@ from translations import tr
 CONFIG_FOLDER_VARIABLE = "ROM_CLEANUP_WORKBENCH_CONFIG"
 
 
+APP_DATA_NAME = "Rom Cleanup Workbench"
+
+
 def config_folder() -> Path:
     """Where the settings and redundanz_config.json are kept: next to the program, or the folder the
     environment variable ROM_CLEANUP_WORKBENCH_CONFIG names (the Docker container: the program lies in the
-    image, its settings in a folder of the NAS, Merkliste 99)."""
+    image, its settings in a folder of the NAS, Merkliste 99). The Windows program (RomCleanupWorkbench.exe,
+    Merkliste 114) lies in a folder of its installation: its settings go to %APPDATA%\\Rom Cleanup Workbench;
+    without a redundanz_config.json there it starts with the defaults, as the script does."""
     value = os.environ.get(CONFIG_FOLDER_VARIABLE, "").strip()
-    return Path(value) if value else Path(__file__).parent
+    if value:
+        return Path(value)
+    if getattr(sys, "frozen", False):
+        folder = Path(os.environ.get("APPDATA") or Path.home()) / APP_DATA_NAME
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+    return Path(__file__).parent
 
 
 # A file of its own, so that the front ends do not rewrite the hand-maintained redundanz_config.json.

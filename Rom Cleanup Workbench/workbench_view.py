@@ -97,7 +97,12 @@ def game_blocks(result, entry, info_by_rom: dict, size_text, directory=None) -> 
         for item in entries:
             mark = "  ◀" if item is entry else ""
             blocks.append(("line", f"{sign} {shown_name(item, directory)}   {size_text(item)}   {tr(key)}{mark}"))
+    once, donor = golden_twins(result, entry, info_by_rom)
+    if once is not None:
+        blocks.append(("note", tr("game.golden_once", name=shown_name(once, directory))))
     blocks.append(("heading", tr("game.section.info")))
+    if donor is not None:
+        blocks.append(("note", tr("game.golden_info_from", origin=_origin(donor.path.parent))))
     if info is None:
         blocks.append(("note", tr("game.no_info")))
     elif info.get("kind") == "no_game":
@@ -133,6 +138,66 @@ def game_blocks(result, entry, info_by_rom: dict, size_text, directory=None) -> 
         for path in media[category]:
             blocks.append(("field", category, path))
     return title, name, blocks
+
+
+# Merkliste 113: what the golden copy makes of a game's files ---------------------------------------------
+
+_COMPARE_LIMIT = 64 * 1024 * 1024  # larger files only when their checksums are known already (no waiting)
+
+
+def _origin(folder) -> str:
+    from workbench_db import origin_label
+
+    return origin_label(folder)
+
+
+def _same_file(first, second) -> bool:
+    """The same content, as F12 compares it; a large file only if both checksums are known already."""
+    size = first.size()
+    if size is None or size != second.size():
+        return False
+    if first._sha256 is None or second._sha256 is None:
+        if size > _COMPARE_LIMIT:
+            return False
+    digest = first.sha256()
+    return digest is not None and digest == second.sha256()
+
+
+def _real(info) -> bool:
+    return bool(info) and info.get("kind", "game") == "game" and not info.get("created")
+
+
+def golden_twins(result, entry, info_by_rom: dict):
+    """(once, donor) for a kept file in the golden copy.
+
+    once: another kept file of the same name and content in another folder: F12 copies the two only once.
+    donor: the file whose information the golden copy takes where this one has none of its own: such a twin
+    with an entry of its own (F12 puts a real entry before an empty one), else a marked copy that hands over
+    its entry to the first kept file (the same name in another folder, or any copy in another collection)."""
+    import os
+
+    from workbench_db import collection_of
+
+    if entry not in result.keep:
+        return None, None
+    name = entry.path.name.casefold()
+    folder = os.path.normcase(os.path.abspath(entry.path.parent))
+
+    def elsewhere(item) -> bool:
+        return os.path.normcase(os.path.abspath(item.path.parent)) != folder
+
+    twins = [item for item in result.keep if item is not entry and elsewhere(item)
+             and item.path.name.casefold() == name and _same_file(entry, item)]
+    once = twins[0] if twins else None
+    if _real(info_of(info_by_rom, entry.path)):
+        return once, None
+    donor = next((item for item in twins if _real(info_of(info_by_rom, item.path))), None)
+    if donor is None and entry is result.keep[0]:
+        own = collection_of(entry.path.parent)
+        donor = next((item for item in result.marked if elsewhere(item)
+                      and (item.path.name.casefold() == name or collection_of(item.path.parent) != own)
+                      and _real(info_of(info_by_rom, item.path))), None)
+    return once, donor
 
 
 def report_blocks(report: dict) -> list:
