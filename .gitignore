@@ -17,3 +17,6 @@ rom_cleanup_workbench_settings.json
 # Lock files of Word and LibreOffice while a document is open
 ~$*
 .~lock.*
+
+# The own start options of the Docker container (folders on the NAS).
+start-container.conf
