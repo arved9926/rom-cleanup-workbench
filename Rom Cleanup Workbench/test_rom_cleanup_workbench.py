@@ -14986,3 +14986,32 @@ class DockerContainerTests(unittest.TestCase):
         # the NAS's time zone, so that scan times are not in UTC
         script = (self.HERE / "workbench-docker.sh").read_text(encoding="utf-8")
         self.assertIn("-v /etc/localtime:/etc/localtime:ro", script)
+
+
+class PackagedProgramTests(unittest.TestCase):
+    """Merkliste 114 and 116: the packaged program lies in a folder of its installation; its settings go to
+    %APPDATA%\\Rom Cleanup Workbench on Windows and to ~/.config/rom-cleanup-workbench on Linux."""
+
+    def folder(self, platform: str, environment: dict) -> Path:
+        import workbench_state
+
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("ROM_CLEANUP_WORKBENCH_CONFIG", "XDG_CONFIG_HOME", "APPDATA")}
+        env.update(environment)
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "platform", platform), \
+                mock.patch.object(sys, "frozen", True, create=True):
+            return workbench_state.config_folder()
+
+    def test_linux_keeps_the_settings_in_the_xdg_folder(self):
+        with tempfile.TemporaryDirectory() as home:
+            folder = self.folder("linux", {"XDG_CONFIG_HOME": home})
+            self.assertEqual(folder, Path(home) / "rom-cleanup-workbench")
+            self.assertTrue(folder.is_dir())
+
+    def test_windows_keeps_the_settings_in_appdata(self):
+        with tempfile.TemporaryDirectory() as appdata:
+            self.assertEqual(self.folder("win32", {"APPDATA": appdata}), Path(appdata) / "Rom Cleanup Workbench")
+
+    def test_the_variable_wins_also_for_the_package(self):
+        with tempfile.TemporaryDirectory() as chosen:
+            self.assertEqual(self.folder("linux", {"ROM_CLEANUP_WORKBENCH_CONFIG": chosen}), Path(chosen))
