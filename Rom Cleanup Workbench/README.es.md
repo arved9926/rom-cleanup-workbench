@@ -1,3 +1,10 @@
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo-banner-dark.jpg">
+  <img src="docs/logo/logo-banner-light.jpg" alt="Rom Cleanup Workbench" width="720">
+</picture>
+</p>
+
 # Rom Cleanup Workbench
 
 [English](README.md) · [Deutsch](README.de.md) · [Italiano](README.it.md) · **Español** · [Français](README.fr.md) · [日本語](README.ja.md)
