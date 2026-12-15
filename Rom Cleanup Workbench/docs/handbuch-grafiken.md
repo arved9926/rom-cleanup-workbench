@@ -27,4 +27,4 @@ Vorschlag vom 2026-12-15 (Merkliste 122). Die Grafiken erstellt der User, abgele
 
 **Reihenfolge:** Am meisten helfen 1, 4, 6 und 8, denn dort ist der Text am schwersten zu verstehen. 3 und 5 sind verzichtbar.
 
-**Bilder des Programms** (Bildschirmfotos mit der Demo-Sammlung, macht Claude): Ansicht der Golden Copy (4.1), Formular eines Zielprofils (5.1), Fenster `Sammlungen...` (2.3), Rückfrage vor dem Export (5.3). Im Handbuch fehlen diese Stellen bisher ganz.
+**Bilder des Programms** (Bildschirmfotos mit der Demo-Sammlung, macht Claude): Ansicht der Golden Copy (4.1), Formular eines Zielprofils (5.1), Fenster `Sammlungen...` (2.3), Rückfrage vor dem Export (5.3). Erledigt 2026-12-15.
