@@ -4174,7 +4174,7 @@ class ReviewWindow:
     def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
-        from workbench_export import clear_and_export, export_plan, foreign_text, run_export
+        from workbench_export import clear_and_export, export_plan, foreign_choices, foreign_text, run_export
         from workbench_golden import golden_plan, run_golden
 
         root, title = self.collection_root, tr("export.title")
@@ -4211,9 +4211,7 @@ class ReviewWindow:
                 messagebox.showinfo(title, tr("export.nothing") + "\n\n" + plan.message(), parent=self.root)
                 return
             if plan.foreign:  # games no export of the profile put there (Merkliste 35)
-                answer = self.ask("warning", title, plan.message(), (("export.clear", "clear"),
-                                                                     ("export.copy_anyway", "go"),
-                                                                     ("settings.cancel", None)), None)
+                answer = self.ask("warning", title, plan.message(), foreign_choices(plan), None)
                 if answer == "clear" and not self.ask(
                         "warning", title, tr("export.clear_confirm", target=str(plan.target),
                                              folders=foreign_text(plan)),
