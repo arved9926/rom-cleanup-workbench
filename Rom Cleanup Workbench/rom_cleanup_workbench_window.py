@@ -708,24 +708,12 @@ class GoldenPanel:
         self._backend_label = backend_label
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
         tree.heading("#0", text=tr("golden.overview.folder"), anchor="w")
-        font = tkfont.nametofont("TkDefaultFont")
-        from workbench_platforms import group_rows
-
-        widest = max([font.measure(tr("golden.overview.folder"))]
-                     + [font.measure(row.name) + 20 for row in rows]  # indented below their manufacturer
-                     + [window.bold_font.measure(label) for label, _members in group_rows(rows)])
-        tree.column("#0", width=widest + 40, stretch=False)
-        sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "complete": "100 %",
-                  "state": tr("overview.golden.outdated"),
-                  "taken": tr("profile.taken_value", taken="99,999", total="99,999")}
         for column in self._COLUMNS:
             numeric = column in self._NUMERIC
             anchor = "e" if numeric or column == "taken" else "center" if column == "gamelist" else "w"
-            title = tr("profile.taken") if column == "taken" else tr(f"golden.overview.{column}")
-            tree.heading(column, text=title, anchor=anchor)
-            width = max(font.measure(title), font.measure(sample.get(column, ""))) + 32
-            tree.column(column, width=max(width, 200) if column == "sources" else width, anchor=anchor,
-                        stretch=column == "sources")
+            tree.heading(column, text=self._title(column), anchor=anchor)
+            tree.column(column, anchor=anchor, stretch=column == "sources")
+        self.fit_columns()
         tree.tag_configure("total", font=window.bold_font)
         tree.tag_configure("maker", font=window.bold_font, foreground=_CHANGED_TEXT)
         tree.tag_configure("outdated", foreground=_CHANGED_TEXT)
@@ -764,6 +752,35 @@ class GoldenPanel:
                     widget.state(["disabled"] if busy else ["!disabled", "readonly"])
                 else:
                     widget.state(["disabled"] if busy else ["!disabled"])
+
+    @staticmethod
+    def _title(column: str) -> str:
+        return tr("profile.taken") if column == "taken" else tr(f"golden.overview.{column}")
+
+    def fit_columns(self) -> None:
+        """Every column as wide as its heading and its longest value, in the window's font: when the page opens
+        and when the font size changes."""
+        from workbench_golden import megabytes
+        from workbench_platforms import group_rows
+
+        font, bold = tkfont.nametofont("TkDefaultFont"), self.window.bold_font
+        rows = list(self.rows.values())
+        # A folder sits two steps in, below its manufacturer (as in the overview): megadrive was cut off with a
+        # fixed number of pixels (Merkliste 124).
+        widest = max([font.measure(tr("golden.overview.folder")), bold.measure(tr("overview.total"))]
+                     + [font.measure(" " * 6 + row.name) for row in rows]
+                     + [bold.measure(label) for label, _members in group_rows(rows)])
+        self.tree.column("#0", width=widest + 40, stretch=False)
+        sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "complete": "100 %",
+                  "state": tr("overview.golden.outdated"),
+                  "taken": tr("profile.taken_value", taken="99,999", total="99,999")}
+        for column in self._COLUMNS:
+            width = max(font.measure(self._title(column)), font.measure(sample.get(column, "")))
+            if column == "size":  # the sum is the longest, in bold
+                width = max(width, bold.measure(megabytes(sum(row.size for row in rows))))
+            width += 32
+            self.tree.column(column, width=max(width, 200) if column == "sources" else width)
+        self._fit_sources()
 
     def _fit_sources(self, _event=None) -> None:
         """"From" takes what the other columns leave: Tk does not shrink it by itself when the profile's column
@@ -2413,6 +2430,8 @@ class ReviewWindow:
         self._fit_bottom_row()
         if self.overview_panel is not None:
             self.overview_panel._fit_columns(self.overview_panel.rows.values())
+        if self.golden_panel is not None:
+            self.golden_panel.fit_columns()
         if getattr(self, "info_row", None) is not None:
             self.info_row.configure(padding=(8, 8, 8, 8 + self._line_height()))
 

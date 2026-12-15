@@ -94,6 +94,13 @@ def format_kb(size: int | None) -> str:
     return f"{number} {tr('unit.kb')}"
 
 
+def format_mb(size: int) -> str:
+    """Megabytes, below one the kilobytes, with the language's thousands separator: 420,573 MB reads like a
+    fraction in German (Merkliste 124)."""
+    number, unit = (size / 1024 / 1024, "unit.mb") if size >= 1024 * 1024 else (size / 1024, "unit.kb")
+    return f"{number:,.0f}".replace(",", tr("number.thousands")) + f" {tr(unit)}"
+
+
 def _load_settings(path: Path) -> dict:
     """A missing or broken file means: The defaults apply."""
     try:

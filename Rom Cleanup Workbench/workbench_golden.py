@@ -145,7 +145,9 @@ class GoldenPlan:
 
 
 def megabytes(size: int) -> str:
-    return f"{size / 1024 / 1024:,.0f} MB" if size >= 1024 * 1024 else f"{size / 1024:,.0f} KB"
+    from workbench_state import format_mb
+
+    return format_mb(size)
 
 
 def golden_folder(root: Path) -> Path | None:
