@@ -15,144 +15,62 @@
 
 
 Findet doppelte ROM-Dateien in einem Verzeichnis anhand des Spielnamens und legt alles, was bleiben soll, in eine saubere Kopie, die Golden Copy. Deine Sammlung wird dabei nur gelesen.
-Braucht Python 3.10 oder neuer. Das Fenster braucht keine zusätzlichen Pakete; die Terminal-Version für Linux braucht Textual (siehe [Terminal-Version (Linux)](#terminal-version-linux)).
+Für Windows und Linux gibt es fertige Pakete; Python musst du dafür nicht installieren.
 Das Programm spricht Englisch, Deutsch, Italienisch, Spanisch, Französisch und Japanisch (siehe [Sprache](#sprache)).
 
 **Wichtig:** Das Programm liest deine Sammlung nur; was es schreibt, landet im Game-Repository daneben (Datenbank, Golden Copy). Zusammenführen (`j`), Umbenennen (`F2`) und Vereinheitlichen (`v`) werden nur geplant und erst in der Golden Copy ausgeführt; Das Ergänzen aus anderen Sammlungen merkt sich Informationen und Medien in der Datenbank. Der Export (`b`) liest die Golden Copy. In die Sammlung schreibt das Programm nichts.
 
 ## Installation
 
-Ein GitHub-Konto brauchst du nicht. Jeder Befehl steht in einem eigenen Kasten; gib ihn so ein und drücke Enter.
+Das Programm gibt es als fertiges Paket für Windows und Linux. Alles Nötige ist darin; Python oder andere Programme musst du nicht installieren, und ein GitHub-Konto brauchst du nicht. Die Pakete stehen auf der [Seite der Releases](https://github.com/arved9926/rom-cleanup-workbench/releases) beim neuesten Release unter **Assets**. `<Version>` steht hier für seine Nummer, etwa `0.4`.
 
 ### Windows
 
-**Am einfachsten: das Installationspaket.** Bei einem Release liegt neben dem Quellcode `RomCleanupWorkbench-<Version>-Setup.exe`. Ein Doppelklick installiert das Fenster ohne Python und ohne Administratorrechte nach `%LOCALAPPDATA%\Programs`, mit Eintrag im Startmenü, auf Wunsch einer Verknüpfung auf dem Desktop und einem Eintrag unter „Apps deinstallieren“; das Setup spricht die sechs Sprachen des Programms. Die Einstellungen liegen dann in `%APPDATA%\Rom Cleanup Workbench`; Deinstallieren lässt sie und jedes Game-Repository stehen. Ohne Setup geht es auch mit `RomCleanupWorkbench-<Version>.zip`: entpacken und `RomCleanupWorkbench.exe` starten. Windows warnt beim ersten Start, weil das Programm nicht signiert ist („Der Computer wurde durch Windows geschützt“): Weitere Informationen, dann Trotzdem ausführen. Die Terminal-Version ist nicht dabei; wer sie unter Windows will, installiert wie unten beschrieben.
+1. `RomCleanupWorkbench-<Version>-Setup.exe` herunterladen und doppelklicken.
+2. Windows warnt beim ersten Mal, weil das Programm nicht signiert ist („Der Computer wurde durch Windows geschützt“): **Weitere Informationen**, dann **Trotzdem ausführen**.
+3. Das Setup führt durch die Installation, in einer der sechs Sprachen des Programms. Administratorrechte braucht es nicht; auf Wunsch legt es eine Verknüpfung auf dem Desktop an. Danach steht Rom Cleanup Workbench im Startmenü.
 
-Alle Befehle gibst du in PowerShell ein.
+**Neue Version:** Das Programm schließen und das neue Setup ausführen. Einstellungen und Game-Repositorys bleiben.
 
-1. **Prüfen, ob Python installiert ist:**
+**Deinstallieren** geht in den Windows-Einstellungen unter Apps. Die Einstellungen in `%APPDATA%\Rom Cleanup Workbench` und alle Game-Repositorys bleiben stehen.
 
-   ```powershell
-   python --version
-   ```
-
-   - **Es erscheint `Python 3.10` oder höher:** Python ist da, weiter mit Schritt 2.
-   - **Es erscheint eine Fehlermeldung oder eine ältere Version:** Python 3.10 oder neuer von [python.org/downloads](https://www.python.org/downloads/) herunterladen und installieren. Bietet das Installationsprogramm „Add python.exe to PATH“ an, diese Option anhaken. `tkinter` für das Fenster ist dabei. Danach ein neues PowerShell-Fenster öffnen und die Prüfung wiederholen.
-
-2. **Prüfen, ob Git installiert ist:**
-
-   ```powershell
-   git --version
-   ```
-
-   - **Es erscheint eine Versionsnummer, zum Beispiel `git version 2.47.0`:** Das Programm mit Git herunterladen:
-
-     ```powershell
-     git clone https://github.com/arved9926/rom-cleanup-workbench.git
-     ```
-
-   - **Es erscheint eine Fehlermeldung:** Das Programm als ZIP-Datei herunterladen. Im Browser geht das auf der [GitHub-Seite](https://github.com/arved9926/rom-cleanup-workbench) mit **Code** und dann **Download ZIP**; danach die Datei mit der rechten Maustaste entpacken (**Alle extrahieren...**) und den Ordner `rom-cleanup-workbench-main` in `rom-cleanup-workbench` umbenennen. Oder in PowerShell, Befehl für Befehl:
-
-     ```powershell
-     Invoke-WebRequest https://github.com/arved9926/rom-cleanup-workbench/archive/refs/heads/main.zip -OutFile rom-cleanup-workbench.zip
-     ```
-
-     ```powershell
-     Expand-Archive rom-cleanup-workbench.zip -DestinationPath .
-     ```
-
-     ```powershell
-     Rename-Item rom-cleanup-workbench-main rom-cleanup-workbench
-     ```
-
-3. **In den Programmordner wechseln:**
-
-   ```powershell
-   cd "rom-cleanup-workbench\Rom Cleanup Workbench"
-   ```
-
-   Für das Fenster sind keine weiteren Pakete nötig. Nur wer unter Windows die Terminal-Version nutzen will, installiert zusätzlich Textual:
-
-   ```powershell
-   python -m pip install textual==8.2.8
-   ```
+**Ohne Setup:** `RomCleanupWorkbench-<Version>.zip` entpacken und darin `RomCleanupWorkbench.exe` starten. Die Terminal-Version ist in den Windows-Paketen nicht enthalten.
 
 ### Linux
 
-**Am einfachsten: das Installationspaket.** Bei einem Release liegen neben dem Quellcode zwei Pakete für PCs mit x86_64 (die üblichen PCs und Laptops); sie laufen auf den gängigen Distributionen ab etwa 2022 (Ubuntu, Mint, Debian, Fedora, openSUSE, Arch …) und brauchen weder Python noch Textual. Mit grafischer Anzeige öffnet das Programm das Fenster, über SSH oder auf der Konsole die Terminal-Version. Die Einstellungen liegen in `~/.config/rom-cleanup-workbench`.
-- `RomCleanupWorkbench-<Version>-x86_64.AppImage`: eine einzige Datei. Ausführbar machen mit `chmod +x RomCleanupWorkbench-*.AppImage`, dann starten. Fehlt dem System FUSE (Meldung mit „libfuse.so.2“), entweder das Paket `libfuse2` installieren (auf Ubuntu ab 24.04 `libfuse2t64`) oder mit `--appimage-extract-and-run` starten.
-- `rom-cleanup-workbench-<Version>-linux-x86_64.tar.gz`: entpacken mit `tar -xzf rom-cleanup-workbench-*.tar.gz`, dann `./rom-cleanup-workbench` im entpackten Ordner starten. `./install.sh` legt einen Eintrag im Menü des Desktops und den Befehl `rom-cleanup-workbench` an, nur für dich und ohne sudo; `./install.sh --remove` nimmt beides wieder weg.
+Die Pakete laufen auf PCs mit x86_64 (den üblichen PCs und Laptops) unter den gängigen Distributionen ab etwa 2022 (Ubuntu, Mint, Debian, Fedora, openSUSE, Arch …). Das Fenster und die Terminal-Version sind beide enthalten. Es gibt zwei Pakete:
 
-Wer lieber mit dem Quellcode arbeitet, installiert wie folgt.
+- **AppImage, eine einzige Datei:** `RomCleanupWorkbench-<Version>-x86_64.AppImage` herunterladen, ausführbar machen und starten:
 
-Alle Befehle gibst du in einem Terminal ein. Die Beispiele gelten für Debian und Ubuntu.
+  ```bash
+  chmod +x RomCleanupWorkbench-*.AppImage
+  ```
 
-1. **Prüfen, ob Python installiert ist:**
+  ```bash
+  ./RomCleanupWorkbench-*.AppImage
+  ```
 
-   ```bash
-   python3 --version
-   ```
+  Meldet das System, dass `libfuse.so.2` fehlt, das Paket `libfuse2` installieren (auf Ubuntu ab 24.04 `libfuse2t64`) oder mit `--appimage-extract-and-run` starten.
 
-   - **Es erscheint `Python 3.10` oder höher:** Python ist da, weiter mit Schritt 2.
-   - **Es erscheint eine Fehlermeldung oder eine ältere Version:** Python installieren:
+- **tar.gz, mit Eintrag im Menü:** `rom-cleanup-workbench-<Version>-linux-x86_64.tar.gz` in den Ordner herunterladen, in dem das Programm bleiben soll, entpacken und einrichten:
 
-     ```bash
-     sudo apt install python3 python3-venv
-     ```
+  ```bash
+  tar -xzf rom-cleanup-workbench-*.tar.gz
+  ```
 
-   Das Paket `python3-tk` ist nur nötig, wenn du unter Linux mit grafischer Anzeige das Fenster statt der Terminal-Version nutzen willst.
+  ```bash
+  ./rom-cleanup-workbench/install.sh
+  ```
 
-2. **Prüfen, ob Git installiert ist:**
+  `install.sh` legt einen Eintrag im Menü des Desktops und den Befehl `rom-cleanup-workbench` an, nur für dich und ohne `sudo`; `./rom-cleanup-workbench/install.sh --remove` nimmt beides wieder weg. Der Ordner selbst muss bleiben, denn das Programm läuft darin.
 
-   ```bash
-   git --version
-   ```
-
-   - **Es erscheint eine Versionsnummer:** Das Programm mit Git herunterladen:
-
-     ```bash
-     git clone https://github.com/arved9926/rom-cleanup-workbench.git
-     ```
-
-   - **Es erscheint eine Fehlermeldung:** Das Programm als ZIP-Datei herunterladen und entpacken, Befehl für Befehl:
-
-     ```bash
-     sudo apt install wget unzip
-     ```
-
-     ```bash
-     wget https://github.com/arved9926/rom-cleanup-workbench/archive/refs/heads/main.zip -O rom-cleanup-workbench.zip
-     ```
-
-     ```bash
-     unzip rom-cleanup-workbench.zip
-     ```
-
-     ```bash
-     mv rom-cleanup-workbench-main rom-cleanup-workbench
-     ```
-
-3. **In den Programmordner wechseln:**
-
-   ```bash
-   cd "rom-cleanup-workbench/Rom Cleanup Workbench"
-   ```
-
-4. **Textual in einer virtuellen Umgebung installieren:**
-
-   ```bash
-   python3 -m venv ~/venvs/rom-cleanup-workbench
-   ```
-
-   ```bash
-   ~/venvs/rom-cleanup-workbench/bin/pip install textual==8.2.8
-   ```
+**Neue Version:** Das neue Paket herunterladen und damit die AppImage-Datei oder den entpackten Ordner ersetzen. Die Einstellungen liegen in `~/.config/rom-cleanup-workbench` und bleiben.
 
 ### Docker (zum Beispiel auf einer Synology)
 
 Auf einem NAS mit Docker, bei Synology der Container Manager, läuft die Terminal-Version in einem eigenen Container. Python und Textual brauchst du dann nicht auf dem NAS; der Container bringt beides mit und sieht nur die Ordner, die du ihm gibst. Die Befehle gibst du über SSH ein; Docker braucht dort `sudo`.
 
-1. **Das Programm auf das NAS bringen,** mit `git clone` wie unter Linux oder als ZIP-Datei, unter Windows entpackt und in eine Freigabe kopiert. Danach in den Programmordner wechseln, zum Beispiel:
+1. **Das Programm auf das NAS bringen,** als ZIP-Datei: auf der [GitHub-Seite](https://github.com/arved9926/rom-cleanup-workbench) auf **Code** und dann auf **Download ZIP** klicken, die Datei entpacken und den Ordner in eine Freigabe des NAS kopieren. Danach in den Programmordner wechseln, zum Beispiel:
 
    ```bash
    cd "/volume1/docker/rom-cleanup-workbench/Rom Cleanup Workbench"
@@ -178,39 +96,35 @@ Ein Game-Repository, das unter Windows angelegt wurde, gehört nicht in den Cont
 
 ### Windows
 
-Ein Terminal (zum Beispiel PowerShell) öffnen, in den Ordner `Rom Cleanup Workbench` wechseln und das Programm mit dem Ordner deiner Spiele starten:
+Rom Cleanup Workbench aus dem Startmenü oder über die Verknüpfung auf dem Desktop starten. Beim ersten Mal fragt das Fenster nach dem Ordner deiner Spiele; danach öffnet das Programm den zuletzt gewählten Ordner wieder, einen `roms`-Ordner mit seiner Übersicht, jeden anderen direkt. Aus PowerShell geht es mit dem Ordner, den es öffnen soll:
 
 ```powershell
-cd "rom-cleanup-workbench\Rom Cleanup Workbench"
+& "$env:LOCALAPPDATA\Programs\Rom Cleanup Workbench\RomCleanupWorkbench.exe" "D:\Games"
 ```
-
-```powershell
-python rom_cleanup_workbench.py "D:\Games"
-```
-
-Ohne Ordner öffnet das Programm den zuletzt gewählten Ordner wieder, einen `roms`-Ordner mit seiner Übersicht, jeden anderen direkt; beim ersten Mal fragt das Fenster danach. Wer die Terminal-Version will, hängt `--tui` an.
 
 ### Linux
 
-In den Ordner `Rom Cleanup Workbench` wechseln und das Programm mit der Python-Version der virtuellen Umgebung und dem Ordner deiner Spiele starten:
+Rom Cleanup Workbench aus dem Menü des Desktops oder im Terminal starten, auf Wunsch mit dem Ordner deiner Spiele (beim AppImage steht statt des Befehls der Name der Datei):
 
 ```bash
-cd "rom-cleanup-workbench/Rom Cleanup Workbench"
+rom-cleanup-workbench ~/roms
 ```
 
-```bash
-~/venvs/rom-cleanup-workbench/bin/python rom_cleanup_workbench.py ~/roms
-```
+Mit grafischer Anzeige öffnet sich das Fenster; ohne sie, etwa über SSH, startet von selbst die Terminal-Version. Mit `--tui` startet sie auch dort, wo es eine grafische Anzeige gibt. Mehr dazu unter [Terminal-Version (Linux)](#terminal-version-linux).
 
-Ohne grafische Anzeige, etwa über SSH, startet von selbst die Terminal-Version. Mit grafischer Anzeige öffnet sich das Fenster (dafür braucht es `python3-tk`); mit `--tui` startet trotzdem die Terminal-Version. Mehr dazu unter [Terminal-Version (Linux)](#terminal-version-linux).
+### Aus dem Quellcode
+
+Nur für alle, die am Programm arbeiten: Mit Python 3.10 oder neuer startet `python rom_cleanup_workbench.py` im Ordner `Rom Cleanup Workbench` das Programm. Unter Linux braucht das Fenster das Paket `python3-tk`, die Terminal-Version braucht Textual (`python -m pip install textual==8.2.8`).
 
 ### Was dann passiert
 
-Das Programm öffnet das Analysefenster und zeigt dort alles an; im Terminal gibt es nichts aus und fragt dort nichts. Fragen, Meldungen und die Ordnerwahl erscheinen ebenfalls im Fenster, in der Sprache des Programms, nie als Windows-Popups; Enter wählt die vorgewählte Schaltfläche, Esc antwortet Nein. Ohne Verzeichnis fragt das Fenster nach dem Ordner. Dateien werden erst nach der Bestätigung im Fenster gelöscht. **Gelöschte Dateien landen nicht im Papierkorb.**
+Das Programm öffnet das Analysefenster und zeigt dort alles an; im Terminal gibt es nichts aus und fragt dort nichts. Fragen, Meldungen und die Ordnerwahl erscheinen ebenfalls im Fenster, in der Sprache des Programms, nie als Windows-Popups; Enter wählt die vorgewählte Schaltfläche, Esc antwortet Nein. Ohne Verzeichnis fragt das Fenster nach dem Ordner. In der Sammlung wird nichts gelöscht; was du verwirfst, kommt nur nicht in die Golden Copy.
+
+Unter Windows stehen die Optionen hinter `RomCleanupWorkbench.exe`, unter Linux hinter `rom-cleanup-workbench` oder dem Namen der AppImage-Datei. Das Windows-Programm hat kein eigenes Textfenster: Damit PowerShell zeigt, was `--report-only`, `--yes` oder `--scan-all` melden, `| Out-Host` anhängen.
 
 | Option | Wirkung |
 | --- | --- |
-| `--review all` | öffnet das Fenster bei diesem Start mit `Zum Löschen` |
+| `--review all` | öffnet das Fenster bei diesem Start mit `Verworfene Alternativen` |
 | `--priority USA Europe Japan none` | legt die Priorität für diesen Lauf fest |
 | `--delete-tag Hack Hacks Proto` | legt die Löschwörter für diesen Lauf fest |
 | `--config file.json` | verwendet eine andere Konfiguration |
@@ -218,7 +132,7 @@ Das Programm öffnet das Analysefenster und zeigt dort alles an; im Terminal gib
 | `--yes` | ohne Fenster: die Golden Copy des Game-Repositorys ohne Nachfrage aktualisieren; die Sammlung wird nur gelesen. Ein Ordner ohne Game-Repository bekommt eine Meldung |
 | `--scan-all` | ohne Fenster: alle Plattform-Ordner der Sammlung scannen und in der Datenbank ihres Game-Repositorys speichern (angegeben wird das Game-Repository oder der `roms`-Ordner); löscht nichts |
 | `--deep-scan` | mit `--scan-all`: Tiefenscan, jede Datei neu lesen statt nur neue und geänderte (früher `--full`, das weiter geht) |
-| `--all` | mit `--report-only`: auch Spiele ohne markierte Dateien zeigen |
+| `--all` | mit `--report-only`: auch Spiele ohne verworfene Dateien zeigen |
 | `--tui` | die Terminal-Version statt des Fensters verwenden (automatisch unter Linux ohne grafische Anzeige) |
 | `--ascii` | Terminal-Version nur mit ASCII-Zeichen (automatisch auf der Linux-Konsole); schließt `--tui` ein |
 
@@ -252,9 +166,9 @@ Wählst du einen `roms`-Ordner, der noch kein Game-Repository hat, fragt das Pro
 
 **Die Datenbank.** Die SQLite-Datenbank im Ordner `Database` speichert die Ergebnisse jedes Scans: Dateien, Größen, Änderungszeiten, der Inhalt der ZIPs mit Prüfsummen. Die Entscheidungen rechnet das Programm daraus beim Öffnen in einem Augenblick neu. Geänderte Einstellungen wirken deshalb sofort, ohne neuen Scan. Außerdem stehen dort die Änderungen von Hand (`k`/`x`), die eigenen Einstellungen einzelner Plattformen und der Plan. Maßgeblich ist der Ordner: Gibt es einen Plattform-Ordner nicht mehr, löscht die Übersicht beim Öffnen alles, was die Datenbank über ihn wusste, auch eigene Einstellungen und `keine Spiele`. Ein neuer Ordner mit demselben Namen beginnt dann von vorn. Ein im Explorer umbenannter Ordner beginnt ebenfalls von vorn; den Namen in der Golden Copy legt `F2` fest, ohne den Ordner umzubenennen. Ist der `roms`-Ordner selbst nicht erreichbar, etwa ein Netzlaufwerk ohne Verbindung, wird nichts gelöscht.
 
-**Die Übersicht** zeigt je Plattform: Dateien und Spiele; unter `Löschen` die zusätzlichen ROMs, die zum Löschen markiert sind (`zus. ROMs`), und die Spiele, von denen keine Datei übrig bliebe (`ganzes Spiel`); unter `Metadaten`, wie vollständig die Spielinformationen sind (`vollständig`) und die Einträge der `gamelist.xml`, die nicht übernommen wurden (`verwaist`); dann den letzten Scan und den Stand (`nicht gescannt`, `aktuell` oder `geändert`, wenn seitdem Dateien hinzukamen, wegfielen oder sich geändert haben), darunter die Summe. Ein Strich trennt die Summe von den Plattformen; der Stand `geändert` steht in Gelb (im Fenster die ganze Zeile). Ein Klick auf die Überschrift `Plattform`, `Dateien`, `Spiele`, `zus. ROMs`, `ganzes Spiel`, `vollständig` oder `verwaist` sortiert danach, ein zweiter Klick andersherum; ein Pfeil zeigt die Richtung, die Summe bleibt unten, Plattformen ohne Zahlen kommen zuletzt, und die Wahl bleibt gespeichert. Die Plattformen stehen nach Hersteller gruppiert: Eine grüne Kopfzeile nennt den Hersteller, etwa Nintendo, Sega oder Sony, mit den Summen seiner Plattformen, darunter stehen eingerückt seine Plattformen. Die Hersteller folgen dem Alphabet; Arcade-Emulatoren für viele Hersteller (MAME, FinalBurn), Fantasy-Konsolen, PC sowie Engines und Portierungen bilden eigene Gruppen, Ordner ohne bekannten Hersteller stehen zuletzt unter `Sonstige`. Sortiert nach Plattform, stehen die Plattformen eines Herstellers nach dem Erscheinungsjahr ihrer Konsole, die älteste zuerst (`nes`, `gb`, `snes`, `n64`); ein zweiter Klick dreht das um, Engines und Ports ohne Jahr folgen nach Namen. Sortiert nach einer Zahlenspalte, gilt die Zahl innerhalb jedes Herstellers. Im Fenster lässt sich ein Hersteller mit dem Pfeil vor seinem Namen zuklappen.
+**Die Übersicht** zeigt je Plattform: Dateien und Spiele; unter `Verworfen` die zusätzlichen ROMs, die verworfen werden (`zus. ROMs`), und die Spiele, von denen keine Datei übrig bliebe (`ganzes Spiel`); unter `Metadaten`, wie vollständig die Spielinformationen sind (`vollständig`) und die Einträge der `gamelist.xml`, die nicht übernommen wurden (`verwaist`); dann den letzten Scan und den Stand (`nicht gescannt`, `aktuell` oder `geändert`, wenn seitdem Dateien hinzukamen, wegfielen oder sich geändert haben), darunter die Summe. Ein Strich trennt die Summe von den Plattformen; der Stand `geändert` steht in Gelb (im Fenster die ganze Zeile). Ein Klick auf die Überschrift `Plattform`, `Dateien`, `Spiele`, `zus. ROMs`, `ganzes Spiel`, `vollständig` oder `verwaist` sortiert danach, ein zweiter Klick andersherum; ein Pfeil zeigt die Richtung, die Summe bleibt unten, Plattformen ohne Zahlen kommen zuletzt, und die Wahl bleibt gespeichert. Die Plattformen stehen nach Hersteller gruppiert: Eine grüne Kopfzeile nennt den Hersteller, etwa Nintendo, Sega oder Sony, mit den Summen seiner Plattformen, darunter stehen eingerückt seine Plattformen. Die Hersteller folgen dem Alphabet; Arcade-Emulatoren für viele Hersteller (MAME, FinalBurn), Fantasy-Konsolen, PC sowie Engines und Portierungen bilden eigene Gruppen, Ordner ohne bekannten Hersteller stehen zuletzt unter `Sonstige`. Sortiert nach Plattform, stehen die Plattformen eines Herstellers nach dem Erscheinungsjahr ihrer Konsole, die älteste zuerst (`nes`, `gb`, `snes`, `n64`); ein zweiter Klick dreht das um, Engines und Ports ohne Jahr folgen nach Namen. Sortiert nach einer Zahlenspalte, gilt die Zahl innerhalb jedes Herstellers. Im Fenster lässt sich ein Hersteller mit dem Pfeil vor seinem Namen zuklappen.
 
-**Jede Plattform als Gruppe.** Jede Plattform steht als Kopfzeile mit dem Namen, den sie in der Golden Copy bekommt, und ihren Zahlen; darunter stehen eingerückt ihre Ordner, zuerst der eigene mit dem Namen seiner Sammlung, dann die, die in sie eingehen, etwa `tg16cd`, darunter `BUDZ71: tg16cd  → tg16cd`, oder `pcenginecd`, darunter `BUDZ71: pcenginecd  → pcenginecd` und `35XXPro: PCECD  → pcenginecd`. Ein eigener Ordner steht mit dem Namen des `roms`-Ordners, einer aus einer eingebundenen Sammlung mit deren Kurznamen. Die Zeile des eigenen Ordners zeigt wie die eingegangenen Ordner ihre eigenen Dateien, ihren letzten Scan und ihren Stand; Spiele, Löschungen und Metadaten entscheiden die Regeln über alle Ordner der Plattform hinweg, sie stehen in der Kopfzeile, ebenso die Summe der Dateien. Tasten wie `Enter`, `j`, `n` oder `t` wirken auf ihr wie auf der Kopfzeile.
+**Jede Plattform als Gruppe.** Jede Plattform steht als Kopfzeile mit dem Namen, den sie in der Golden Copy bekommt, und ihren Zahlen; darunter stehen eingerückt ihre Ordner, zuerst der eigene mit dem Namen seiner Sammlung, dann die, die in sie eingehen, etwa `tg16cd`, darunter `BUDZ71: tg16cd  → tg16cd`, oder `pcenginecd`, darunter `BUDZ71: pcenginecd  → pcenginecd` und `35XXPro: PCECD  → pcenginecd`. Ein eigener Ordner steht mit dem Namen des `roms`-Ordners, einer aus einer eingebundenen Sammlung mit deren Kurznamen. Die Zeile des eigenen Ordners zeigt wie die eingegangenen Ordner ihre eigenen Dateien, ihren letzten Scan und ihren Stand; Spiele, Verworfenes und Metadaten entscheiden die Regeln über alle Ordner der Plattform hinweg, sie stehen in der Kopfzeile, ebenso die Summe der Dateien. Tasten wie `Enter`, `j`, `n` oder `t` wirken auf ihr wie auf der Kopfzeile.
 
 | Knopf | Taste | Wirkung |
 | --- | --- | --- |
@@ -291,11 +205,11 @@ Die Tasten gelten im Fenster und in der Terminal-Version gleich. Die Zeile über
 
 **Die Golden Copy erzeugen.** `Golden Copy...` in der Übersicht oder `F12` (in der Übersicht wie in einer Plattform) löscht nichts in deiner Sammlung. Stattdessen legt es alles, was die Regeln behalten, in den Ordner `Golden Copy` des Game-Repositorys, als echte Kopie:
 
-- Markierte Dateien werden nicht kopiert; bei behaltenen fällt die Nummer vor dem Namen weg (`057 Robocop (USA).nes` kommt als `Robocop (USA).nes` an, Regel 10). Hat das Spiel keinen Eintrag in einer `gamelist.xml` und keinen von einem Spender, heißt es nach der neuen Datei: „Robocop“ statt „057 Robocop“. Ein Name, den du mit `e` geändert hast, bleibt.
+- Verworfene Dateien werden nicht kopiert; bei behaltenen fällt die Nummer vor dem Namen weg (`057 Robocop (USA).nes` kommt als `Robocop (USA).nes` an, Regel 10). Hat das Spiel keinen Eintrag in einer `gamelist.xml` und keinen von einem Spender, heißt es nach der neuen Datei: „Robocop“ statt „057 Robocop“. Ein Name, den du mit `e` geändert hast, bleibt.
 - Dateien, die nur eine Nummer als Namen haben (`000501.chd`, wie in manchen Paketen für Handhelds), bekommen in der Golden Copy den Namen ihres Spiels aus der `gamelist.xml`, so wie er dort steht, mit Region, wenn sie dabei ist: `Speed Racer.chd`, `Spider-Man 2 - Enter - Electro (USA).chd`. Aus `:` wird ` -`, die übrigen Zeichen, die Windows nicht erlaubt (`? * " < > | /`), fallen weg. Dateien derselben Nummer (`000501.cue` und `000501.bin`, ein Spielstand `000501.srm`) bekommen gemeinsam den neuen Namen, und eine `.cue`- oder `.m3u`-Datei nennt darin die neuen Dateinamen. Hat eine solche Datei keinen Namen in der `gamelist.xml`, bleibt sie, wie sie ist; in Arcade-Ordnern (`mame`, `fbneo` …) bleibt die Nummer immer, denn dort ist `1942.zip` der Name des Spiels für den Emulator. Bekämen zwei Dateien denselben Namen, bekommt die zweite ihre Herkunft dazu, wie unten beschrieben.
 - Spielstände und Einstellungen der Emulatoren (`.srm`, `.sav`, `.state`, `.cfg`, `.nv` und ähnliche) kommen mit in die Golden Copy, sind aber keine Spiele: Sie stehen nicht in der `gamelist.xml` und nicht in der Spieletabelle, die Seite eines Ordners zählt sie unter „Weitere Dateien“. Kommt derselbe Spielstand oder dieselbe Einstellung (gleicher Name, gleicher Unterordner) aus mehreren Ordnern der Sammlung, nimmt die Golden Copy den neuesten statt einer zweiten Kopie mit `[Ordner]` daneben; der Emulator liest ohnehin nur einen.
 - Jede Plattform bekommt den Standard-Namen ihres Systems wie bei Knulli und Batocera (`genesis` wird `megadrive`). Ordner desselben Systems landen in einem; dieselbe Datei kommt nur einmal hinein, gleicher Name mit anderem Inhalt bekommt den Quellordner angehängt (`Sonic (USA) [md].gen`). Ordner ohne bekanntes System behalten ihren Namen, Ordner mit `keine Spiele` (etwa `bios`) werden ganz kopiert.
-- Jede Plattform bekommt eine neue `gamelist.xml` aus der Datenbank, mit deinen Änderungen (`e`), und je Spiel und Kategorie ein Medium. Alle Medien einer Plattform liegen in einem einzigen Ordner `Media`, gleich wo sie in der Sammlung lagen (`images`, `downloaded_images`, `wheel`, `videos`, ES-DE …); haben zwei denselben Namen, bekommt der zweite ` [2]`. Hat die behaltene Datei eines Spiels in einer Kategorie kein Medium, übernimmt sie das einer markierten Datei desselben Spiels.
+- Jede Plattform bekommt eine neue `gamelist.xml` aus der Datenbank, mit deinen Änderungen (`e`), und je Spiel und Kategorie ein Medium. Alle Medien einer Plattform liegen in einem einzigen Ordner `Media`, gleich wo sie in der Sammlung lagen (`images`, `downloaded_images`, `wheel`, `videos`, ES-DE …); haben zwei denselben Namen, bekommt der zweite ` [2]`. Hat die behaltene Datei eines Spiels in einer Kategorie kein Medium, übernimmt sie das einer verworfenen Datei desselben Spiels.
 
 Vorher plant das Programm im Hintergrund und fragt einmal: wohin, wie viele Dateien zu schreiben sind, wie viele schon aktuell sind, wie viele eigene nicht mehr gebraucht werden, Platzbedarf und freien Platz, und welche Plattformen ausgelassen werden. Reicht der Platz nicht, wird nichts geschrieben. Plattformen, die nie gescannt wurden oder sich seit dem letzten Scan geändert haben, scannt das Programm dabei zuerst (schnell, nur das Geänderte, wie `Alle scannen`); die Zeile unten zeigt dann `Scanne …`. Das gilt auch für `--yes` und für das Aktualisieren vor einem Export.
 
@@ -325,7 +239,7 @@ Die Liste `Profil:` über den Zeilen (oder `p`, das zum nächsten Profil weiters
 
 **Spiele sperren.** In der Spieleliste eines Ordners der Golden Copy (`Enter` auf dem Ordner, mit oder ohne gewähltes Profil) sperrt `x` das markierte Spiel, `k` gibt es wieder frei. Ein gesperrtes Spiel steht hellgrau und kursiv in der Liste und bleibt in der Golden Copy, aber kein Export nimmt es mehr: kein Profil und auch nicht der Export der ganzen Golden Copy (`b` in der Übersicht). Was ein früherer Export schon auf das Gerät gebracht hat, entfernt der nächste Export dorthin (`b`); `F12` ändert an den Zielen nichts. Die Spalte `Im Profil` zählt nach dem Zurückgehen neu. Die Sperren stehen in der Datenbank und gelten für alle Profile. Die Profile stehen in der Datenbank. In der Terminal-Version gilt dasselbe; dort exportiert `b` aus der Übersicht heraus, die den Fortschritt zeigt. Unter der Tabelle stehen dort dieselben Schaltflächen wie im Fenster: `Profil: <Name> (p)` (schaltet zum nächsten Profil), `Neu...`, `Bearbeiten...`, `Löschen`, `Exportieren...` und `Zur Sammlung (g)`; ist das Terminal schmal, brechen sie in eine weitere Zeile um. Die Tasten bleiben.
 
-**Spielansicht, Name und Bericht.** Der Name aus der `gamelist.xml` gilt für das ganze Spiel, nicht für eine Datei: Die Überschrift eines Spiels zeigt den Namen der behaltenen Datei und unseren Titel in Klammern dahinter, etwa `10-Yard Fight (10yard)`; sind beide gleich oder gibt es keinen, steht nur unser Titel. In der Zeile mit dem Namen eines Spiels stehen in eigenen Spalten die Bewertung als Sterne nebeneinander, in halben Schritten (`★★★★½` für 4,5 von 5, mit `--ascii` `****+`), die Spieler (`1-2`) und das Erscheinungsjahr, rechtsbündig untereinander; eine Spalte erscheint nur, wenn die Plattform solche Angaben hat, und ohne Angabe bleibt die Zelle leer. Ein Klick auf `Bewertung`, `Spieler` oder `Jahr` sortiert die Spiele danach (beste Bewertung, meiste Spieler, ältestes Jahr zuerst; Spiele ohne Angabe zuletzt, gleiche nach Name), ein zweiter Klick oder ein Klick auf `Datei` wieder nach Name; die Wahl bleibt gespeichert, wie beim Genre. „Nach Name“ heißt nach dem Namen, den die Liste zeigt, nicht nach dem Dateinamen: Eine Datei `000501.chd`, die die `gamelist.xml` „Speed Racer“ nennt, steht unter S und nicht vor `007 - …`. Die Werte stammen aus der behaltenen Datei oder, hat diese keine, aus einer anderen Datei des Spiels; liegen gleichnamige Dateien in mehreren Ordnern einer Plattform (etwa `Berzerk (USA).zip` im eigenen Ordner, bei Anbernic und bei Batocera), zeigen Liste und Spielansicht die Angaben der Datei aus ihrem eigenen Ordner. Bei einer behaltenen Datei sagt die Spielansicht außerdem, was F12 daraus macht: „Kommt nur einmal in die Golden Copy: gleicher Inhalt wie …“, wenn eine gleichnamige Datei gleichen Inhalts aus einem anderen Ordner ebenfalls behalten wird (F12 kopiert sie nur einmal), und „In der Golden Copy kommen Angaben und Medien aus …“, wenn die Datei selbst keinen Eintrag hat und ihn eine andere Datei des Spiels mitbringt. BIOS-Dateien und mit `n` gekennzeichnete Dateien tragen in der Spalte `Hinweis` `kein Spiel`. `Enter` (im Fenster auch ein Doppelklick auf eine Datei) zeigt an Stelle der Liste alles, was über das Spiel bekannt ist: seine Dateien mit ihrer Entscheidung, die Felder wie Beschreibung, Bewertung (als x / 5), Datum, Entwickler, Spielzeit und Favorit, die übrigen Felder der `gamelist.xml` und die Medien nach Kategorie; Vorschaubilder gibt es bewusst nicht. `g` zeigt den Gamelist-Bericht: was nicht übernommen wurde und warum, die Hinweise, ROMs ohne Informationen, Medien ohne ROM und die Dateien, die kein Spiel sind. `n` kennzeichnet die markierten Dateien als `kein Spiel` oder hebt das auf; eine spätere `gamelist.xml` ändert daran nichts. Ob eine Datei behalten oder gelöscht wird, entscheiden weiter die Regeln. Die Zusammenfassung von `gamelist.xml` und Medien steht grau in einer eigenen Zeile unter der Plattformzeile.
+**Spielansicht, Name und Bericht.** Der Name aus der `gamelist.xml` gilt für das ganze Spiel, nicht für eine Datei: Die Überschrift eines Spiels zeigt den Namen der behaltenen Datei und unseren Titel in Klammern dahinter, etwa `10-Yard Fight (10yard)`; sind beide gleich oder gibt es keinen, steht nur unser Titel. In der Zeile mit dem Namen eines Spiels stehen in eigenen Spalten die Bewertung als Sterne nebeneinander, in halben Schritten (`★★★★½` für 4,5 von 5, mit `--ascii` `****+`), die Spieler (`1-2`) und das Erscheinungsjahr, rechtsbündig untereinander; eine Spalte erscheint nur, wenn die Plattform solche Angaben hat, und ohne Angabe bleibt die Zelle leer. Ein Klick auf `Bewertung`, `Spieler` oder `Jahr` sortiert die Spiele danach (beste Bewertung, meiste Spieler, ältestes Jahr zuerst; Spiele ohne Angabe zuletzt, gleiche nach Name), ein zweiter Klick oder ein Klick auf `Datei` wieder nach Name; die Wahl bleibt gespeichert, wie beim Genre. „Nach Name“ heißt nach dem Namen, den die Liste zeigt, nicht nach dem Dateinamen: Eine Datei `000501.chd`, die die `gamelist.xml` „Speed Racer“ nennt, steht unter S und nicht vor `007 - …`. Die Werte stammen aus der behaltenen Datei oder, hat diese keine, aus einer anderen Datei des Spiels; liegen gleichnamige Dateien in mehreren Ordnern einer Plattform (etwa `Berzerk (USA).zip` im eigenen Ordner, bei Anbernic und bei Batocera), zeigen Liste und Spielansicht die Angaben der Datei aus ihrem eigenen Ordner. Bei einer behaltenen Datei sagt die Spielansicht außerdem, was F12 daraus macht: „Kommt nur einmal in die Golden Copy: gleicher Inhalt wie …“, wenn eine gleichnamige Datei gleichen Inhalts aus einem anderen Ordner ebenfalls behalten wird (F12 kopiert sie nur einmal), und „In der Golden Copy kommen Angaben und Medien aus …“, wenn die Datei selbst keinen Eintrag hat und ihn eine andere Datei des Spiels mitbringt. BIOS-Dateien und mit `n` gekennzeichnete Dateien tragen in der Spalte `Hinweis` `kein Spiel`. `Enter` (im Fenster auch ein Doppelklick auf eine Datei) zeigt an Stelle der Liste alles, was über das Spiel bekannt ist: seine Dateien mit ihrer Entscheidung, die Felder wie Beschreibung, Bewertung (als x / 5), Datum, Entwickler, Spielzeit und Favorit, die übrigen Felder der `gamelist.xml` und die Medien nach Kategorie; Vorschaubilder gibt es bewusst nicht. `g` zeigt den Gamelist-Bericht: was nicht übernommen wurde und warum, die Hinweise, ROMs ohne Informationen, Medien ohne ROM und die Dateien, die kein Spiel sind. `n` kennzeichnet die markierten Dateien als `kein Spiel` oder hebt das auf; eine spätere `gamelist.xml` ändert daran nichts. Ob eine Datei behalten oder verworfen wird, entscheiden weiter die Regeln. Die Zusammenfassung von `gamelist.xml` und Medien steht grau in einer eigenen Zeile unter der Plattformzeile.
 
 **Medien in der Golden Copy.** Medien kommen über die `gamelist.xml` und die Datenbank in die Golden Copy: nur die der behaltenen Spiele, je Kategorie eines. Unbenutzte und doppelte Medien bleiben so einfach draußen, ohne dass in der Sammlung etwas gelöscht wird.
 
@@ -396,9 +310,9 @@ Die Liste `Profil:` über den Zeilen (oder `p`, das zum nächsten Profil weiters
 **Plattformen zusammenführen.** Liegt dieselbe Plattform in zwei Ordnern, etwa `A2600` und `atari2600` oder `famicom` und `nes`, plant `j`, dass sie in der Golden Copy in einem aufgehen: `j` (oder `Zusammenführen...`) auf der Plattform, die aufgeht, dann `j` auf dem Ziel; `Esc` bricht ab. In der Sammlung wird nichts verschoben, gelöscht oder umbenannt; `j` auf der eingegliederten Plattform nimmt das Zusammenführen zurück.
 
 - Von da an sind beide eine Plattform: Die Übersicht zeigt eine Zeile mit den Zahlen beider Ordner, den eingegliederten Ordner eingerückt darunter. `Enter` auf einem der beiden öffnet beide zusammen in einer Liste.
-- Die Regeln vergleichen über beide Ordner hinweg: Liegt dieselbe Datei in beiden, wird die Kopie im eingegliederten Ordner markiert. Hat eine Datei denselben Namen, aber anderen Inhalt, gilt sie als `Zelda (USA) [famicom].nes` und steht gleichauf mit der anderen. In der Liste steht hinter den Dateien des eingegliederten Ordners sein Name in Klammern, etwa `Zelda (USA).nes  [famicom]`.
+- Die Regeln vergleichen über beide Ordner hinweg: Liegt dieselbe Datei in beiden, wird die Kopie im eingegliederten Ordner verworfen. Hat eine Datei denselben Namen, aber anderen Inhalt, gilt sie als `Zelda (USA) [famicom].nes` und steht gleichauf mit der anderen. In der Liste steht hinter den Dateien des eingegliederten Ordners sein Name in Klammern, etwa `Zelda (USA).nes  [famicom]`.
 - `k`, `x`, `e` und `n` gelten der Datei in ihrem eigenen Ordner; sie bleiben, auch wenn du das Zusammenführen zurücknimmst.
-- In der Golden Copy landen beide in einem Ordner mit dem Standard-Namen des Ziels und einer gemeinsamen `gamelist.xml`. Eine Datei, die beide Ordner behalten, bekommt beim eingegliederten den Ordnernamen angehängt: `Zelda (USA) [famicom].nes`. Von einer markierten Kopie derselben Datei übernimmt der Eintrag fehlende Informationen und Medien; von Favorit, Spielzeit und Spielzähler gilt der größere Wert.
+- In der Golden Copy landen beide in einem Ordner mit dem Standard-Namen des Ziels und einer gemeinsamen `gamelist.xml`. Eine Datei, die beide Ordner behalten, bekommt beim eingegliederten den Ordnernamen angehängt: `Zelda (USA) [famicom].nes`. Von einer verworfenen Kopie derselben Datei übernimmt der Eintrag fehlende Informationen und Medien; von Favorit, Spielzeit und Spielzähler gilt der größere Wert.
 - Es gelten die eigenen Einstellungen des Ziels.
 
 **Listennummern.** Manche Sammlungen nummerieren ihre Spiele durch, auch direkt im Plattform-Ordner: R36Ultra `nes` hat `001 Super Mario Bros.nes` bis `500 Shatterhand.nes` zwischen gut 7.000 Dateien ohne Nummer. Solche Nummern fallen in der Golden Copy weg, im Plattform-Ordner wie im Unterordner, wenn drei Bedingungen gelten: mindestens 15 Dateien tragen vorn eine Nummer derselben Stellenzahl (`001` bis `500`), keine Nummer kommt doppelt vor, und die Nummern decken mindestens 90 % ihres Bereichs ab; hin und wieder darf eine fehlen (R36Ultra `nes`: 497 von 500). Andere Zahlen bleiben: `3-D WorldRunner`, `3 in 1 Supergun` oder `1942` gehören nicht zur Folge. In Arcade-Ordnern bleibt jede Zahl, dort ist sie der Name des Sets. Auch der Name in der `gamelist.xml` verliert eine Nummer, die der Dateiname in der Golden Copy nicht mehr hat: aus `001 Super Mario Bros` wird `Super Mario Bros`. Einen Namen, den du mit `e` geändert hast, lässt das Programm, wie er ist. Kleine nummerierte Ordner (unter 15 Dateien) behalten ihre Nummern; die benennst du bei Bedarf von Hand um (siehe **Dateien umbenennen**).
@@ -411,7 +325,7 @@ Die Liste `Profil:` über den Zeilen (oder `p`, das zum nächsten Profil weiters
 - `j` auf einem solchen Unterordner gliedert ihn in seine Plattform ein und scannt ihn sofort; die Zeile zeigt dann `top100  → famicom`. Ein zweites `j` lässt ihn wieder draußen. Eingegliedert heißt: Seine Spiele gehen in der Plattform auf, nicht in einen eigenen Unterordner der Golden Copy; die Regeln behalten je Spiel eine Fassung über alle Ordner hinweg, so kommen von einem Unterordner nur die Spiele dazu, die die Plattform noch nicht besser hat. Geht die Plattform selbst in eine andere auf (`sfc` in `snes`), nennt die Zeile ihren Ordner mit: `sfc/Featured Games  → snes` neben `Featured Games  → snes` aus `snes`; beide lassen sich einzeln eingliedern. `Enter` öffnet bei einem eingegliederten Unterordner die Plattform; `n`, `t` und `F2` gelten für Unterordner nicht.
 - Ein Unterordner, der nach einem Emulator heißt (`fba`, `fbneo`, `mame2003-plus` und ähnliche), geht von selbst in seine Plattform ein, wenn ROMs darin liegen. Liegen darin nur Spielstände, NVRAM und Einstellungen des Emulators (`aburner.fs`, `sf2.nv`), bleibt er draußen; `j` entscheidet wie bei jedem anderen Unterordner.
 - Ein Unterordner, der wie seine Plattform heißt, nur in anderer Schreibweise (etwa `mame/MAME` oder `gb/GB`, nach dem Verschieben des einen Ordners in den anderen), ist keine eigene Sammlung: Er geht von selbst in seine Plattform ein. Die Plattform zeigt dann `nicht gescannt`, bis du sie öffnest oder mit `r` scannst. `j` nimmt ihn heraus, und er bleibt draußen, bis ein neues `j` ihn wieder eingliedert.
-- Eingegliedert werden seine Spiele zusammen mit denen der Plattform analysiert, wie bei `j` zwischen zwei Plattformen: Dieselbe Datei im Unterordner und in der Plattform wird im Unterordner markiert. In der Golden Copy landen sie flach im Ordner der Plattform, ohne den Unterordner und ohne Buchstabenordner; geht die Plattform selbst in einer anderen auf, gehen ihre Unterordner mit. Unterordner nur mit Beipack wie `backup/gamelist.xml` oder Protokollen kommen nicht in die Golden Copy.
+- Eingegliedert werden seine Spiele zusammen mit denen der Plattform analysiert, wie bei `j` zwischen zwei Plattformen: Dieselbe Datei im Unterordner und in der Plattform wird im Unterordner verworfen. In der Golden Copy landen sie flach im Ordner der Plattform, ohne den Unterordner und ohne Buchstabenordner; geht die Plattform selbst in einer anderen auf, gehen ihre Unterordner mit. Unterordner nur mit Beipack wie `backup/gamelist.xml` oder Protokollen kommen nicht in die Golden Copy.
 - Sind die Dateien eines Unterordners fortlaufend nummeriert, fällt die Nummer in der Golden Copy weg: `001 - Super Mario Bros. 3 (USA).zip` wird `Super Mario Bros. 3 (USA).zip`, und beim Vergleich zählt sie nicht. Sonst bleibt sie, etwa bei `1943 - The Battle of Midway (U) (PT-BR).zip`. Wann eine Nummerierung fortlaufend ist, steht unter **Listennummern** weiter unten.
 
 **Aus einer anderen Sammlung ergänzen.** Eine Sammlung, die du unter `Sammlungen...` als „Nur Informationen und Medien“ einbindest (siehe unten), etwa eine zweite Sammlung oder ein alter gescrapter Bestand, füllt bei jedem `F12` von selbst, was hier fehlt. Sie wird nur gelesen, nie verändert. Den Knopf `Ergänzen...` und die Taste `i` für ein einmaliges Ergänzen gibt es nicht mehr; was ein früheres einmaliges Ergänzen gegeben hat, bleibt. So ordnet das Ergänzen zu:
@@ -462,7 +376,7 @@ Die Sammlungen merkt sich die Datenbank in einer neuen Tabelle (Version 15, mit 
 **Ohne Fenster** scannt `--scan-all` alle Plattformen, etwa über Nacht:
 
 ```powershell
-python rom_cleanup_workbench.py "D:\Game-Repository" --scan-all
+RomCleanupWorkbench.exe "D:\Game-Repository" --scan-all
 ```
 
 Angeben kannst du das Game-Repository oder den `roms`-Ordner, wenn er im Game-Repository liegt. Liegt die Sammlung anderswo, gib das Game-Repository an. Hat ein `roms`-Ordner noch kein Game-Repository, meldet `--scan-all` das und tut nichts; angelegt wird es im Fenster oder in der Terminal-Version. Mit `--deep-scan` wird jede Datei neu gelesen (Tiefenscan). Gelöscht wird dabei nie etwas.
@@ -471,15 +385,15 @@ Angeben kannst du das Game-Repository oder den `roms`-Ordner, wenn er im Game-Re
 
 Da die ZIP-Dateien entpackt werden müssen, um Größe, SHA-256-Prüfsumme und Namen ihres Inhalts zu erhalten, kann es nach der Auswahl eines Verzeichnisses einen Moment dauern, bis die Ergebnisse angezeigt werden.
 
-Die grüne Zeile oben zeigt links `Rom Cleanup Workbench` und rechts den Ordner; darunter steht in Grün `Plattform:` mit dem Namen des geöffneten Ordners in Fett, bei eigenen Einstellungen der Plattform mit `*` dahinter wie in der Übersicht; danach folgt eine Leerzeile. Rechts daneben stehen die wichtigsten Tasten der Ansicht, in der Liste `x Löschen`, `k Behalten`, `Enter Spiel-Infos`, `F12 Bereinigung durchführen` und `F1 / ? Hilfe: weitere Tasten`, in der Übersicht `Enter Öffnen`, `r Scannen`, `a Alle scannen`, `F1 / ? Hilfe: weitere Tasten` und dahinter `F12 Alle bereinigen`. `F1` oder `?` zeigt an der Stelle der Liste alle Tasten, nach Themen geordnet; `Esc`, `F1` oder `?` schließt sie wieder. In der Übersicht zeigen beide die Tasten der Übersicht und darunter unter `Gut zu wissen`, was die Stände, Scannen und Tiefenscan bedeuten. Die geltende Priorität zeigen die Einstellungen. In der Übersicht steht das Wort `Sammlung` ebenfalls in Grün. Die grüne vorletzte Zeile zeigt den Status, während der Analyse zum Beispiel `Analysiere: 120 von 2007 Dateien`. Solange erscheint auch ein Fortschrittsbalken in der Mitte. Das Fenster zeigt auch Fehler, etwa in der Konfiguration, und solange die Analyse scheitert, lässt sich nichts löschen. Beim Löschen erscheint der Fortschrittsbalken in der Mitte, und die grüne Zeile zeigt zum Beispiel `Lösche: 120 von 500 Dateien`; das Fenster nimmt keine Eingaben an, bis das Löschen fertig ist. Danach meldet es das Ergebnis und entfernt die gelöschten Dateien aus der Liste, ohne den Ordner neu zu analysieren; Dateien, die sich nicht löschen ließen, bleiben markiert. `F5` analysiert den Ordner neu, wenn du das willst. Unten rechts stehen `Einstellungen...`, in einer Plattform der Sammlung `Übersicht` (in der Übersicht `Ordner...`) und `Neu analysieren`; die Golden Copy erzeugst du in der Übersicht mit `Golden Copy...`. Einen Knopf zum Schließen gibt es nicht: `Esc` oder `q` führt aus einer Plattform zur Übersicht, ein zweites Mal schließt es das Programm (ebenso das `X` des Fensters).
+Die grüne Zeile oben zeigt links `Rom Cleanup Workbench` und rechts den Ordner; darunter steht in Grün `Plattform:` mit dem Namen des geöffneten Ordners in Fett, bei eigenen Einstellungen der Plattform mit `*` dahinter wie in der Übersicht; danach folgt eine Leerzeile. Rechts daneben stehen die wichtigsten Tasten der Ansicht, in der Liste `x Verwerfen`, `k Behalten`, `Enter Spiel-Infos`, `F12 Golden Copy aktualisieren` und `F1 / ? Hilfe: weitere Tasten`, in der Übersicht `Enter Öffnen`, `r Scannen`, `a Alle scannen`, `F1 / ? Hilfe: weitere Tasten` und dahinter `F12 Golden Copy aktualisieren`. `F1` oder `?` zeigt an der Stelle der Liste alle Tasten, nach Themen geordnet; `Esc`, `F1` oder `?` schließt sie wieder. In der Übersicht zeigen beide die Tasten der Übersicht und darunter unter `Gut zu wissen`, was die Stände, Scannen und Tiefenscan bedeuten. Die geltende Priorität zeigen die Einstellungen. In der Übersicht steht das Wort `Sammlung` ebenfalls in Grün. Die grüne vorletzte Zeile zeigt den Status, während der Analyse zum Beispiel `Analysiere: 120 von 2007 Dateien`. Solange erscheint auch ein Fortschrittsbalken in der Mitte. Das Fenster zeigt auch Fehler, etwa in der Konfiguration. `F5` analysiert den Ordner neu, wenn du das willst. Unten rechts stehen `Einstellungen...`, in einer Plattform der Sammlung `Übersicht` (in der Übersicht `Ordner...`) und `Neu analysieren`; die Golden Copy erzeugst du in der Übersicht mit `Golden Copy...`. Einen Knopf zum Schließen gibt es nicht: `Esc` oder `q` führt aus einer Plattform zur Übersicht, ein zweites Mal schließt es das Programm (ebenso das `X` des Fensters).
 
-Ist im ganzen Ordner nichts markiert und keine Datei als Status- oder Spielstanddatei verdächtig, blinkt `Nichts zu tun.` in der Mitte des Fensters.
+Ist im ganzen Ordner nichts verworfen und keine Datei als Status- oder Spielstanddatei verdächtig, blinkt `Nichts zu tun.` in der Mitte des Fensters.
 
 Die drei Optionsfelder bestimmen, was die Liste zeigt:
 
-- `Zum Löschen`: die Spiele, von denen Dateien gelöscht werden und mindestens eine bleibt (Vorgabe beim ersten Start). Spiele, von denen nichts übrig bliebe, stehen nur in `Ganz entfernt`; ihre markierten Dateien löscht die Bereinigung trotzdem mit, und die Statuszeile zählt sie mit. Bei einem problematischen Spiel nennt seine Titelzeile in der Spalte `Hinweis` die Gründe, etwa `Unterschiedliche Schreibweisen des Namens`; die Statuszeile zählt die problematischen Spiele der Ansicht.
-- `Ganz entfernt`: die Spiele, von denen keine Datei übrig bliebe, meist weil Löschwörter alle ihre Dateien treffen (etwa `Ikaruga (Japan).cdi` mit dem Löschwort `Japan`). Hier lohnt ein Blick, ob die Löschwörter zu viel erwischen. Die Bestätigung nennt diese Spiele getrennt: die durch Löschwörter, wie gewünscht, und die übrigen.
-- `Alle Spiele`: alle Spiele, etwa zum Durchsehen der Spielinformationen oder zum Sortieren nach Genre. Ihre Dateien lassen sich dann auch mit `x` markieren, und problematische Fälle ohne markierte Datei, etwa ein nicht lesbares ZIP, erscheinen ebenfalls.
+- `Verworfene Alternativen`: die Spiele, von denen Dateien verworfen werden und mindestens eine bleibt (Vorgabe beim ersten Start). Spiele, von denen nichts übrig bliebe, stehen nur in `Spiel nicht übernommen`; ihre Dateien fehlen trotzdem in der Golden Copy, und die Statuszeile zählt sie mit. Bei einem problematischen Spiel nennt seine Titelzeile in der Spalte `Hinweis` die Gründe, etwa `Unterschiedliche Schreibweisen des Namens`; die Statuszeile zählt die problematischen Spiele der Ansicht.
+- `Spiel nicht übernommen`: die Spiele, von denen keine Datei übrig bliebe, meist weil Löschwörter alle ihre Dateien treffen (etwa `Ikaruga (Japan).cdi` mit dem Löschwort `Japan`). Hier lohnt ein Blick, ob die Löschwörter zu viel erwischen. Die Bestätigung nennt diese Spiele getrennt: die durch Löschwörter, wie gewünscht, und die übrigen.
+- `Alle Spiele`: alle Spiele, etwa zum Durchsehen der Spielinformationen oder zum Sortieren nach Genre. Ihre Dateien lassen sich dann auch mit `x` verwerfen, und problematische Fälle ohne verworfene Datei, etwa ein nicht lesbares ZIP, erscheinen ebenfalls.
 
 **Nur Spielnamen.** Der Schalter `Nur Spielnamen` (im Fenster neben den Ansichten, im Terminal rechts neben dem Filterfeld) oder `z` klappt die Liste auf die Zeilen mit den Spielnamen zusammen, ohne Trennlinien: So siehst du auf einen Blick, welche Spiele die Plattform hat, mit Bewertung, Spielern und Jahr in ihren Spalten. Filter, Ansichten und das Sortieren nach Genre gelten weiter. `Tab` springt von Spiel zu Spiel, `Enter` zeigt die Spielansicht der behaltenen Datei. `x` und `k` wirken nur auf Dateien; im Fenster klappt ein Doppelklick oder die Pfeiltaste nach rechts ein einzelnes Spiel auf. Ein zweites `z` zeigt die Dateien wieder; die Wahl bleibt gespeichert.
 
@@ -489,9 +403,9 @@ Das Fenster merkt sich die zuletzt gewählte Ansicht und die bestätigten Status
 | --- | --- |
 | Pfeiltasten | eine Zeile wählen, mit Umschalt mehrere (zum Beispiel alle Discs eines Spiels) |
 | `Tab` / `Umschalt+Tab` | zum nächsten / vorigen Spiel; die erste Datei des Spiels wird gewählt |
-| `x` | die Datei zum Löschen markieren; sie rückt ans Ende ihres Spiels |
+| `x` | die Datei verwerfen; sie rückt ans Ende ihres Spiels |
 | `k` | die Datei behalten; sie rückt an die Stelle, die die Regeln ihr geben |
-| `1` `2` `3` | die Ansichten `Zum Löschen`, `Ganz entfernt`, `Alle Spiele` |
+| `1` `2` `3` | die Ansichten `Verworfene Alternativen`, `Spiel nicht übernommen`, `Alle Spiele` |
 | `z` | nur die Spielnamen zeigen oder wieder die Dateien (wie der Schalter `Nur Spielnamen`) |
 | `Strg` + Mausrad, `Strg` + `+`/`-`, `Strg` + `0` | Schrift vergrößern oder verkleinern (8 bis 32 pt), mit `0` wieder die übliche Größe; die gewählte Größe gilt auch beim nächsten Start |
 | `s` | wie die Schaltfläche `Einstellungen...`: die Einstellungen für Sprache, Priorität, Löschwörter und ZIP oder normale Datei zeigen oder ausblenden (siehe [Einstellungen](#einstellungen)) |
@@ -507,9 +421,9 @@ Das Fenster merkt sich die zuletzt gewählte Ansicht und die bestätigten Status
 | `F1` oder `?` | alle Tasten zeigen oder wieder ausblenden |
 | `q` oder `Esc` | schließen, ohne etwas zu löschen; in einer Plattform der Sammlung führen beide erst zurück zur Übersicht; nach Änderungen von Hand fragt das Programm vorher |
 
-Waagerechte Linien trennen die Spiele, und jedes zweite Spiel hat einen dunkelgrauen Hintergrund. Dateien, die erhalten bleiben, stehen in Grün, Dateien, die zum Löschen markiert sind, in Rot. Die Spalte `Größe` zeigt die Größe jeder Datei in KB, aufgerundet wie im Windows-Explorer (`1.234 KB`); `?` heißt, dass sich die Größe nicht lesen ließ. Die Größe wird bei der Analyse gelesen. Behaltene Dateien stehen fett unter `Bleibt erhalten:`, zu löschende Dateien in normaler Schrift unter `Zum Löschen markiert`. Das Fenster zeigt weiße Schrift in Lucida Sans Typewriter 11 pt auf schwarzem Grund. Ist die Schrift nicht installiert, nimmt Windows stillschweigend einen Ersatz. Von Hand verschobene Dateien haben einen braunen Hintergrund und tragen den Hinweis `Von Hand`; solange die Zeile gewählt ist, erscheint sie blau. Die Hinweise des Programms bleiben unverändert, auch wenn sie sich auf eine Datei beziehen, die du verschoben hast.
+Waagerechte Linien trennen die Spiele, und jedes zweite Spiel hat einen dunkelgrauen Hintergrund. Dateien, die erhalten bleiben, stehen in Grün, Dateien, die verworfen werden, in Rot. Die Spalte `Größe` zeigt die Größe jeder Datei in KB, aufgerundet wie im Windows-Explorer (`1.234 KB`); `?` heißt, dass sich die Größe nicht lesen ließ. Die Größe wird bei der Analyse gelesen. Behaltene Dateien stehen fett unter `Bleibt erhalten:`, verworfene Dateien in normaler Schrift unter `Verworfen`. Das Fenster zeigt weiße Schrift in Lucida Sans Typewriter 11 pt auf schwarzem Grund. Ist die Schrift nicht installiert, nimmt Windows stillschweigend einen Ersatz. Von Hand verschobene Dateien haben einen braunen Hintergrund und tragen den Hinweis `Von Hand`; solange die Zeile gewählt ist, erscheint sie blau. Die Hinweise des Programms bleiben unverändert, auch wenn sie sich auf eine Datei beziehen, die du verschoben hast.
 
-`Ganz entfernt` blendet alle Spiele aus, von denen etwas übrig bleibt, der Filter die Spiele, die nicht passen. **Ihre markierten Dateien kommen trotzdem nicht in die Golden Copy.** Spiele, die du von Hand geändert hast, bleiben immer sichtbar, außer der Filter blendet sie aus.
+`Spiel nicht übernommen` blendet alle Spiele aus, von denen etwas übrig bleibt, der Filter die Spiele, die nicht passen. **Ihre verworfenen Dateien kommen trotzdem nicht in die Golden Copy.** Spiele, die du von Hand geändert hast, bleiben immer sichtbar, außer der Filter blendet sie aus.
 
 ### Filter
 
@@ -519,50 +433,50 @@ Das Filterfeld links in der unteren Zeile schränkt die aktuelle Ansicht auf Spi
 - Das Muster darf irgendwo im Namen stehen: `Beta`, `*Beta*` und `Mario?2` finden alle auch `Super Mario 2 (Beta).nes`. Entsprechend findet `S*` jeden Namen, der ein `S` enthält, nicht nur Namen, die damit beginnen.
 - `Enter`, `Tab` und der Pfeil nach unten führen zurück in die Liste; `Esc` leert den Filter und führt zurück in die Liste.
 - Solange der Cursor im Feld steht, schreiben Tasten nur dort: `x`, `k`, `Enter`, `f`, `r`, `F5` und `Esc` führen ihre Listenfunktionen nicht aus.
-- Der Filter bleibt nach `F5`, nach dem Löschen und nach der Wahl eines anderen Ordners aktiv. Er wird nicht gespeichert.
+- Der Filter bleibt nach `F5` und nach der Wahl eines anderen Ordners aktiv. Er wird nicht gespeichert.
 
-**Der Filter ändert nur die Anzeige. Markierte Dateien, die der Filter ausblendet, kommen trotzdem nicht in die Golden Copy.**
+**Der Filter ändert nur die Anzeige. Verworfene Dateien, die der Filter ausblendet, kommen trotzdem nicht in die Golden Copy.**
 
 ### Einstellungen
 
 Die Schaltfläche `Einstellungen...` in der unteren Zeile oder `s` zeigt die häufigsten Änderungen an `redundanz_config.json` im Hauptfenster, an der Stelle der Dateiliste. Links stehen die Löschwörter und darunter die Priorität, weil die Löschwörter vor der Region entscheiden; rechts die Sprache der Oberfläche, die Wahl zwischen normaler Datei und ZIP-Datei und die Favoriten. `Speichern` oder `Abbrechen`, `Esc`, `Strg+E` oder ein weiterer Klick auf `Einstellungen...` bringen die Liste zurück. In der Übersicht der Sammlung öffnet `s` die allgemeinen Einstellungen für alle Plattformen; `Speichern` oder `Abbrechen` führen zurück zur Übersicht, und geänderte Regeln zählen die Stände der Plattformen neu. Solange sind der Filter, die Ansichten, `Neu analysieren` und `Ordner...` gesperrt, und `x`, `k`, `Enter` und `F12` tun nichts, damit sich in der verdeckten Liste nichts ändern kann.
 
-- **Löschwörter:** Legt fest, welche Versionen eines Programms in jedem Fall gelöscht werden. Durch Kommas getrennt, zum Beispiel `Hack, Hacks`. Dateien damit werden zum Löschen markiert (Regel 2).
+- **Löschwörter:** Legt fest, welche Versionen eines Programms in jedem Fall verworfen werden. Durch Kommas getrennt, zum Beispiel `Hack, Hacks`. Dateien damit werden verworfen (Regel 2).
 - **Priorität:** Legt fest, welche Länderversionen Vorrang vor anderen haben. Die beste Region oben; Zusatzinfos wie `Beta` oder `Proto` gehören hinter `none`, damit solche Dateien zuletzt kommen (Regel 6). Einen Eintrag wählen und mit `Hoch` und `Runter` verschieben, mit `Entfernen` oder der Taste `Entf` entfernen, einen neuen mit dem Feld unter der Liste und `Hinzufügen` (oder `Enter`) hinzufügen.
 - **Sprache der Oberfläche:** Legt fest, welche Sprache das Programm spricht. Eine der sechs Sprachen wählen. Eine neue Sprache gilt ab dem nächsten Start des Programms.
-- **Gleiches Spiel als normale Datei und als ZIP-Datei:** Legt fest, welche der beiden erhalten bleibt, wenn beide dieselbe Version sind. `Normale Datei behalten` (Vorgabe) markiert die ZIP-Datei, `ZIP-Datei behalten` markiert die normalen Dateien (siehe [ZIP-Dateien](#zip-dateien)).
-- **Soll eine Markierung als Favorit oder als gespielt (gamelist.xml) die berechnete Priorität übersteuern?** `Nein, nur ein Hinweis in der Liste` (Vorgabe) lässt die Regeln entscheiden; eine Datei, die gelöscht werden soll und laut `gamelist.xml` Favorit ist oder Spielzeit hat, bekommt den Hinweis `Favorit oder gespielt – wird gelöscht`. `Ja, bevorzugt behalten` behält innerhalb eines Spiels die Datei mit Favorit, sonst die mit der meisten Spielzeit; hatten die Regeln eine andere einzelne Datei behalten, weicht diese, und die Spielstände folgen der behaltenen Datei. Gilt allgemein oder je Plattform (`prefer_played` in der Konfiguration).
+- **Gleiches Spiel als normale Datei und als ZIP-Datei:** Legt fest, welche der beiden erhalten bleibt, wenn beide dieselbe Version sind. `Normale Datei behalten` (Vorgabe) verwirft die ZIP-Datei, `ZIP-Datei behalten` verwirft die normalen Dateien (siehe [ZIP-Dateien](#zip-dateien)).
+- **Soll eine Markierung als Favorit oder als gespielt (gamelist.xml) die berechnete Priorität übersteuern?** `Nein, nur ein Hinweis in der Liste` (Vorgabe) lässt die Regeln entscheiden; eine Datei, die verworfen wird und laut `gamelist.xml` Favorit ist oder Spielzeit hat, bekommt den Hinweis `Favorit oder gespielt – bleibt aus der Golden Copy draußen`. `Ja, bevorzugt behalten` behält innerhalb eines Spiels die Datei mit Favorit, sonst die mit der meisten Spielzeit; hatten die Regeln eine andere einzelne Datei behalten, weicht diese, und die Spielstände folgen der behaltenen Datei. Gilt allgemein oder je Plattform (`prefer_played` in der Konfiguration).
 
 `Speichern` schreibt die Datei und analysiert den Ordner neu, wenn sich die Priorität, die Löschwörter oder die Wahl zwischen normaler Datei und ZIP-Datei geändert haben; hast du Markierungen von Hand geändert, fragt das Programm vorher, weil diese Änderungen verloren gehen. Alle anderen Einträge der Datei bleiben, wie sie sind. Falsche Werte, etwa eine leere Regionsliste oder dieselbe Region zweimal, werden gemeldet, es wird nichts geschrieben, und die Einstellungen bleiben offen. Lässt sich die Datei nicht lesen, öffnen sich die Einstellungen nicht, damit sie keine Einträge überschreiben können, die sie nicht kennen. Mit `--config` bearbeiten die Einstellungen diese Datei; mit `--priority` gilt für diesen Lauf weiter die dort angegebene Priorität.
 
 Problematisch ist nur, wobei etwas ungewollt verloren gehen kann. Was die Löschwörter verlangen, ist gewollt, und eine Datei, deren Inhalt in einer behaltenen Datei steckt (`Inhalt identisch mit …`), geht nicht verloren. Ein Spiel gilt als problematisch, wenn
 
-- keine seiner Dateien erhalten bliebe, ohne dass Löschwörter das verlangen (ein Spiel, das ganz durch Löschwörter oder als Spielstand ohne Rom geht, steht in `Ganz entfernt`, ist aber nicht problematisch),
-- ein markiertes ZIP (oder, mit `ZIP-Datei behalten`, eine markierte normale Datei) dieselbe Fassung ist wie eine behaltene Datei, aber einen anderen Inhalt hat (`Gleiche Fassung wie die behaltene Datei, aber anderer Inhalt`): Welcher Dump ist der richtige?,
+- keine seiner Dateien erhalten bliebe, ohne dass Löschwörter das verlangen (ein Spiel, das ganz durch Löschwörter oder als Spielstand ohne Rom geht, steht in `Spiel nicht übernommen`, ist aber nicht problematisch),
+- ein verworfenes ZIP (oder, mit `ZIP-Datei behalten`, eine verworfene normale Datei) dieselbe Fassung ist wie eine behaltene Datei, aber einen anderen Inhalt hat (`Gleiche Fassung wie die behaltene Datei, aber anderer Inhalt`): Welcher Dump ist der richtige?,
 - ein ZIP defekt, verschlüsselt oder nicht lesbar ist,
 - eine Datei als vermutete Status- oder Spielstanddatei erhalten bleibt (Regel 9),
-- die Regeln nur durch einen `Gleichstand` entschieden haben und die markierte Datei einen anderen Inhalt hat,
+- die Regeln nur durch einen `Gleichstand` entschieden haben und die verworfene Datei einen anderen Inhalt hat,
 - mehrere ZIPs derselben Version unterschiedlichen Inhalt haben,
-- die Dateinamen das Spiel unterschiedlich schreiben (`Title 1-2` und `Title 12`) und eine markierte Datei einer anderen Schreibweise als jede behaltene einen anderen Inhalt hat,
-- eine markierte Datei einen anderen Dateityp hat als die behaltenen (`.nes` und `.sfc`) und ihr Inhalt in keiner behaltenen Datei steckt.
+- die Dateinamen das Spiel unterschiedlich schreiben (`Title 1-2` und `Title 12`) und eine verworfene Datei einer anderen Schreibweise als jede behaltene einen anderen Inhalt hat,
+- eine verworfene Datei einen anderen Dateityp hat als die behaltenen (`.nes` und `.sfc`) und ihr Inhalt in keiner behaltenen Datei steckt.
 
-Markiert ein Löschwort eine Datei, macht sie das Spiel in keinem dieser Fälle problematisch.
+Verwirft ein Löschwort eine Datei, macht sie das Spiel in keinem dieser Fälle problematisch.
 
 Das Fenster verwendet `tkinter`, das zur üblichen Python-Installation unter Windows gehört. Fehlt es, meldet das Programm das und löscht nichts.
 
 ## Nach der maschinellen Bereinigung
 
-Auch nach der maschinellen Bereinigung können noch redundante Spielversionen vorhanden sein. Diese kannst du am einfachsten über die Filterfunktion finden (Taste `/` und dann den Namen des Spiels). Danach kannst du dann die noch zu löschenden Dateien markieren.
+Auch nach der maschinellen Bereinigung können noch redundante Spielversionen vorhanden sein. Diese kannst du am einfachsten über die Filterfunktion finden (Taste `/` und dann den Namen des Spiels). Danach kannst du dann die übrigen Dateien verwerfen.
 
 ## Terminal-Version (Linux)
 
 Dasselbe Programm läuft auch in einem Textterminal, zum Beispiel über SSH (PuTTY, MobaXterm), in `tmux` oder auf der Linux-Konsole. Es zeigt dieselbe Liste, wendet dieselben Regeln an und teilt `redundanz_config.json`, `rom_cleanup_workbench_settings.json` und `translations.py` mit dem Fenster.
 
-Unter Linux startet sie von selbst, wenn es keine grafische Anzeige gibt (weder `DISPLAY` noch `WAYLAND_DISPLAY` ist gesetzt, wie über SSH). `--tui` startet sie überall sonst, auch unter Windows; nimm es, wo es eine grafische Anzeige gibt, du aber das Terminal willst, zum Beispiel in MobaXterm oder unter WSL.
+Unter Linux startet sie von selbst, wenn es keine grafische Anzeige gibt (weder `DISPLAY` noch `WAYLAND_DISPLAY` ist gesetzt, wie über SSH). `--tui` startet sie auch dort, wo es eine grafische Anzeige gibt, du aber das Terminal willst, zum Beispiel in MobaXterm oder unter WSL.
 
-Sie braucht [Textual](https://textual.textualize.io/) (getestet mit 8.2.8). Wie du es installierst und das Programm startest, steht unter [Installation](#installation) und [Aufruf](#aufruf).
+Sie ist in den Linux-Paketen und im Docker-Container enthalten. Wie du sie installierst und startest, steht unter [Installation](#installation) und [Aufruf](#aufruf).
 
-Ohne Textual sagt das Programm das und löscht nichts. Der Bildschirm hat die Zeilen des Fensters von oben nach unten: die grüne Titelzeile mit dem Ordner (auch in der Übersicht der Sammlung, wie auf jeder Seite), die Plattform mit den wichtigsten Tasten, die Liste, das Filterfeld mit dem Schalter `Nur Spielnamen`, die drei Ansichten und die grüne Statuszeile. In der Liste beginnt jedes Spiel mit seinem Namen in Fettschrift, gefolgt von Strichen bis zum rechten Rand; ein Hinweis wie `Unterschiedliche Schreibweisen des Namens` steht in dieser Zeile. In einem schmalen Terminal, etwa den 80 Spalten von PuTTY, brechen lange Dateinamen und Hinweise in ihrer Spalte um, statt den Bildschirm zu verlassen. `Nichts zu tun.` blinkt mit dem eigenen Blinken des Terminals; in PuTTY muss blinkender Text eventuell erst eingeschaltet werden. Fragen und Meldungen erscheinen in einem Rahmen über der Liste, mit Schaltflächen in der Sprache des Programms; `Nein` ist vorgewählt.
+Der Bildschirm hat die Zeilen des Fensters von oben nach unten: die grüne Titelzeile mit dem Ordner (auch in der Übersicht der Sammlung, wie auf jeder Seite), die Plattform mit den wichtigsten Tasten, die Liste, das Filterfeld mit dem Schalter `Nur Spielnamen`, die drei Ansichten und die grüne Statuszeile. In der Liste beginnt jedes Spiel mit seinem Namen in Fettschrift, gefolgt von Strichen bis zum rechten Rand; ein Hinweis wie `Unterschiedliche Schreibweisen des Namens` steht in dieser Zeile. In einem schmalen Terminal, etwa den 80 Spalten von PuTTY, brechen lange Dateinamen und Hinweise in ihrer Spalte um, statt den Bildschirm zu verlassen. `Nichts zu tun.` blinkt mit dem eigenen Blinken des Terminals; in PuTTY muss blinkender Text eventuell erst eingeschaltet werden. Fragen und Meldungen erscheinen in einem Rahmen über der Liste, mit Schaltflächen in der Sprache des Programms; `Nein` ist vorgewählt.
 
 Rechts neben der Plattform stehen die wichtigsten Tasten, `F1` oder `?` zeigt alle, nach Themen geordnet. Fenster und Terminal-Version haben dieselben Tasten.
 
@@ -570,8 +484,8 @@ Rechts neben der Plattform stehen die wichtigsten Tasten, `F1` oder `?` zeigt al
 | --- | --- |
 | Pfeiltasten | eine Zeile wählen, mit Umschalt mehrere |
 | `Tab` / `Umschalt+Tab` | nächstes / voriges Spiel; seine erste Datei wird gewählt |
-| `x` / `k` | die gewählten Dateien zum Löschen markieren / behalten |
-| `1` `2` `3` | die Ansichten `Zum Löschen`, `Ganz entfernt`, `Alle Spiele` |
+| `x` / `k` | die gewählten Dateien verwerfen / behalten |
+| `1` `2` `3` | die Ansichten `Verworfene Alternativen`, `Spiel nicht übernommen`, `Alle Spiele` |
 | `z` | nur die Spielnamen zeigen oder wieder die Dateien (wie der Schalter `Nur Spielnamen`) |
 | `/` | ins Filterfeld wechseln (`Enter`, `Tab` oder der Pfeil nach unten führen zurück, `Esc` leert) |
 | `F12` | die Golden Copy erzeugen oder aktualisieren, nach einer Frage (wie `Golden Copy...` in der Übersicht; aus einer Plattform geht es dafür zur Übersicht) |
@@ -587,11 +501,11 @@ Rechts neben der Plattform stehen die wichtigsten Tasten, `F1` oder `?` zeigt al
 | `q` oder `Esc` | schließen, ohne etwas zu löschen; in einer Plattform der Sammlung führen beide erst zurück zur Übersicht; nach Änderungen von Hand fragt das Programm vorher |
 | In einer Frage | `Links`/`Rechts` wählen eine Schaltfläche, `Enter` drückt sie, `Esc` antwortet `Nein`; eine Frage mit langen Zeilen (ein Pfad, der Probelauf eines Exports) wird breiter, bis 110 Spalten und nie breiter als das Terminal, und lässt eine Spalte Abstand zum Rollbalken |
 
-Die Maus geht auch: Ein Klick wählt eine Zeile, das Rad scrollt, und die Ansichten und Schaltflächen lassen sich anklicken. Buchstaben, die in ein Feld getippt werden, bleiben im Feld, auch schnell getippt oder eingefügt: Ein `x` im Filter markiert nie eine Datei.
+Die Maus geht auch: Ein Klick wählt eine Zeile, das Rad scrollt, und die Ansichten und Schaltflächen lassen sich anklicken. Buchstaben, die in ein Feld getippt werden, bleiben im Feld, auch schnell getippt oder eingefügt: Ein `x` im Filter verwirft nie eine Datei.
 
-**Farben und Zeichen.** Mit 256 Farben oder mehr verwendet die Terminal-Version die Farben des Fensters, aber schwarz hinter jedem Spiel (keine Streifen). Hat das Terminal nur 16 Farben (`TERM=xterm`, `TERM=linux`), wechselt sie zu einfachen ANSI-Farben: blaue Auswahl, grüne Titel- und Statuszeile, grüne behaltene und rote markierte Dateien, braune Zeilen mit schwarzer Schrift, die von Hand geändert wurden. Auf der Linux-Konsole, in Terminals wie `vt100` und wenn das Locale einen anderen Zeichensatz als UTF-8 nennt (zum Beispiel `en_US` oder `de_DE.ISO-8859-1`), zeichnet sie nur ASCII-Zeichen: Ansichten als `(*)`, Rahmen aus `+`, `-` und `|`. `--ascii` erzwingt das. Siehst du im Terminal nur Grau und Schwarz, zeigt `echo $TERM`, wie sich das Terminal meldet. PuTTY meldet sich als `xterm` (16 Farben); für die Farben des Fensters *Connection → Data → Terminal-type string* auf `xterm-256color` stellen. MobaXterm meldet sich als `xterm-r6` (ein altes xterm mit 8 Farben); dort in der Sitzung *Edit session → Terminal settings → Terminal type* oder für neue Sitzungen unter *Settings → Configuration → Terminal* `xterm-256color` wählen und die Sitzung neu öffnen. Bei jedem Terminal geht auch `export TERM=xterm-256color` in der `~/.bashrc` des Rechners, auf dem der Workbench läuft. Dateinamen und Texte in anderen Schriften, etwa Japanisch, brauchen weiterhin ein Terminal und eine Schrift, die sie zeigen können.
+**Farben und Zeichen.** Mit 256 Farben oder mehr verwendet die Terminal-Version die Farben des Fensters, aber schwarz hinter jedem Spiel (keine Streifen). Hat das Terminal nur 16 Farben (`TERM=xterm`, `TERM=linux`), wechselt sie zu einfachen ANSI-Farben: blaue Auswahl, grüne Titel- und Statuszeile, grüne behaltene und rote verworfene Dateien, braune Zeilen mit schwarzer Schrift, die von Hand geändert wurden. Auf der Linux-Konsole, in Terminals wie `vt100` und wenn das Locale einen anderen Zeichensatz als UTF-8 nennt (zum Beispiel `en_US` oder `de_DE.ISO-8859-1`), zeichnet sie nur ASCII-Zeichen: Ansichten als `(*)`, Rahmen aus `+`, `-` und `|`. `--ascii` erzwingt das. Siehst du im Terminal nur Grau und Schwarz, zeigt `echo $TERM`, wie sich das Terminal meldet. PuTTY meldet sich als `xterm` (16 Farben); für die Farben des Fensters *Connection → Data → Terminal-type string* auf `xterm-256color` stellen. MobaXterm meldet sich als `xterm-r6` (ein altes xterm mit 8 Farben); dort in der Sitzung *Edit session → Terminal settings → Terminal type* oder für neue Sitzungen unter *Settings → Configuration → Terminal* `xterm-256color` wählen und die Sitzung neu öffnen. Bei jedem Terminal geht auch `export TERM=xterm-256color` in der `~/.bashrc` des Rechners, auf dem der Workbench läuft. Dateinamen und Texte in anderen Schriften, etwa Japanisch, brauchen weiterhin ein Terminal und eine Schrift, die sie zeigen können.
 
-Unterschiede zum Fenster: kein eigener Schriftzoom, weil die Schrift dem Terminal gehört; manche Terminals zoomen selbst, MobaXterm etwa mit `Strg` und dem Mausrad, in PuTTY geht es über *Window → Appearance*; und die Spiele sind nicht gestreift, sondern beginnen mit einer Strichlinie. Mit 16 Farben haben die grünen Zeilen schwarze Schrift, die auch auf hellem Grün lesbar bleibt. Beim Löschen löscht die Terminal-Version im Hintergrund und zeigt den Fortschrittsbalken; alle Tasten sind gesperrt, bis sie fertig ist. Das Fenster und die Terminal-Version halten ihre Ansicht und die bestätigten Spielstanddateien in derselben `rom_cleanup_workbench_settings.json`.
+Unterschiede zum Fenster: kein eigener Schriftzoom, weil die Schrift dem Terminal gehört; manche Terminals zoomen selbst, MobaXterm etwa mit `Strg` und dem Mausrad, in PuTTY geht es über *Window → Appearance*; und die Spiele sind nicht gestreift, sondern beginnen mit einer Strichlinie. Mit 16 Farben haben die grünen Zeilen schwarze Schrift, die auch auf hellem Grün lesbar bleibt. Das Fenster und die Terminal-Version halten ihre Ansicht und die bestätigten Spielstanddateien in derselben `rom_cleanup_workbench_settings.json`.
 
 ## Konfiguration: `redundanz_config.json`
 
@@ -609,7 +523,7 @@ Enthält die Datei einen Fehler, etwa einen falsch geschriebenen Eintrag, findet
 - `language`: die Sprache des Fensters, der Hinweise und der Terminalausgabe (siehe unten).
 - `region_priority`: Regionen und Zusatzinfos, die besten zuerst. `none` steht für Dateien ohne bekannte Region; die Wörter der anderen Sprachen (`keine`, `nessuna`, `ninguna`, `aucune`, `なし`) gehen ebenso. Zusatzinfos wie `Beta` hinter `none` setzen solche Dateien ans Ende (Regel 6); `Beta` passt auch zu `Beta 2`.
 - `region_aliases`: andere Schreibweisen einer Region, zum Beispiel `Europa` für `Europe`. Mitgeliefert sind auch die Kurzformen `U`, `E` und `J` aus GoodTools-Namen wie `Title (J) [o1].nes`.
-- `delete_tags`: die Löschwörter, Zusatzinfos, die immer zum Löschen führen (Regel 2). Als Vorgabe ist die Liste leer. Ein Löschwort zählt als ganzes Wort irgendwo in einer Klammer: `Hack` passt zu `(Hack)`, `(Hack 2)`, `(Hack by Someone)` und `(Micks Hack)`, aber nicht zu `(Hacks)` oder `(Hackers)` und nicht zu einem Wort außerhalb der Klammern wie in `Hack Attack (USA)`; wer Hacks löschen will, trägt deshalb `Hack` und `Hacks` ein.
+- `delete_tags`: die Löschwörter, Zusatzinfos, deren Dateien immer verworfen werden (Regel 2). Als Vorgabe ist die Liste leer. Ein Löschwort zählt als ganzes Wort irgendwo in einer Klammer: `Hack` passt zu `(Hack)`, `(Hack 2)`, `(Hack by Someone)` und `(Micks Hack)`, aber nicht zu `(Hacks)` oder `(Hackers)` und nicht zu einem Wort außerhalb der Klammern wie in `Hack Attack (USA)`; wer Hacks verwerfen will, trägt deshalb `Hack` und `Hacks` ein.
 - `part_tags`: Teile einer Version, zum Beispiel `Disc 1`.
 - `prefer_zip`: `false` (Vorgabe) behält die normale Datei, wenn es ein Spiel als normale Datei und als ZIP-Datei derselben Version gibt, `true` behält die ZIP-Datei.
 - `prefer_played`: `false` (Vorgabe) lässt bei Favoriten und gespielten Spielen die Regeln entscheiden und gibt nur einen Hinweis, `true` behält bevorzugt die Datei mit Favorit oder der meisten Spielzeit (siehe [Einstellungen](#einstellungen)).
@@ -642,28 +556,28 @@ Manche Dateien übergeht das Programm ganz: Sie erscheinen nirgends und werden n
 - Dateien, deren Name mit `gamelist` beginnt, unabhängig von Groß- und Kleinschreibung. Sie sind keine ROM-Dateien.
 - Versteckte Dateien: Namen, die mit einem Punkt beginnen, etwa `.xxx` oder `.DS_Store`, und Dateien mit dem Windows-Attribut „Versteckt“.
 
-1. Dateien gehören zusammen, wenn der Text vor der ersten Klammer gleich ist. Groß- und Kleinschreibung, Leerzeichen, Bindestriche und Unterstriche zählen nicht, also `Pac-Man` = `Pac Man` = `Pac_Man` = `PacMan`. Damit gilt auch `Title 1-2` = `Title 12`. Außerdem gelten `und` = `and` = `&` = `&&`, `Sullivan's` = ``Sullivan`s`` = `Sullivan´s` = `Sullivans` (Apostrophe zählen nicht), die römischen Zahlen `I` bis `IX` als ganzes Wort gleich `1` bis `9` (`Final Fantasy VII` = `Final Fantasy 7`; ab `X` bleiben sie, wie sie sind, denn `Mega Man X` und `Mega Man 10` sind zwei Spiele) sowie `The Title` = `Title The` = `Title, The` = `Title` als gleich. Ein `The` mitten im Namen zählt dagegen. Ebenso gilt `vs` = `vs.` = `versus`. Eine Nummer vor dem Namen, etwa aus einer durchnummerierten Sammlung, zählt nicht: `057 Robocop vs Terminator` = `057 - Robocop vs Terminator` = `Robocop vs Terminator`. Besteht der Name nur aus der Zahl (`1942`) oder hängt sie am Wort (`2Fast`), bleibt sie Teil des Namens; `4 in 1` und `3 in 1` bleiben verschiedene Spiele. Weil die Namen dann nur durch den Vergleich übereinstimmen, gilt das Spiel als problematisch (`Unterschiedliche Schreibweisen des Namens`), sofern eine markierte Datei der anderen Schreibweise einen anderen Inhalt hat als die behaltenen. Außerdem gehören Dateien zusammen, die in der `gamelist.xml` gleich heißen (aus der eigenen, von einer anderen Sammlung, einem Scraper oder von Hand geändert; die Klammern zählen nicht) und deren entpacktes ROM gleich groß ist, sofern ihre Dateinamen keine verschiedenen Nummern tragen (`Angry Birds` und `Angry Bird 2` bleiben getrennt, eine Listennummer vorn wie `085` zählt nicht): `Adventure Island Classic (Europe).zip` und `Hudson's Adventure Island (USA).zip` sind dasselbe Spiel unter zwei Titeln. Die übrigen Regeln entscheiden dann wie sonst, meist über die Region. Der Name allein genügt nicht, denn Scraper geben verschiedenen Spielen oft denselben Namen. Ausgenommen sind Arcade-Ordner (`mame`, `fbneo` …), wo Klone wie ihr Original heißen, und der Name `ZZZ(notgame)`, mit dem Skraper Dateien markiert, die kein Spiel sind.
-2. Dateien mit einem Löschwort (`delete_tags`, als Vorgabe keine, zum Beispiel `Hack` und `Hacks`) werden immer markiert, auch wenn es die einzige Datei des Spiels ist. `k` behält eine solche Datei trotzdem. Der Hinweis lautet dann `Gelöscht wegen Löschwort (Hack) - wie gewünscht`; eine Warnung zum Inhalt gibt es für solche Dateien nicht, ihr Inhalt soll ja weg. Ausnahme: Nennt eine Klammer mehrere Regionen und ist eine davon genau das Löschwort, eine andere aber eine Region aus deiner Prioritätenliste, gilt das Löschwort für diese Klammer nicht. `(Japan, USA)` ist auch die USA-Fassung: Mit dem Löschwort `Japan` und `USA` in der Liste bleibt sie und wird als USA-Fassung einsortiert; `(Japan)` allein wird weiter markiert. Ebenso markiert werden Dateien, die ein Scraper in der `gamelist.xml` als kein Spiel kennzeichnet: Skraper nennt sie `ZZZ(notgame):#NONGAME`, etwa Testmodule, Demos und Mogelmodule. Der Hinweis lautet dann `Kein Spiel laut Scraper (ZZZ(notgame) in der gamelist.xml)`, und `k` behält eine solche Datei trotzdem, denn die Kennzeichnung trifft auch manches echte Spiel. Nie markiert werden dabei BIOS-Dateien (ein bekanntes BIOS oder „BIOS“ im Datei- oder Scraper-Namen) und die Arcade-Ordner. Was das Programm selbst als kein Spiel führt, also BIOS, Hilfsdateien von Batocera, Spielstände und Einstellungen, kommt weiter in die Golden Copy.
+1. Dateien gehören zusammen, wenn der Text vor der ersten Klammer gleich ist. Groß- und Kleinschreibung, Leerzeichen, Bindestriche und Unterstriche zählen nicht, also `Pac-Man` = `Pac Man` = `Pac_Man` = `PacMan`. Damit gilt auch `Title 1-2` = `Title 12`. Außerdem gelten `und` = `and` = `&` = `&&`, `Sullivan's` = ``Sullivan`s`` = `Sullivan´s` = `Sullivans` (Apostrophe zählen nicht), die römischen Zahlen `I` bis `IX` als ganzes Wort gleich `1` bis `9` (`Final Fantasy VII` = `Final Fantasy 7`; ab `X` bleiben sie, wie sie sind, denn `Mega Man X` und `Mega Man 10` sind zwei Spiele) sowie `The Title` = `Title The` = `Title, The` = `Title` als gleich. Ein `The` mitten im Namen zählt dagegen. Ebenso gilt `vs` = `vs.` = `versus`. Eine Nummer vor dem Namen, etwa aus einer durchnummerierten Sammlung, zählt nicht: `057 Robocop vs Terminator` = `057 - Robocop vs Terminator` = `Robocop vs Terminator`. Besteht der Name nur aus der Zahl (`1942`) oder hängt sie am Wort (`2Fast`), bleibt sie Teil des Namens; `4 in 1` und `3 in 1` bleiben verschiedene Spiele. Weil die Namen dann nur durch den Vergleich übereinstimmen, gilt das Spiel als problematisch (`Unterschiedliche Schreibweisen des Namens`), sofern eine verworfene Datei der anderen Schreibweise einen anderen Inhalt hat als die behaltenen. Außerdem gehören Dateien zusammen, die in der `gamelist.xml` gleich heißen (aus der eigenen, von einer anderen Sammlung, einem Scraper oder von Hand geändert; die Klammern zählen nicht) und deren entpacktes ROM gleich groß ist, sofern ihre Dateinamen keine verschiedenen Nummern tragen (`Angry Birds` und `Angry Bird 2` bleiben getrennt, eine Listennummer vorn wie `085` zählt nicht): `Adventure Island Classic (Europe).zip` und `Hudson's Adventure Island (USA).zip` sind dasselbe Spiel unter zwei Titeln. Die übrigen Regeln entscheiden dann wie sonst, meist über die Region. Der Name allein genügt nicht, denn Scraper geben verschiedenen Spielen oft denselben Namen. Ausgenommen sind Arcade-Ordner (`mame`, `fbneo` …), wo Klone wie ihr Original heißen, und der Name `ZZZ(notgame)`, mit dem Skraper Dateien markiert, die kein Spiel sind.
+2. Dateien mit einem Löschwort (`delete_tags`, als Vorgabe keine, zum Beispiel `Hack` und `Hacks`) werden immer verworfen, auch wenn es die einzige Datei des Spiels ist. `k` behält eine solche Datei trotzdem. Der Hinweis lautet dann `Verworfen wegen Löschwort (Hack) - wie gewünscht`; eine Warnung zum Inhalt gibt es für solche Dateien nicht, ihr Inhalt soll ja weg. Ausnahme: Nennt eine Klammer mehrere Regionen und ist eine davon genau das Löschwort, eine andere aber eine Region aus deiner Prioritätenliste, gilt das Löschwort für diese Klammer nicht. `(Japan, USA)` ist auch die USA-Fassung: Mit dem Löschwort `Japan` und `USA` in der Liste bleibt sie und wird als USA-Fassung einsortiert; `(Japan)` allein wird weiter verworfen. Ebenso verworfen werden Dateien, die ein Scraper in der `gamelist.xml` als kein Spiel kennzeichnet: Skraper nennt sie `ZZZ(notgame):#NONGAME`, etwa Testmodule, Demos und Mogelmodule. Der Hinweis lautet dann `Kein Spiel laut Scraper (ZZZ(notgame) in der gamelist.xml)`, und `k` behält eine solche Datei trotzdem, denn die Kennzeichnung trifft auch manches echte Spiel. Nie verworfen werden dabei BIOS-Dateien (ein bekanntes BIOS oder „BIOS“ im Datei- oder Scraper-Namen) und die Arcade-Ordner. Was das Programm selbst als kein Spiel führt, also BIOS, Hilfsdateien von Batocera, Spielstände und Einstellungen, kommt weiter in die Golden Copy.
 3. Von den übrigen Dateien bleibt die mit dem besten Eintrag in `region_priority` erhalten. Innerhalb einer Klammer zählt der beste Eintrag: bei `(USA, Japan)` der bessere der beiden. Über Klammern hinweg zählt der schlechteste: `(USA) (Beta)` zählt als `Beta` (Regel 6). Eine Datei, die so verliert, bekommt den Hinweis `Priorität: USA nach Europe`: zuerst ihr eigener Eintrag, dann der, der gewonnen hat; ohne Region steht dort `none`.
-4. Alle Dateien derselben Version bleiben gemeinsam erhalten, zum Beispiel `(Disc 1)` und `(Disc 2)` oder `.cue` und `.bin`. Alles andere wird markiert. Ausnahme: Hat nur ein Teil dieser Dateien eine Nummer vor dem Namen (`073 Batman (USA).sfc` und `Batman (USA).sfc`), bleiben die mit Nummer erhalten, die anderen werden markiert (`Name mit Nummer bevorzugt`). Zweite Ausnahme: Haben zwei normale Dateien mit derselben Endung und denselben Klammern den gleichen Inhalt, etwa `Bard's Tale, The (USA).nes` und `Bard's Tale  The (USA).nes`, bleibt nur eine; die andere wird markiert (`Inhalt identisch mit …`). Es bleibt die mit Spielstand, in einer Sammlung sonst die mit Favorit, Spielzeit, Spielzähler oder Spielinformationen aus der `gamelist.xml`, sonst die ohne doppelte Leerzeichen im Namen, sonst die erste nach Regel 8. `(Disc 1)` und `(Disc 2)` oder `.cue` und `.bin` gelten nie als Kopien voneinander. Bei jeder anderen markierten normalen Datei nennt der Bericht, ob ihr Inhalt in einer behaltenen Datei steckt (`Inhalt identisch mit …`) oder nicht (`Spielinhalt weicht von der behaltenen Version ab`). Das ist nur ein Hinweis: Das Spiel wird dadurch nicht problematisch, denn eine andere Regionsfassung hat meist einen anderen Inhalt. Verglichen wird zuerst die Größe; eine Prüfsumme wird nur bei gleicher Größe berechnet.
+4. Alle Dateien derselben Version bleiben gemeinsam erhalten, zum Beispiel `(Disc 1)` und `(Disc 2)` oder `.cue` und `.bin`. Alles andere wird verworfen. Ausnahme: Hat nur ein Teil dieser Dateien eine Nummer vor dem Namen (`073 Batman (USA).sfc` und `Batman (USA).sfc`), bleiben die mit Nummer erhalten, die anderen werden verworfen (`Name mit Nummer bevorzugt`). Zweite Ausnahme: Haben zwei normale Dateien mit derselben Endung und denselben Klammern den gleichen Inhalt, etwa `Bard's Tale, The (USA).nes` und `Bard's Tale  The (USA).nes`, bleibt nur eine; die andere wird verworfen (`Inhalt identisch mit …`). Es bleibt die mit Spielstand, in einer Sammlung sonst die mit Favorit, Spielzeit, Spielzähler oder Spielinformationen aus der `gamelist.xml`, sonst die ohne doppelte Leerzeichen im Namen, sonst die erste nach Regel 8. `(Disc 1)` und `(Disc 2)` oder `.cue` und `.bin` gelten nie als Kopien voneinander. Bei jeder anderen verworfenen normalen Datei nennt der Bericht, ob ihr Inhalt in einer behaltenen Datei steckt (`Inhalt identisch mit …`) oder nicht (`Spielinhalt weicht von der behaltenen Version ab`). Das ist nur ein Hinweis: Das Spiel wird dadurch nicht problematisch, denn eine andere Regionsfassung hat meist einen anderen Inhalt. Verglichen wird zuerst die Größe; eine Prüfsumme wird nur bei gleicher Größe berechnet.
 5. Eine Region, die nicht in `region_priority` steht, zählt als `none`. Das gilt auch für Angaben wie `(Rev 1)`.
 6. Zusatzinfos wie `Beta`, `Proto` oder `Alpha` werden in `region_priority` hinter `none` geschrieben. Dateien damit kommen nach allen anderen, auch nach Dateien ohne Region, und in der Reihenfolge der Liste: Bei `none, Beta, Proto` kommt eine Beta vor einem Proto. Sie bleiben nur erhalten, wenn es keine bessere Datei des Spiels gibt. Untereinander zählt wieder die Region, dann die Version aus Regel 7, dann die Nummer hinter der Zusatzinfo: `Beta 2` gewinnt gegen `Beta 1` und `Beta 1` gegen `Beta` ohne Nummer. Die Nummern werden numerisch verglichen (`Beta 10` vor `Beta 9`). Die unterlegene Datei bekommt den Hinweis `Ältere Beta`.
 7. Bei gleicher Priorität gewinnt die höchste Versionsnummer, numerisch verglichen (`v1.10` vor `v1.9`). Erkannt werden in Klammern `v1.1`, `Ver 1.1`, `Version 1.1`, `Rev 1` und `Rev A`; im Spielnamen nur die Form `Title v1.1`, auch mit `-` oder `_` statt eines Leerzeichens. Eine Datei ohne Version verliert gegen eine mit Version. Die Region zählt vor der Version.
 8. Danach gewinnt die Datei mit einer Nummer vor dem Namen (`073 Batman` vor `Batman`), dann die mit weniger Zusatzinformationen, dann eine Datei ohne ZIP (mit `prefer_zip`: eine ZIP-Datei), dann das Alphabet. Der Bericht zeigt dann `Gleichstand`.
-9. Eine Datei, die kleiner ist als 1/4 der größten Datei des Spiels, wird vor den Regeln 3 bis 8 beiseitegelegt und behalten: Sie könnte eine Status- oder Spielstanddatei sein. Sie kann daher weder gelöscht werden noch das echte ROM verdrängen, etwa `1941.state` die Datei `1941.zip`. Die Hinweisspalte zeigt dann `Verdacht auf Status- oder Spielstanddatei`, und das Spiel gilt als problematisch. Ein solches Spiel erscheint in `Zum Löschen` und `Alle Spiele`, auch wenn keine seiner Dateien markiert ist. Beim Löschen bestätigt das Programm alle übrigen vermuteten Dateien als legitim: Sie bleiben, wo sie sind, werden weiterhin nie gelöscht und erscheinen nicht mehr in `Zum Löschen`, auch nach `F5` oder einem Neustart. Die Bestätigung nennt ihre Anzahl. Das Programm merkt sie sich mit Pfad und Größe in `rom_cleanup_workbench_settings.json`; ändert sich die Größe, steht die Datei wieder unter Verdacht. Ist nichts markiert, bietet `F12` an, sie zu bestätigen, ohne etwas zu löschen. ZIPs zählen mit ihrer entpackten Größe. Das gilt nicht für eine kleine normale Datei neben einer großen normalen Datei ihrer eigenen Version, etwa eine `.cue` neben ihrer `.bin`, nicht für eine Datei mit derselben Endung wie die größte Datei (eine kleine `.nes` neben einer großen `.nes` ist ein ROM, über das die Regeln 3 bis 8 entscheiden) und nicht für Dateien, die wegen `delete_tags` oder eines defekten ZIPs markiert sind. Mit `x` kannst du die Datei trotzdem von Hand markieren. Spielstände mit typischer Endung (`.srm`, `.sav`, `.eep`, `.mpk`, `.fla`, `.sra`, `.rtc`, `.dsv`, `.mcr`, `.state`, `.state1` …, `.state.auto`, `.st0` …, `.ss0` …) fallen nicht unter diese Regel: Ein Emulator lädt einen Spielstand nur, wenn er genau so heißt wie das ROM (ohne Endung). Ein Spielstand bleibt deshalb nur erhalten, wenn eine behaltene Datei genau diesen Namen hat, etwa `Mario Kart 64 (USA).srm` neben `Mario Kart 64 (USA).n64`. Jeder andere wird markiert, auch einer anderer Region oder anderer Fassung wie `Mario Kart 64 (U) [!].mpk`, mit dem Hinweis `Spielstand ohne ROM-Datei gleichen Namens`. Löschwörter gelten auch für Spielstände.
+9. Eine Datei, die kleiner ist als 1/4 der größten Datei des Spiels, wird vor den Regeln 3 bis 8 beiseitegelegt und behalten: Sie könnte eine Status- oder Spielstanddatei sein. Sie kann daher weder verworfen werden noch das echte ROM verdrängen, etwa `1941.state` die Datei `1941.zip`. Die Hinweisspalte zeigt dann `Verdacht auf Status- oder Spielstanddatei`, und das Spiel gilt als problematisch. Ein solches Spiel erscheint in `Verworfene Alternativen` und `Alle Spiele`, auch wenn keine seiner Dateien verworfen wird. Dateien, die eine frühere Version als legitim bestätigt hat, sind mit Pfad und Größe gemerkt und stehen nicht mehr unter Verdacht, solange sich die Größe nicht ändert. ZIPs zählen mit ihrer entpackten Größe. Das gilt nicht für eine kleine normale Datei neben einer großen normalen Datei ihrer eigenen Version, etwa eine `.cue` neben ihrer `.bin`, nicht für eine Datei mit derselben Endung wie die größte Datei (eine kleine `.nes` neben einer großen `.nes` ist ein ROM, über das die Regeln 3 bis 8 entscheiden) und nicht für Dateien, die wegen `delete_tags` oder eines defekten ZIPs verworfen werden. Mit `x` kannst du die Datei trotzdem von Hand verwerfen. Spielstände mit typischer Endung (`.srm`, `.sav`, `.eep`, `.mpk`, `.fla`, `.sra`, `.rtc`, `.dsv`, `.mcr`, `.state`, `.state1` …, `.state.auto`, `.st0` …, `.ss0` …) fallen nicht unter diese Regel: Ein Emulator lädt einen Spielstand nur, wenn er genau so heißt wie das ROM (ohne Endung). Ein Spielstand bleibt deshalb nur erhalten, wenn eine behaltene Datei genau diesen Namen hat, etwa `Mario Kart 64 (USA).srm` neben `Mario Kart 64 (USA).n64`. Jeder andere wird verworfen, auch einer anderer Region oder anderer Fassung wie `Mario Kart 64 (U) [!].mpk`, mit dem Hinweis `Spielstand ohne ROM-Datei gleichen Namens`. Löschwörter gelten auch für Spielstände.
 10. In der Golden Copy verliert jede behaltene Datei die Nummer vor dem Namen, mit den Leerzeichen, Punkten, Bindestrichen oder Unterstrichen danach: `073 Batman (USA).sfc` wird `Batman (USA).sfc`, `057 - Robocop.md` wird `Robocop.md`. In der Sammlung bleibt der Name, wie er ist. Die Nummer bleibt, wenn zum Spiel eine `.cue`-, `.gdi`-, `.m3u`-, `.mds`-, `.toc`- oder `.ccd`-Datei gehört (sie nennt die Dateinamen in ihrem Inhalt) oder wenn der Name ohne Nummer schon vergeben ist. Der Inhalt von ZIPs wird nicht umbenannt. In der Titelzeile eines Spiels steht der Name in der Schreibweise der ersten behaltenen Datei (`Street Fighter II` oder `Street Fighter 2`), immer ohne Nummer; verschiebst du Dateien mit `k` oder `x`, passt sich der Titel an. Als Listennummer gilt eine Zahl nur, wenn es eindeutig ist: mit führender Null (`057`), mit Trennzeichen danach (`057 - `, `283. `) oder wenn dasselbe Spiel auch ohne Nummer vorliegt (`283 Dynamite Bowl` neben `Dynamite Bowl (J)`); ist eine Nummer eines Spiels eindeutig, gelten alle seine Nummern als Listennummern. Sonst gehört die Zahl zum Titel und bleibt, im Dateinamen wie in der Titelzeile: `1080 Snowboarding`, `720 Degrees`.
 
 ## ZIP-Dateien
 
 Jede ZIP-Datei wird vollständig gelesen, auch wenn sie die einzige Datei eines Spiels ist. Ihr Inhalt wird mit SHA-256 mit den anderen Dateien des Spiels verglichen.
 
-- **Gleicher Inhalt wie eine behaltene Datei:** Die ZIP-Datei wird markiert, und der Bericht nennt die Datei mit demselben Inhalt.
-- **Bleiben nach der Auswahl ein ZIP und eine normale Datei übrig:** Das ZIP wird immer markiert, auch bei anderem Inhalt, wenn es die einzige Datei mit einem Teil wie `(Disc 1)` ist oder wenn es nicht lesbar ist.
-- **Mit `ZIP-Datei behalten` (`prefer_zip`):** Umgekehrt: Neben einer lesbaren ZIP-Datei derselben Version werden die normalen Dateien markiert (`ZIP-Datei bevorzugt`). Kommt der Inhalt einer solchen Datei in keinem behaltenen ZIP vor, zeigt der Bericht `Spielinhalt weicht von der behaltenen Version ab`, und das Spiel gilt als problematisch (`Gleiche Fassung wie die behaltene Datei, aber anderer Inhalt`). Ein nicht lesbares ZIP verdrängt keine normale Datei. Die Priorität geht weiterhin vor: Eine normale `(USA)`-Datei gewinnt gegen ein `(Japan)`-ZIP.
+- **Gleicher Inhalt wie eine behaltene Datei:** Die ZIP-Datei wird verworfen, und der Bericht nennt die Datei mit demselben Inhalt.
+- **Bleiben nach der Auswahl ein ZIP und eine normale Datei übrig:** Das ZIP wird immer verworfen, auch bei anderem Inhalt, wenn es die einzige Datei mit einem Teil wie `(Disc 1)` ist oder wenn es nicht lesbar ist.
+- **Mit `ZIP-Datei behalten` (`prefer_zip`):** Umgekehrt: Neben einer lesbaren ZIP-Datei derselben Version werden die normalen Dateien verworfen (`ZIP-Datei bevorzugt`). Kommt der Inhalt einer solchen Datei in keinem behaltenen ZIP vor, zeigt der Bericht `Spielinhalt weicht von der behaltenen Version ab`, und das Spiel gilt als problematisch (`Gleiche Fassung wie die behaltene Datei, aber anderer Inhalt`). Ein nicht lesbares ZIP verdrängt keine normale Datei. Die Priorität geht weiterhin vor: Eine normale `(USA)`-Datei gewinnt gegen ein `(Japan)`-ZIP.
 - **Mehrere ZIPs derselben Version mit anderem Inhalt:** Alle bleiben erhalten, und der Bericht weist darauf hin.
-- **Markiert, aber der Inhalt kommt in keiner behaltenen Datei vor:** Der Bericht zeigt `Spielinhalt weicht von der behaltenen Version ab`. Die Datei bleibt markiert. Ist das ZIP dieselbe Fassung wie eine behaltene Datei, gilt das Spiel als problematisch (`Gleiche Fassung wie die behaltene Datei, aber anderer Inhalt`). Verliert es dagegen wegen der Priorität oder als ältere Version, ist ein anderer Inhalt zu erwarten: Dann ist es nur ein Hinweis. ZIPs, die wegen eines Löschworts markiert sind, bekommen keinen solchen Hinweis.
+- **Verworfen, aber der Inhalt kommt in keiner behaltenen Datei vor:** Der Bericht zeigt `Spielinhalt weicht von der behaltenen Version ab`. Die Datei bleibt verworfen. Ist das ZIP dieselbe Fassung wie eine behaltene Datei, gilt das Spiel als problematisch (`Gleiche Fassung wie die behaltene Datei, aber anderer Inhalt`). Verliert es dagegen wegen der Priorität oder als ältere Version, ist ein anderer Inhalt zu erwarten: Dann ist es nur ein Hinweis. ZIPs, die wegen eines Löschworts verworfen werden, bekommen keinen solchen Hinweis.
 - **Keine Region oder Version im ZIP-Namen:** Die Angabe wird den Dateien im ZIP entnommen, sofern sie denselben Spielnamen haben.
-- **Defektes oder verschlüsseltes ZIP:** Die Datei wird immer markiert, auch wenn sie die einzige Datei des Spiels ist. Der Inhalt eines verschlüsselten ZIPs wird nicht geprüft.
+- **Defektes oder verschlüsseltes ZIP:** Die Datei wird immer verworfen, auch wenn sie die einzige Datei des Spiels ist. Der Inhalt eines verschlüsselten ZIPs wird nicht geprüft.
 - **Gesperrtes ZIP oder unbekannte Methode (zum Beispiel Deflate64):** Das sagt nichts über den Zustand der Datei. Ohne normale Datei des Spiels bleibt es erhalten und wird im Bericht genannt.
 
 ## Weiterentwickeln mit Claude Code
