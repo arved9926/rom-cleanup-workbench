@@ -1513,9 +1513,9 @@ class Review:
 
     def is_visible(self, result: GroupResult, show_all: bool = False, pattern: str = "",
                    only_removed: bool = False) -> bool:
-        """Shows games of which some files are marked and some remain ("To delete"), with show_all every
+        """Shows games of which some files are marked and some remain ("Discarded alternatives"), with show_all every
         game; only_removed shows only the games of which nothing remains: they have a view of their own and
-        are not repeated under "To delete".
+        are not repeated under "Discarded alternatives".
 
         Games changed by hand stay visible unless the search excludes them.
         """

@@ -317,7 +317,7 @@ class AnalyzeTests(RedundanzTestCase):
             report,
             "Katz und Maus (game name)\n"
             "+ Katz und Maus (USA).abc\n"
-            "  + Marked for deletion\n"
+            "  + Discarded\n"
             "    - Katz und Maus (Europa).abc  [Priority: Europe after USA; Game content deviates from the kept version]\n"
             "    - Katz und Maus.abc (Japan).abc  [Priority: Japan after USA; Game content deviates from the kept version]\n"
             "    - Katz und Maus.zip  [Priority: none after USA; Content identical to Katz und Maus (USA).abc]",
@@ -413,8 +413,8 @@ class AnalyzeTests(RedundanzTestCase):
             "Title (USA) (Hacks).bin",
         ])
         notes = {entry.path.name: entry.notes for entry in result.marked}
-        self.assertIn("Deleted according to delete keyword (Hack) - as requested", notes["Title (USA) (Hack).bin"])
-        self.assertIn("Deleted according to delete keyword (Hacks) - as requested", notes["Title (USA) (Hacks).bin"])
+        self.assertIn("Discarded according to delete keyword (Hack) - as requested", notes["Title (USA) (Hack).bin"])
+        self.assertIn("Discarded according to delete keyword (Hacks) - as requested", notes["Title (USA) (Hacks).bin"])
 
     def test_proto_is_no_longer_deleted_by_default(self):
         self.write("Title (USA) (Proto).bin")
@@ -860,7 +860,7 @@ class NumberInFrontTests(RedundanzTestCase):
         self.write("Batman (USA).sfc", b"usa")
         result = self.single()
         self.assertEqual(self.names(result.keep), ["Batman (USA).sfc"])
-        self.assertIn("Deleted according to delete keyword (Hack) - as requested", result.marked[0].notes)
+        self.assertIn("Discarded according to delete keyword (Hack) - as requested", result.marked[0].notes)
 
     def test_newer_version_wins_over_the_number(self):
         self.write("073 Batman (USA).sfc", b"old")
@@ -1046,7 +1046,7 @@ class DeleteKeywordNoteTests(RedundanzTestCase):
         result = self.single()
         self.assertEqual(result.keep, [])
         self.assertEqual(list(result.marked[0].notes),
-                         ["Deleted according to delete keyword (Hack) - as requested"])
+                         ["Discarded according to delete keyword (Hack) - as requested"])
         self.assertEqual(result.problems, [])  # goes as a whole, as the delete keyword asks
 
     def test_a_keyword_zip_next_to_kept_files_gets_no_warning_either(self):
@@ -1054,7 +1054,7 @@ class DeleteKeywordNoteTests(RedundanzTestCase):
         self.write_zip("Title (USA) (Hack).zip", {"a.bin": b"hack"})
         result = self.single()
         self.assertEqual(list(result.marked[0].notes),
-                         ["Deleted according to delete keyword (Hack) - as requested"])
+                         ["Discarded according to delete keyword (Hack) - as requested"])
         self.assertEqual(result.problems, [])
 
 
@@ -1070,7 +1070,7 @@ class DeleteKeywordAnywhereTests(RedundanzTestCase):
         self.assertEqual(self.names(result.keep), ["Title (USA).nes"])
         self.assertEqual(len(result.marked), 4)
         for entry in result.marked:
-            self.assertIn("Deleted according to delete keyword (Hack) - as requested", entry.notes)
+            self.assertIn("Discarded according to delete keyword (Hack) - as requested", entry.notes)
 
     def test_only_the_whole_word_counts(self):
         self.write("Title (USA).nes", b"u")
@@ -1078,7 +1078,7 @@ class DeleteKeywordAnywhereTests(RedundanzTestCase):
         self.write("Title (Shack).nes", b"s")
         result = self.single()
         notes = [note for entry in result.keep + result.marked for note in entry.notes]
-        self.assertFalse(any(note.startswith("Deleted according to delete keyword") for note in notes))
+        self.assertFalse(any(note.startswith("Discarded according to delete keyword") for note in notes))
 
     def test_outside_brackets_nothing_counts(self):
         self.write("Hack Attack (USA).nes", b"h")
@@ -1839,7 +1839,7 @@ class OverviewWindowTests(OverviewWindowBase):
                                          "F12", "Update golden copy"])
         window.overview_panel.open()
         self.wait(window)
-        self.assertEqual(shown(window), ["x", "Delete", "k", "Keep", "Enter", "Game info", "F12", "Update the golden copy",
+        self.assertEqual(shown(window), ["x", "Discard", "k", "Keep", "Enter", "Game info", "F12", "Update the golden copy",
                                          "F1 / ?", "Help: more keys"])
         self.assertEqual(window.info.get(), "nes")
 
@@ -3268,7 +3268,7 @@ class ReviewTests(RedundanzTestCase):
         self.assertEqual(keys, {rf.save_file_key(self.dir / "Title.cht"): 100})
         review.confirm_save_files(keys)
         self.assertEqual(self.names(result.keep), ["Title (USA).sfc", "Title.cht"])
-        self.assertEqual(result.keep[1].notes, ["Status or save file, confirmed when deleting"])
+        self.assertEqual(result.keep[1].notes, ["Status or save file, confirmed"])
         self.assertEqual(result.problems, [])
         self.assertFalse(review.is_visible(result))
         self.assertTrue(review.is_visible(result, True))
@@ -3304,7 +3304,7 @@ class ReviewTests(RedundanzTestCase):
         self.assertFalse(review.nothing_to_do())
         self.assertIn("Showing: 1 of 1 games", review.status())
         self.assertIn("Problematic: 1", review.status())
-        self.assertIn("To delete: 0 file(s)", review.status())
+        self.assertIn("Discarded: 0 file(s)", review.status())
 
     def test_search_finds_text_anywhere_and_ignores_case(self):
         self.write("Super Mario (USA).bin")
@@ -3359,7 +3359,7 @@ class ReviewTests(RedundanzTestCase):
         self.assertTrue(review.is_visible(one, False, "One"))
         self.assertFalse(review.is_visible(two, False, "One"))
         self.assertIn("Showing: 1 of 2 games", review.status(False, "One"))
-        self.assertIn("To delete: 2 file(s)", review.status(False, "One"))
+        self.assertIn("Discarded: 2 file(s)", review.status(False, "One"))
 
     def test_search_also_hides_games_changed_by_hand(self):
         self.write("One (USA).bin")
@@ -3452,7 +3452,7 @@ class LanguageTests(RedundanzTestCase):
         self.assertIn("Verdacht auf Status- oder Spielstanddatei", save.problems)
         review = rf.Review([save], self.config)
         review.confirm_save_files(suspected_save_keys(review))
-        self.assertEqual(save.keep[1].notes, ["Status- oder Spielstanddatei, beim Löschen bestätigt"])
+        self.assertEqual(save.keep[1].notes, ["Status- oder Spielstanddatei, bestätigt"])
         self.assertIn("Angezeigt: 0 von 1 Spielen", review.status())
 
     def test_format_kb_uses_the_separator_of_the_language(self):
@@ -3835,7 +3835,7 @@ class ReviewWindowTests(RedundanzTestCase):
         window.tree.selection_set(row)
         window.demote_selected()
         self.assertEqual(window.tree.set(row, "size").strip(), "3 KB")
-        self.assertIn("By hand: delete", window.tree.set(row, "hint"))
+        self.assertIn("By hand: discard", window.tree.set(row, "hint"))
 
     def test_size_is_read_during_the_scan(self):
         self.write("Title (USA).bin", b"x" * 10)
@@ -4011,7 +4011,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertEqual(dialog.tag_list(), ["Hack"])
         texts = [widget.cget("text") for widget in self._descendants(dialog.frame)
                  if widget.winfo_class() == "TLabel"]
-        self.assertIn("Delete keywords (separated by commas; marked for deletion):", texts)
+        self.assertIn("Delete keywords (separated by commas; their files are discarded):", texts)
         self.assertIn("Priority (best first; extra info such as Beta after none):", texts)
         dialog.tags.set("Hack, Hacks")
         with mock.patch.object(window, "start_analysis") as analysis:
@@ -4284,7 +4284,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertNotIn("Bereinigen...", texts)  # the golden copy is made in the overview
         self.assertIn("Dateinamen filtern:", texts)
         self.assertEqual(window.tree.heading("hint", "text"), "Hinweis")
-        self.assertIn("Zum Löschen: 1 Datei(en)", window.status.get())
+        self.assertIn("Verworfen: 1 Datei(en)", window.status.get())
         self.assertTrue(window.folder.get().startswith("Ordner: "))
 
     def test_window_opens_in_every_language(self):
@@ -4399,7 +4399,7 @@ class ReviewWindowTests(RedundanzTestCase):
         window.demote_selected()
         self.assertEqual(window.tree.parent(keep_row), "g0h")
         self.assertEqual(window.tree.selection(), (keep_row,))
-        self.assertIn("By hand: delete", window.tree.item(keep_row, "values")[0])
+        self.assertIn("By hand: discard", window.tree.item(keep_row, "values")[0])
 
         window.tree.selection_set(mark_row)
         window.promote_selected()
@@ -4410,17 +4410,17 @@ class ReviewWindowTests(RedundanzTestCase):
         self.write("Title (USA).bin")
         self.write("Title (Japan).bin")
         window = self.open_window()
-        self.assertEqual(self.children_text(window, "g0"), ["Keep:", "Marked for deletion"])
+        self.assertEqual(self.children_text(window, "g0"), ["Keep:", "Discarded:"])
         self.assertEqual(self.children_text(window, "g0k"), ["+ Title (USA).bin"])
 
     def test_heading_disappears_when_nothing_is_kept(self):
         self.write("Title (USA).bin")
         self.write("Title (Japan).bin")
         window = self.open_window()
-        self.assertEqual(self.children_text(window, "g0"), ["Keep:", "Marked for deletion"])
+        self.assertEqual(self.children_text(window, "g0"), ["Keep:", "Discarded:"])
         window.tree.selection_set(self.row_of(window, "Title (USA).bin"))
         window.demote_selected()
-        self.assertEqual(self.children_text(window, "g0"), ["Marked for deletion"])
+        self.assertEqual(self.children_text(window, "g0"), ["Discarded:"])
 
     def test_several_rows_move_together(self):
         self.write("Title (USA) (Disc 1).bin")
@@ -4511,7 +4511,7 @@ class ReviewWindowTests(RedundanzTestCase):
         collect(window.root)
         self.assertEqual(
             [radio.cget("text") for radio in radios],
-            ["To delete", "Removed completely", "All games"],
+            ["Discarded alternatives", "Game not included", "All games"],
         )
         self.assertEqual(window.scope.get(), "marked")
         radios[2].invoke()
@@ -4557,7 +4557,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertEqual(window.tree.get_children(), ("g0", "g1s", "g1"))
         self.assertEqual(window.tree.set("g0", "hint"), "")
         self.assertEqual(window.tree.set("g1", "hint"), "Different file type than the kept file")
-        self.assertIn("To delete: 2", window.status.get())
+        self.assertIn("Discarded: 2", window.status.get())
         self.assertIn("Problematic: 1", window.status.get())
 
     def invoke_radio(self, window, label):
@@ -4583,7 +4583,7 @@ class ReviewWindowTests(RedundanzTestCase):
         second = self.open_window(settings_path=path, scope=None)
         self.assertEqual(second.scope.get(), "all")
         self.assertEqual(second.tree.get_children(), ("g0",))
-        self.invoke_radio(second, "To delete")
+        self.invoke_radio(second, "Discarded alternatives")
         second.root.destroy()
 
         third = self.open_window(settings_path=path, scope=None)
@@ -4808,7 +4808,7 @@ class ReviewWindowTests(RedundanzTestCase):
         window.tree.selection_set(self.row_of(window, "Title (Japan).bin"))
         window.promote_selected()
         self.assertEqual(window.tree.get_children(), ("g0",))
-        self.assertIn("To delete: 0", window.status.get())
+        self.assertIn("Discarded: 0", window.status.get())
 
     def test_close_after_changes_asks_first(self):
         self.write("Title (USA).bin")
@@ -5663,7 +5663,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
     async def test_list_shows_games_sections_sizes_and_notes(self):
         app = self.app_for({
             "Title (USA).bin": b"x" * 3000, "Title (Japan).bin": b"x" * 3000, "Other (USA) (Hack).bin": b"x" * 10,
-            "Other (Europe).bin": b"y" * 10,  # something of Other remains: it stands in "To delete"
+            "Other (Europe).bin": b"y" * 10,  # something of Other remains: it stands in "Discarded alternatives"
         })
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
@@ -5671,13 +5671,13 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             texts = [row[0].strip() for row in rows]
             self.assertIn("Title", texts)
             self.assertIn("Keep:", texts)
-            self.assertIn("Marked for deletion", texts)
+            self.assertIn("Discarded:", texts)
             self.assertIn("+ Title (USA).bin", texts)
             self.assertIn("- Title (Japan).bin", texts)
             japan = next(row for row in rows if row[0].strip() == "- Title (Japan).bin")
             self.assertEqual(japan[1], "3 KB")
             proto = next(row for row in rows if row[0].strip() == "- Other (USA) (Hack).bin")
-            self.assertEqual(" ".join(proto[2].split()), "Deleted according to delete keyword (Hack) - as requested")
+            self.assertEqual(" ".join(proto[2].split()), "Discarded according to delete keyword (Hack) - as requested")
             self.assertIn("Showing: 2 of 2 games", self.text(app, "#status"))
             self.assertEqual(self.text(app, "#info"), f"Platform: {app.directory.name}")
             self.assertEqual(len(app.files), 4)
@@ -5857,7 +5857,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.selected_keys(), [keep_row])
             self.assertEqual(app.cursor_key(), keep_row)
             self.assertIn("- Title (USA).bin", self.row_texts(app))
-            self.assertIn("By hand: delete", self.note_of(app, "Title (USA).bin"))
+            self.assertIn("By hand: discard", self.note_of(app, "Title (USA).bin"))
             self.assertEqual(app.review.moved_count(), 1)
             self.assertIn(keep_row, app.query_one("#games").moved)
             await pilot.press("K")
@@ -5882,7 +5882,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
             await pilot.press("x")
-            self.assertEqual(self.row_texts(app), ["Title", "Marked for deletion",
+            self.assertEqual(self.row_texts(app), ["Title", "Discarded:",
                                                    "- Title (Japan).bin", "- Title (USA).bin"])
             self.assertEqual(app.cursor_key(), "g0f0")
 
@@ -5942,6 +5942,20 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(app.query_one("#view-marked").value)
             self.assertFalse(app.query_one("#view-all").value)
 
+    async def test_the_three_views_fit_into_80_columns_in_every_language(self):
+        # Merkliste 125: the views got longer names.
+        from textual.widgets import RadioButton
+
+        self.addCleanup(translations.set_language, "en")
+        for language in translations.LANGUAGES:
+            translations.set_language(language)
+            app = self.app_for(self.VIEW_GAMES)
+            async with app.run_test(size=(80, 24)) as pilot:
+                await self.analyzed(app, pilot)
+                for button in app.query(RadioButton):
+                    self.assertLessEqual(button.region.right, 80, (language, str(button.label)))
+                    self.assertEqual(button.region.height, 1, (language, str(button.label)))
+
     async def test_views_are_three_clickable_radio_items(self):
         from textual.widgets import RadioButton
 
@@ -5949,7 +5963,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test() as pilot:
             await self.analyzed(app, pilot)
             labels = [str(button.label) for button in app.query(RadioButton)]
-            self.assertEqual(labels, ["To delete", "Removed completely", "All games"])
+            self.assertEqual(labels, ["Discarded alternatives", "Game not included", "All games"])
             await pilot.click("#view-all")
             await pilot.pause()
             self.assertEqual(app.scope, "all")
@@ -6653,7 +6667,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             before = app.review
             screen = await self.open_settings(app, pilot)
             self.assertEqual(self.text(screen, "#tags-label"),
-                             "Delete keywords (separated by commas; marked for deletion):")
+                             "Delete keywords (separated by commas; their files are discarded):")
             self.assertEqual(self.text(screen, "#regions-label"),
                              "Priority (best first; extra info such as Beta after none):")  # may wrap on screen
             self.assertEqual(screen.tag_list(), ["Hack"])
@@ -7657,7 +7671,7 @@ class GamelistTests(OverviewWindowBase):
         self.assertEqual(panel.tree.heading("marked", "text"), "addl. ROMs")
         texts = [panel.groups.itemcget(item, "text") for item in panel.groups.find_all()
                  if panel.groups.type(item) == "text"]
-        self.assertEqual(texts, ["Delete", "Metadata"])
+        self.assertEqual(texts, ["Discarded", "Metadata"])
         window.open_platform("nes")
         self.wait(window)
         self.assertIn("2 taken over", window.gamelist_info.get())
