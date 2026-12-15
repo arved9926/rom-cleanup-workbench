@@ -3842,7 +3842,8 @@ class WorkbenchApp(App):
     def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
-        from workbench_export import ExportOutcome, clear_and_export, export_plan, foreign_text, run_export
+        from workbench_export import (ExportOutcome, clear_and_export, export_plan, foreign_choices, foreign_text,
+                                      run_export)
         from workbench_golden import golden_plan, run_golden
 
         screen = self.screen
@@ -3912,8 +3913,7 @@ class WorkbenchApp(App):
                     else:
                         answered(answer)
 
-                self.ask("warning", title, plan.message(), (("export.clear", "clear"), ("export.copy_anyway", True),
-                                                            ("settings.cancel", None)), None, then=chosen)
+                self.ask("warning", title, plan.message(), foreign_choices(plan), None, then=chosen)
                 return
             self.ask("question", title, plan.message(), (("export.go", True), ("settings.cancel", False)), False,
                      then=answered)

@@ -10413,6 +10413,31 @@ class ExportTerminalTests(OverviewTerminalBase):
         self.assertTrue((target / "Roms" / "SFC" / "Game (USA).sfc").is_file())
         self.assertTrue((target / "Roms" / "FC" / "Title (USA).nes").is_file())
 
+    async def test_a_full_card_with_other_games_still_asks_in_the_terminal(self):
+        """Merkliste 128."""
+        import workbench_db
+        import workbench_golden
+        import workbench_profiles
+        from textual.widgets import Button
+
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        card = self.roms.parent / "card"
+        (card / "nes").mkdir(parents=True)
+        (card / "nes" / "Other (USA).nes").write_bytes(b"o" * 50_000)
+        profile = workbench_profiles.Profile("Card", "batocera", games_dir=str(card))
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await self.settle(app, pilot)
+            with mock.patch("workbench_golden._free_space", return_value=0):
+                app.export_to("batocera", asked=True, profile=profile)
+                await self.settle(app, pilot)
+            self.assertIn("not enough space to copy beside them",
+                          " ".join(str(app.screen.query_one("#question-text").render()).split()))
+            self.assertEqual([str(button.label) for button in app.screen.query(Button)],
+                             ["Empty the folders...", "Cancel"])
+        self.assertTrue((card / "nes" / "Other (USA).nes").is_file())
+
 
 SUMMARY_GAMELIST = """<?xml version="1.0"?>
 <gameList>
@@ -14592,6 +14617,91 @@ class ExportFolderTests(TargetProfileTests):
         self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
         self.assertTrue(self.card("roms", "gba", "Other (USA).x").is_file())  # a folder it does not write into
         self.assertTrue(fresh.fresh)
+
+    def plan_with_room(self, free, fresh=False):
+        import workbench_export
+
+        with mock.patch("workbench_golden._free_space", return_value=free):
+            return workbench_export.export_plan(self.roms, "batocera", self.config, profile=self.profile(),
+                                                fresh=fresh)
+
+    def test_a_full_card_with_other_games_still_asks(self):
+        """Merkliste 128: the space check came first, the question about the games on the card never."""
+        import workbench_export
+
+        self.card("roms", "nes").mkdir(parents=True)
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"o" * 50_000)
+        plan = self.plan_with_room(10)
+        self.assertIsNone(plan.problem)
+        self.assertEqual(plan.foreign, [("nes", 1)])
+        self.assertTrue(plan.clear_only)
+        self.assertEqual(plan.cleared_free, 50_010)
+        self.assertEqual([key for key, _value in workbench_export.foreign_choices(plan)],
+                         ["export.clear", "settings.cancel"])
+        self.assertNotIn("Copy anyway", plan.message())
+        self.assertIn("not enough space to copy beside them", plan.message())
+        roomy = self.plan_with_room(10 ** 9)
+        self.assertFalse(roomy.clear_only)
+        self.assertEqual([key for key, _value in workbench_export.foreign_choices(roomy)],
+                         ["export.clear", "export.copy_anyway", "settings.cancel"])
+        self.assertIn("Copy anyway", roomy.message())
+
+    def test_a_card_too_small_even_when_emptied_deletes_nothing(self):
+        import workbench_export
+
+        self.card("roms", "nes").mkdir(parents=True)
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"o" * 20)
+        plan = self.plan_with_room(10)
+        self.assertIn("would not be enough either", plan.problem)
+        self.assertEqual(workbench_export.run_export(plan).copied, 0)
+        self.assertTrue(self.card("roms", "nes", "Other (USA).nes").is_file())
+
+    def test_the_exports_own_files_count_again_after_emptying(self):
+        self.export(self.profile())
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"o" * 20)
+        self.card("roms", "nes", "Contra (USA).nes").write_bytes(b"")  # to be copied again
+        own = self.card("roms", "nes", "Zelda (USA).nes").stat().st_size
+        plan = self.plan_with_room(0)
+        self.assertGreater(own, 0)
+        self.assertGreaterEqual(plan.cleared_needed, plan.size + own)
+
+    def test_what_the_export_replaces_counts_as_free(self):
+        self.export(self.profile())
+        self.card("roms", "nes", "Contra (USA).nes").write_bytes(b"d" * 999)  # 1 byte smaller than the new one
+        plan = self.plan_with_room(1)
+        self.assertEqual((plan.size, plan.needed), (1000, 1))
+        self.assertIsNone(plan.problem)
+        self.assertIn("not enough space on the target", self.plan_with_room(0).problem.casefold())
+
+    def test_the_window_asks_on_a_full_card_and_exports_after_emptying(self):
+        self.card("roms", "nes").mkdir(parents=True)
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"o" * 50_000)
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        free = [10, 50_010]  # before and after the folders were emptied
+        with mock.patch.object(window, "ask", side_effect=["clear", True]) as ask, \
+                mock.patch("workbench_golden._free_space", side_effect=lambda _folder: free.pop(0)), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showerror") as failed, \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo"):
+            window.export_to("batocera", asked=True, profile=self.profile())
+            self.finish(window)
+            self.finish(window)
+        failed.assert_not_called()
+        self.assertEqual([key for key, _value in ask.call_args_list[0].args[3]], ["export.clear", "settings.cancel"])
+        self.assertFalse(self.card("roms", "nes", "Other (USA).nes").exists())
+        self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
+
+    def test_emptied_but_still_too_small_is_said(self):
+        """The folders could not be emptied completely, or the card filled up meanwhile."""
+        import workbench_export
+
+        self.card("roms", "nes").mkdir(parents=True)
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"o" * 50_000)
+        plan = self.plan_with_room(10)
+        with mock.patch("workbench_golden._free_space", return_value=10):
+            fresh, outcome = workbench_export.clear_and_export(plan, self.roms, self.config, self.profile())
+        self.assertEqual(outcome.copied, 0)
+        self.assertIn("Not enough space on the target", outcome.message(fresh))
 
     def test_its_entries_are_mixed_into_the_gamelist_the_device_keeps(self):
         import workbench_export
