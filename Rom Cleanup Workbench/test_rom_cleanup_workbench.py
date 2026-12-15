@@ -7352,7 +7352,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(110, 30)) as pilot:
             await self.analyzed(app, pilot)
             self.assertEqual(str(app.query_one("#short-keys").render()),
-                             "x Delete   k Keep   Enter Game info   F12 Update the golden copy   F1 / ? Help: more keys")
+                             "x Discard   k Keep   Enter Game info   F12 Update the golden copy   F1 / ? Help: more keys")
             for key in ("f1", "question_mark"):
                 await pilot.press(key)
                 await pilot.pause()
