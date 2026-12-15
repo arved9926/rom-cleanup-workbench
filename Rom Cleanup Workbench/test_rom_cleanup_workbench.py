@@ -13050,6 +13050,41 @@ class ScraperTakeBackTests(GoldenViewTests):
         self.assertEqual((golden / "Media" / "Title (USA)-marquee.png").read_bytes(), b"marquee")
         self.assertEqual(self.entries(golden)["./Title (USA).nes"].findtext("desc"), "Found online.")
 
+    def test_f12_takes_media_no_gamelist_names(self):
+        """Merkliste 127: Skraper puts only media into the golden copy and leaves its gamelist.xml alone."""
+        import workbench_golden
+
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        workbench_golden.run_golden(plan)  # its folders' times are known now
+        before = CollectionSnapshot(self.roms)
+        states = lambda: {row.name: row.state for row in workbench_golden.golden_overview(self.roms, {"nes": "current"})}
+        self.assertEqual((workbench_golden.new_media(self.roms), states()["nes"]), ([], "current"))
+        golden = self.repository.folder / "Golden Copy" / "nes"
+        for path in ("Media/Title (USA)-marquee.png", "downloaded_images/Title (USA)-image.png",
+                     "manuals/Only (Japan)_(jp).pdf", "downloaded_images/Unknown Game-image.png"):
+            (golden / path).parent.mkdir(exist_ok=True)
+            (golden / path).write_bytes(path.encode())
+        # the game has an image already, and no game is called Unknown Game: both stay out
+        expected = [("nes", "famicom", "Only (Japan).nes", "manual", "manuals/Only (Japan)_(jp).pdf"),
+                    ("nes", "nes", "Title (USA).nes", "marquee", "Media/Title (USA)-marquee.png")]
+        self.assertEqual(sorted(workbench_golden.new_media(self.roms), key=lambda item: item[3]), expected)
+        self.assertEqual(sorted(workbench_golden.new_media(self.roms, quick=True), key=lambda item: item[3]), expected)
+        self.assertEqual((workbench_golden.scraped_folders(self.roms), states()["nes"]), ([], "scraped"))
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        back = plan.taken_back
+        self.assertEqual((back.folders, back.games, back.fields, back.media, back.errors), (["nes"], 2, 0, 2, []))
+        self.assertEqual(workbench_golden.run_golden(plan).errors, [])
+        entries = self.entries(golden)
+        self.assertEqual(entries["./Title (USA).nes"].findtext("marquee"), "./Media/Title (USA)-marquee.png")
+        manual = entries["./Only (Japan).nes"].findtext("manual")
+        self.assertEqual((golden / manual).read_bytes(), b"manuals/Only (Japan)_(jp).pdf")
+        self.assertTrue((self.repository.folder / "Scraped/nes/manuals/Only (Japan)_(jp).pdf").is_file())
+        self.assertEqual((workbench_golden.new_media(self.roms), states()["nes"]), ([], "current"))  # only once
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertEqual((plan.taken_back.folders, plan.jobs), ([], []))
+        self.assertTrue((golden / "downloaded_images" / "Unknown Game-image.png").is_file())  # never deleted
+        assert_collection_unchanged(self, before)
+
 
 class ProfilePageTests(GoldenViewTests):
     """Merkliste 8: target profiles are chosen, made, changed, deleted and exported on the golden copy's page."""

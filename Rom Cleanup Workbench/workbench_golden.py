@@ -30,6 +30,7 @@ space needed; there must be room for them.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -716,7 +717,7 @@ SCRAPED_FOLDER = "Scraped"  # in the game repository: media a scraper put into t
 class TakeBack:
     """What take_back_scraped found in the golden copy and put into the database."""
 
-    folders: list = field(default_factory=list)  # golden folders whose gamelist.xml a scraper changed
+    folders: list = field(default_factory=list)  # golden folders a scraper added something to
     games: int = 0
     fields: int = 0
     media: int = 0
@@ -743,12 +744,166 @@ def scraped_folders(root: Path) -> list[str]:
     return changed
 
 
+FOLDER_TIMES = "golden_folder_times"  # stamps table: the golden copy's folders and their times after its last build
+
+
+def _walk_golden(golden: Path, names) -> dict[str, list[str]]:
+    """Every file in these folders of the golden copy (folder -> paths in it), listed side by side: on the NAS
+    6 to 10 s for 120,000 files in 257 folders (Merkliste 127)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def listing(folder: str) -> tuple[list, list]:
+        files, folders = [], []
+        try:
+            with os.scandir(folder) as found:
+                for entry in found:
+                    if not entry.name.startswith("."):
+                        (folders if entry.is_dir() else files).append(entry.path)
+        except OSError:
+            pass
+        return files, folders
+
+    result: dict[str, list[str]] = {name: [] for name in names}
+    pending = [(name, str(golden / name)) for name in names]
+    with ThreadPoolExecutor(max_workers=_THREADS) as pool:
+        while pending:
+            below = []
+            for (name, _folder), (files, folders) in zip(pending, pool.map(lambda item: listing(item[1]), pending)):
+                start = len(str(golden / name)) + 1
+                result[name] += [file[start:].replace("\\", "/") for file in files]
+                below += [(name, folder) for folder in folders]
+            pending = below
+    return result
+
+
+def _folder_times(folders) -> dict[str, int | None]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def changed(folder: str) -> int | None:
+        try:
+            return os.stat(folder).st_mtime_ns
+        except OSError:
+            return None
+
+    folders = sorted(folders)
+    with ThreadPoolExecutor(max_workers=_THREADS) as pool:
+        return dict(zip(folders, pool.map(changed, folders)))
+
+
+def _save_folder_times(golden: Path, collection) -> None:
+    """The times of the golden copy's folders after a build: its page sees by them where a file was added."""
+    folders = {name for path in collection.golden_files() for name in map(str, PurePosixPath(path).parents)} - {"."}
+    times = _folder_times(str(golden / folder) for folder in folders)
+    collection.set_stamp(FOLDER_TIMES, json.dumps({folder: times[str(golden / folder)] for folder in sorted(folders)}))
+
+
+def _changed_folders(golden: Path, collection) -> list[str]:
+    """The platform folders of the golden copy in which a file came or went since its last build."""
+    saved = collection.stamp(FOLDER_TIMES)
+    if saved is None:
+        return []  # built by an older version: the next F12 looks into every folder
+    saved = json.loads(saved)
+    times = _folder_times(str(golden / folder) for folder in saved)
+    return sorted({folder.split("/", 1)[0] for folder, time in saved.items() if times[str(golden / folder)] != time})
+
+
+def new_media(root: Path, quick: bool = False) -> list[tuple]:
+    """Media a scraper put into the golden copy without naming them in a gamelist.xml (Merkliste 127):
+    [(golden folder, platform folder, rom, category, path in the golden folder)], as enriching takes a folder of
+    only media: by the game's name, only a category the game has none of. Writes nothing.
+    quick: looks only into folders changed since the last build (for the page); else into all of them."""
+    from workbench_db import Collection
+    from workbench_gamelist import MEDIA_EXTENSIONS, find_media
+
+    golden = golden_folder(root)
+    if golden is None:
+        return []
+    result = []
+    with Collection(root) as collection:
+        files = collection.golden_files()
+        own: dict[str, dict[str, tuple]] = {}
+        for path, listed in files.items():
+            name, _, rest = path.partition("/")
+            own.setdefault(name, {})[rest] = listed
+        names = _changed_folders(golden, collection) if quick else sorted(own)
+        infos: dict[str, dict] = {}
+        for name, found in sorted(_walk_golden(golden, [name for name in names if name in own]).items()):
+            known = {rest.casefold() for rest in own[name]}
+            if not any("/" in rest and rest.casefold() not in known
+                       and PurePosixPath(rest).suffix.casefold() in MEDIA_EXTENSIONS for rest in found):
+                continue
+            points = _points_by_rom(golden / name / "gamelist.xml")
+            if points is None:
+                continue  # no games here (bios, themes), or not readable
+            games = _games_among([rest for rest, listed in own[name].items() if listed[1] != GAMELIST
+                                  and not rest.startswith(f"{MEDIA_FOLDER}/")], True, points)
+            media = find_media(golden / name, games, known_paths=own[name], strict=True)
+            have: dict[tuple, set] = {}
+            for relative, category, path, _stamp_of in media.assigned + media.equivalent:
+                folder, source = own[name].get(relative, ("", ""))[:2]
+                if path.casefold() in known or not source.startswith(folder + "/") or not folder:
+                    continue
+                rom = source[len(folder) + 1:]
+                if folder not in infos:
+                    infos[folder] = collection.game_info(folder)
+                ours = infos[folder].get(rom) or {}
+                kinds = have.setdefault((folder, rom), set((ours.get("media") or {}).keys()))
+                if ours.get("kind") == "no_game" or category is None or category in kinds:
+                    continue
+                kinds.add(category)
+                result.append((name, folder, rom, category, path))
+    return result
+
+
+def _take_back_media(root: Path, golden: Path, store: Path, outcome: TakeBack, counted: set) -> None:
+    """The media of new_media go into the database, kept in the repository's Scraped folder."""
+    from workbench_db import Collection
+    from workbench_enrich import DONOR
+
+    found: dict[str, dict[tuple, list]] = {}
+    for name, folder, rom, category, path in new_media(root):
+        found.setdefault(name, {}).setdefault((folder, rom), []).append((category, path))
+    if not found:
+        return
+    with Collection(root) as collection:
+        for name, games in found.items():
+            with collection._db:
+                for (folder, rom), media in games.items():
+                    taken = []
+                    for category, path in media:
+                        kept = _keep_scraped(golden / name / path, store / name / path, f"{name}/{path}", outcome)
+                        if kept is not None:
+                            taken.append((category, kept))
+                    if taken:
+                        collection.enrich(folder, rom, {}, None, taken, f"{GOLDEN_FOLDER}/{name}/{media[0][1]}",
+                                          origin=DONOR)
+                        counted.add((folder, rom))
+                        outcome.media += len(taken)
+                        if name not in outcome.folders:
+                            outcome.folders.append(name)
+
+
+def _keep_scraped(file: Path, kept: Path, shown: str, outcome: TakeBack) -> str | None:
+    """A scraper's medium copied into the Scraped folder; None if it is gone or cannot be copied."""
+    try:
+        if not file.is_file():
+            return None
+        if _stamp(kept) != _stamp(file):
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, kept)
+    except OSError as error:
+        outcome.errors.append(f"{shown}: {error}")
+        return None
+    return str(kept.absolute())
+
+
 def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
     """What a scraper added to the golden copy's gamelist.xml files goes into the database, as enriching (i)
     from another collection does: only empty fields, never one changed by hand (e), media only of a category
     the game has none of. Those media are kept in the game repository's Scraped folder, so that every later
     build of the golden copy has them. The collection is only read; the golden copy is not changed here (the
-    next build writes its gamelist.xml anew, with what was taken back)."""
+    next build writes its gamelist.xml anew, with what was taken back). Media no gamelist.xml names are taken
+    by the game's name (new_media)."""
     from workbench_db import Collection, repository_of
     from workbench_enrich import DONOR, PERSONAL
     from workbench_gamelist import COLUMNS
@@ -759,9 +914,8 @@ def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
     if golden is None or repository is None:
         return outcome
     folders = scraped_folders(root) if folders is None else folders
-    if not folders:
-        return outcome
     store = repository.folder / SCRAPED_FOLDER
+    counted: set[tuple] = set()  # (platform folder, rom)
     with Collection(root) as collection:
         files = collection.golden_files()
         infos: dict[str, dict] = {}
@@ -801,24 +955,17 @@ def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
                         path = paths[0].removeprefix("./")
                         if files.get(f"{name}/{path}") is not None:
                             continue  # a medium the golden copy wrote itself: already known
-                        file = golden / name / path
-                        kept = store / name / path
-                        try:
-                            if not file.is_file():
-                                continue
-                            if _stamp(kept) != _stamp(file):
-                                kept.parent.mkdir(parents=True, exist_ok=True)
-                                shutil.copy2(file, kept)
-                        except OSError as error:
-                            outcome.errors.append(f"{name}/{path}: {error}")
-                            continue
-                        taken.append((category, str(kept.absolute())))
+                        kept = _keep_scraped(golden / name / path, store / name / path, f"{name}/{path}", outcome)
+                        if kept is not None:
+                            taken.append((category, kept))
                     if values or taken:
                         collection.enrich(folder, rom, values, None, taken, f"{GOLDEN_FOLDER}/{name}/{relative}",
                                           origin=DONOR)
-                        outcome.games += 1
+                        counted.add((folder, rom))
                         outcome.fields += len(values)
                         outcome.media += len(taken)
+    _take_back_media(root, golden, store, outcome, counted)  # after the gamelist.xml files: they name more
+    outcome.games = len(counted)
     return outcome
 
 
@@ -1191,6 +1338,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
             built = datetime.now().isoformat(timespec="seconds")
             for folder, key in plan.keys.items():
                 collection.save_golden_key(folder, key, built)
+        _save_folder_times(plan.golden, collection)
     return outcome
 
 
@@ -1679,7 +1827,7 @@ def _games_among(files, has_gamelist: bool, named) -> list:
 
 def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
     """Every folder of the golden copy, by name, from the database's list of its files and one look at each
-    gamelist.xml (a scraper may have added to it: state "scraped"). states: platform folder -> state of its
+    gamelist.xml and at each folder's time (a scraper may have added something: state "scraped"). states: platform folder -> state of its
     golden copy (the overview's column)."""
     from workbench_db import Collection
 
@@ -1702,7 +1850,7 @@ def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
             row.gamelist = True
         else:
             candidates.setdefault(name.casefold(), []).append(rest)
-    scraped = {name.casefold() for name in scraped_folders(root)}
+    scraped = {name.casefold() for name in [*scraped_folders(root), *(found[0] for found in new_media(root, True))]}
     golden = golden_folder(root)
     for key, row in rows.items():
         points = _points_by_rom(golden / row.name / "gamelist.xml") if golden is not None and row.gamelist             else None
