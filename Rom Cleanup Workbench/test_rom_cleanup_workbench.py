@@ -3465,6 +3465,20 @@ class LanguageTests(RedundanzTestCase):
             translations.set_language(language)
             self.assertEqual(window_module.format_kb(1234 * 1024), expected, language)
 
+    def test_megabytes_use_the_separator_of_the_language(self):
+        # Merkliste 124: "420,573 MB" read like a fraction in German.
+        import workbench_export
+        import workbench_golden
+
+        size = 420573 * 1024 * 1024
+        for language, expected, small in (
+            ("en", "420,573 MB", "257 KB"), ("de", "420.573 MB", "257 KB"), ("it", "420.573 MB", "257 KB"),
+            ("es", "420.573 MB", "257 KB"), ("fr", "420\u202f573 Mo", "257 Ko"), ("ja", "420,573 MB", "257 KB"),
+        ):
+            translations.set_language(language)
+            for text in (workbench_golden.megabytes, workbench_export._megabytes):
+                self.assertEqual((text(size), text(257 * 1024)), (expected, small), language)
+
 
 class ConfigFileTests(RedundanzTestCase):
     def config_file(self, content=None):
@@ -13516,6 +13530,35 @@ class GoldenPageLookTests(GoldenViewTests):
         window._on_escape()
         self.assertEqual(str(window.status_label.cget("style")), "Highlight.TLabel")
         self.assertEqual(window.status.get(), status)
+
+
+    def test_the_folder_column_holds_the_longest_name_at_every_font_size(self):
+        # Merkliste 124: megadrive was cut off, and zooming on the page left the columns as they were.
+        import tkinter.font as tkfont
+
+        import rom_cleanup_workbench_window as window_module
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "mastersystem").mkdir()
+        self.write("mastersystem", "Game (USA).sms", b"w")
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._g_key()
+        tree, font = window.golden_panel.tree, tkfont.nametofont("TkDefaultFont")
+        style = window_module.ttk.Style(window.root)
+        style.configure("Treeview", indent=46)  # as wide as on a scaled 4K screen, where it was cut off
+        for steps in (0, 8, -100):
+            window.change_font_size(steps)
+            window.root.update()
+            tree.see("mastersystem")
+            window.root.update()
+            left, top, width, height = tree.bbox("mastersystem", "#0")
+            start = next(x for x in range(left, left + width)
+                         if tree.identify_element(x, top + height // 2) == "text")  # right of indent and triangle
+            self.assertGreaterEqual(left + width - start, font.measure("mastersystem"), window.font_size)
 
 
 class GoldenPageLookTerminalTests(OverviewTerminalBase):
