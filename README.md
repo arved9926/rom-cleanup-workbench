@@ -9,7 +9,10 @@
 
 Turns many unsorted ROM collections into one clean collection, the golden copy, and from it a version of its own for each device. Your collections are only read. A window for Windows and Linux, a terminal version for Linux, a UI in English, German, Italian, Spanish, French and Japanese.
 
-![The way at a glance: several unsorted repositories come together in the Collections View; from it the program builds one golden copy, and from the golden copy a version for each target platform](<Rom Cleanup Workbench/docs/logo/overview.jpg>)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Rom%20Cleanup%20Workbench/docs/logo/overview-dark.jpg">
+  <img src="Rom%20Cleanup%20Workbench/docs/logo/overview.jpg" alt="The way at a glance: several unsorted repositories come together in the Collections View; from it the program builds one golden copy, and from the golden copy a version for each target platform">
+</picture>
 
 - **Repositories:** You begin with your collections, for example one of your own, the card of a device and a ROM pack. They are often unsorted and hold many games several times. You include them; the program only reads them and changes nothing in them.
 - **Collections View:** Here you see all collections in one view, ordered by platform. Rules decide which version of a game stays, for example USA before Japan, and you can change every decision by hand. Up to here everything is only a plan.
