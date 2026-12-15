@@ -276,12 +276,50 @@ def _holds_games(folder: Path) -> bool:
     return False
 
 
-def _unchanged(source: Path, target: Path) -> bool:
+class _Listings:
+    """The files of the golden copy and of the target, each folder listed once (Merkliste 119): asking the NAS for
+    every picture and video on its own, several times, took minutes for 10,000 games. On Windows a listing
+    already holds size and time; a folder that is not there costs a single question. For one plan only."""
+
+    def __init__(self):
+        self._folders: dict[str, dict] = {}
+
+    def _entry(self, path: Path):
+        folder, name = os.path.split(os.path.normpath(path))
+        key = os.path.normcase(folder)
+        entries = self._folders.get(key)
+        if entries is None:
+            entries = self._folders[key] = {}
+            try:
+                with os.scandir(folder) as found:
+                    for entry in found:
+                        entries[os.path.normcase(entry.name)] = entry
+            except OSError:
+                pass
+        return entries.get(os.path.normcase(name))
+
+    def is_file(self, path: Path) -> bool:
+        entry = self._entry(path)
+        try:
+            return entry is not None and entry.is_file()
+        except OSError:
+            return False
+
+    def stat(self, path: Path):
+        """The file's os.stat_result; None if it is not there."""
+        entry = self._entry(path)
+        try:
+            return entry.stat() if entry is not None else None
+        except OSError:
+            return None
+
+
+def _unchanged(source: Path, target: Path, listings: _Listings) -> bool:
     """The target holds the file already: the same size and, to the second, the same time (copy2 and hard
     links keep the time; FAT keeps it to two seconds)."""
-    try:
-        first, second = source.stat(), target.stat()
-    except OSError:
+    second = listings.stat(target)
+    first = listings.stat(source) if second is not None else None
+    if first is None:
         return False
     return first.st_size == second.st_size and abs(first.st_mtime - second.st_mtime) <= 2
 
@@ -323,12 +361,15 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     root = Path(root)
     golden = golden_folder(root)
     chosen = selection = None
+    infos: dict[str, list] = {}  # platform folder -> the entries of its gamelist.xml, read once (Merkliste 119)
+    listings = _Listings()
     locked: dict[str, set] = {}  # the whole golden copy: the games locked by hand stay out (Merkliste 29)
     if profile is not None:
         from workbench_profiles import select
 
         backend = profile.backend
-        selection = select(root, profile, only_taken=True, progress=progress) if golden is not None else None
+        selection = (select(root, profile, only_taken=True, progress=progress, infos=infos)
+                     if golden is not None else None)
         chosen = selection.files() if selection is not None else {}
     elif golden is not None:
         from workbench_profiles import locked_files
@@ -375,7 +416,8 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         if progress:
             progress(tr("export.checking", platform=folder), number, len(platforms))
         source_dir = golden / folder
-        if not _game_files(source_dir):
+        game_files = _game_files(source_dir)
+        if not game_files:
             continue  # nothing but media and the gamelist.xml
         if chosen is not None and folder not in chosen:
             continue  # the profile takes nothing from it
@@ -388,11 +430,13 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             continue
         platform = ExportPlatform(folder, system, name)
         taken = planned.setdefault(name.casefold(), {})
-        entries = _golden_info(source_dir)
+        if folder not in infos:
+            infos[folder] = _golden_info(source_dir)
+        entries = infos[folder]
         games = ({item["rom"].removeprefix("./") for item in entries if item["kind"] == "game"}
                  if extensions and name.casefold() in extensions else set())
         named, foreign = _named_files(source_dir, entries), foreign_subfolders(source_dir)
-        for relative in _game_files(source_dir):
+        for relative in game_files:
             if _left_out(relative):
                 continue
             if "/" in relative and relative.split("/", 1)[0] in foreign and not named(relative):
@@ -409,7 +453,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             if emulator_file(relative):
                 continue  # save games, save states and settings stay out (Merkliste 82); the device's own stay
             if relative in locked.get(folder, ()):
-                if (target / name / relative).is_file():
+                if listings.is_file(target / name / relative):
                     plan.deletions.append(target / name / relative)  # an earlier export put it there
                 continue
             destination = relative
@@ -423,23 +467,21 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             taken[destination.casefold()] = folder
             platform.names[relative] = destination
             plan.wanted.add(target / name / destination)
-            if _unchanged(source_dir / relative, target / name / destination):
+            if _unchanged(source_dir / relative, target / name / destination, listings):
                 platform.current += 1
                 continue
             platform.copies.append((relative, destination))
-            try:
-                platform.size += (source_dir / relative).stat().st_size
-            except OSError:
-                pass
+            stat = listings.stat(source_dir / relative)
+            platform.size += stat.st_size if stat is not None else 0
         plan.platforms.append(platform)
-    _plan_information(plan)
+    _plan_information(plan, infos, listings, progress)
     if profile is not None:
         wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
         plan.deletions = sorted(path for path in plan.own if path not in wanted
                                 and not _emulator_path(plan.target, path))
         _plan_old_gamelists(plan)
         if not fresh:
-            plan.foreign = _foreign(plan)
+            plan.foreign = _foreign(plan, progress)
     plan.free = _free_space(target)
     if plan.free is not None and plan.size > plan.free:
         plan.problem = tr("golden.no_space", needed=_megabytes(plan.size), free=_megabytes(plan.free))
@@ -538,14 +580,19 @@ def _plan_old_gamelists(plan: ExportPlan) -> None:
                 plan.gamelists.append((path, text))
 
 
-def _foreign(plan: ExportPlan) -> list:
+def _foreign(plan: ExportPlan, progress=None) -> list:
     """The platform folders of the target that hold games no export of the profile wrote: (folder, count).
     A file that is just what the export would put there (same size and time) counts as its own."""
     copied = {plan.target / platform.target / destination for platform in plan.platforms
               for _relative, destination in platform.copies}
+    from translations import tr
+
     own = {os.path.normcase(os.path.normpath(path)) for path in plan.own}
     found = []
-    for name in sorted({platform.target for platform in plan.platforms}, key=str.casefold):
+    folders = sorted({platform.target for platform in plan.platforms}, key=str.casefold)
+    for number, name in enumerate(folders, 1):
+        if progress:
+            progress(tr("export.checking_target", platform=name, done=number, total=len(folders)), number, len(folders))
         folder = plan.target / name
         if not folder.is_dir():
             continue
@@ -681,42 +728,48 @@ def _source_of(root: Path, folder: str, path: str) -> Path:
     return path if path.is_absolute() else folder_path(root, folder) / path
 
 
-def _plan_information(plan: ExportPlan) -> None:
+def _plan_information(plan: ExportPlan, infos: dict, listings: _Listings, progress=None) -> None:
     """The game information and media of every platform, in the target's form (see the module's text), from
-    the golden copy's gamelist.xml files: they hold what the database knew when the golden copy was built."""
+    the golden copy's gamelist.xml files: they hold what the database knew when the golden copy was built.
+    infos: their entries per platform folder, as export_plan read them. progress counts the platforms: with
+    thousands of media this is the longest part of the planning (Merkliste 119)."""
+    from translations import tr
     from workbench_gamelist import build_gamelist
 
     converting = can_convert()
     gamelists: dict[Path, list] = {}  # target gamelist.xml -> entries
     used: dict[Path, Path] = {}  # target medium -> its source: two sources for one name get the folder's name
-    for platform in plan.platforms:
+    for number, platform in enumerate(plan.platforms, 1):
+        if progress:
+            progress(tr("export.checking_media", platform=platform.folder, done=number, total=len(plan.platforms)),
+                     number, len(plan.platforms))
         names = {relative.casefold(): destination for relative, destination in platform.names.items()}
         for relative, destination in platform.names.items():  # a game that is a folder (ace.daphne, 90)
             if "/" in relative and "/" in destination:
                 names.setdefault(relative.split("/", 1)[0].casefold(), destination.split("/", 1)[0])
-        for item in _golden_info(plan.root / platform.folder):
+        for item in infos[platform.folder]:
             if item["kind"] not in ("game", "folder"):
                 continue
             rom = names.get(item["rom"].removeprefix("./").casefold())
             if rom is None:
                 continue  # its file is not exported
-            media = {category: [path for path in paths if _source_of(plan.root, platform.folder, path).is_file()]
+            media = {category: [path for path in paths if listings.is_file(_source_of(plan.root, platform.folder, path))]
                      for category, paths in (item.get("media") or {}).items()}
             media = {category: paths for category, paths in media.items() if paths}
             entry = dict(item, rom=rom, media={})
             if base_backend(plan.backend) == BATOCERA:
                 for category, paths in media.items():
                     for path in paths:
-                        target = _batocera_medium(plan, platform, category, path, used)
+                        target = _batocera_medium(plan, platform, category, path, used, listings)
                         entry["media"].setdefault(category, []).append(
                             target.relative_to(plan.target / platform.target).as_posix())
                 gamelists.setdefault(plan.target / platform.target / "gamelist.xml", []).append(entry)
             elif base_backend(plan.backend) == ANBERNIC_LINUX:
-                _anbernic_picture(plan, platform, rom, media, converting)
+                _anbernic_picture(plan, platform, rom, media, converting, listings)
             elif plan.backend == MUOS:
-                _muos_media(plan, platform, rom, media, item, converting)
+                _muos_media(plan, platform, rom, media, item, converting, listings)
             else:
-                _esde_media(plan, platform, rom, media, used)
+                _esde_media(plan, platform, rom, media, used, listings)
                 gamelists.setdefault(plan.esde / "gamelists" / platform.target / "gamelist.xml",
                                      []).append(entry)
     for path, entries in sorted(gamelists.items()):
@@ -733,34 +786,34 @@ def _plan_information(plan: ExportPlan) -> None:
         plan.gamelists.append((path, text))
 
 
-def _add_medium(platform: ExportPlatform, source: Path, target: Path, used: dict, convert: bool = False) -> Path:
+def _add_medium(platform: ExportPlatform, source: Path, target: Path, used: dict, listings: _Listings,
+                convert: bool = False) -> Path:
     """Plans one medium; a target name another source has taken gets the platform folder's name."""
     if used.get(target) not in (None, source):
         target = target.with_name(f"{target.stem} [{platform.folder}]{target.suffix}")
     used[target] = source
     platform.wanted.add(target)
-    if not convert and _unchanged(source, target):
+    if not convert and _unchanged(source, target, listings):
         platform.media_current += 1
         return target
-    if convert and target.exists():
+    if convert and listings.is_file(target):
         platform.media_current += 1  # a converted picture: kept once written
         return target
     platform.media.append((source, target, convert))
-    try:
-        platform.size += source.stat().st_size
-    except OSError:
-        pass
+    stat = listings.stat(source)
+    platform.size += stat.st_size if stat is not None else 0
     return target
 
 
-def _batocera_medium(plan: ExportPlan, platform: ExportPlatform, category: str, path: str, used: dict) -> Path:
+def _batocera_medium(plan: ExportPlan, platform: ExportPlatform, category: str, path: str, used: dict,
+                     listings: _Listings) -> Path:
     """Knulli and Batocera: a medium keeps its place in the platform folder; one from outside it goes to
     images, videos or manuals, under its own name."""
     source = _source_of(plan.root, platform.folder, path)
     relative = PurePosixPath(path)
     if Path(path).is_absolute() or ".." in relative.parts:
         relative = PurePosixPath(_BATOCERA_FOLDERS.get(category, "images"), source.name)
-    return _add_medium(platform, source, plan.target / platform.target / relative, used)
+    return _add_medium(platform, source, plan.target / platform.target / relative, used, listings)
 
 
 _PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
@@ -827,7 +880,7 @@ def muos_media(media: dict) -> list:
 
 
 def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, item: dict,
-                converting: bool) -> None:
+                converting: bool, listings: _Listings) -> None:
     """muOS: MUOS/info/catalogue/<system's catalogue>/box|preview/<ROM name>.png, manual/<ROM name>.pdf and the
     description as text/<ROM name>.txt (Merkliste 80); a picture in another format is converted if Pillow is
     there, else counted as left out."""
@@ -839,11 +892,11 @@ def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dic
     for kind, path in muos_media(media):
         source = _source_of(plan.root, platform.folder, path)
         if kind == "manual":
-            _add_medium(platform, source, base / kind / (stem + source.suffix.casefold()), {})
+            _add_medium(platform, source, base / kind / (stem + source.suffix.casefold()), {}, listings)
         elif source.suffix.casefold() == ".png":
-            _add_medium(platform, source, base / kind / (stem + ".png"), {})
+            _add_medium(platform, source, base / kind / (stem + ".png"), {}, listings)
         elif converting:
-            _add_medium(platform, source, base / kind / (stem + ".png"), {}, convert=True)
+            _add_medium(platform, source, base / kind / (stem + ".png"), {}, listings, convert=True)
         else:
             platform.no_png += 1
     description = str(item.get("description") or "").strip()
@@ -858,7 +911,8 @@ def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dic
         plan.texts.append((path, description))
 
 
-def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, converting: bool) -> None:
+def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, converting: bool,
+                      listings: _Listings) -> None:
     """Anbernic's stock Linux: one picture per game, Imgs/<ROM name>.png; a picture in another format is
     converted if Pillow is there, else counted as left out."""
     path = anbernic_picture(media)
@@ -867,21 +921,22 @@ def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, medi
     source = _source_of(plan.root, platform.folder, path)
     target = plan.target / platform.target / "Imgs" / (PurePosixPath(rom).stem + ".png")
     if source.suffix.casefold() == ".png":
-        _add_medium(platform, source, target, {})
+        _add_medium(platform, source, target, {}, listings)
     elif converting:
-        _add_medium(platform, source, target, {}, convert=True)
+        _add_medium(platform, source, target, {}, listings, convert=True)
     else:
         platform.no_png += 1
 
 
-def _esde_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, used: dict) -> None:
+def _esde_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, used: dict,
+                listings: _Listings) -> None:
     """Android with ES-DE: ES-DE/downloaded_media/<system>/<folder>/<ROM name>.<ext>, the first fitting
     category per folder."""
     base = plan.esde / "downloaded_media" / platform.target
     for folder, path in esde_media(media):
         source = _source_of(plan.root, platform.folder, path)
         stem = PurePosixPath(rom).stem
-        _add_medium(platform, source, base / folder / (stem + source.suffix.casefold()), used)
+        _add_medium(platform, source, base / folder / (stem + source.suffix.casefold()), used, listings)
 
 
 @dataclass
@@ -926,6 +981,7 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
 
     total, done = plan.files, 0
     left = TimeLeft(plan.size)
+    made: set[Path] = set()  # folders that are there: asked once, not per file (an SD card answers slowly)
     for platform in plan.platforms:
         source_dir, target_dir = plan.root / platform.folder, plan.target / platform.target
         jobs = [(source_dir / relative, target_dir / destination, False) for relative, destination in platform.copies]
@@ -935,7 +991,9 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                 progress(tr("export.copying", platform=platform.folder, done=done, total=total) + left.text(),
                          done, total)
             try:
-                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.parent not in made:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    made.add(target.parent)
                 if target.exists():
                     target.unlink()  # an older copy: replaced, never written into
                 if convert:

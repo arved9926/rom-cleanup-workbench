@@ -483,11 +483,13 @@ def _standard_folder(name: str) -> str | None:
     return None if system is None else target_name(system, BATOCERA)
 
 
-def select(root: Path, profile: Profile, only_taken: bool = False, progress=None) -> Selection:
+def select(root: Path, profile: Profile, only_taken: bool = False, progress=None,
+           infos: dict | None = None) -> Selection:
     """What the profile takes from the golden copy of the roms folder root (see the module's text).
     only_taken (the export): the folders of platforms the profile does not take are not read at all
     (Merkliste 76); the profile page reads them all, for its numbers per reason. progress(text, done, total)
-    counts the platform folders read (Merkliste 88)."""
+    counts the platform folders read (Merkliste 88). infos: takes the gamelist entries read, per platform
+    folder, so that the export does not read them again (Merkliste 119)."""
     from translations import tr
     from workbench_db import Collection, has_metadata
     from workbench_export import _golden_info, emulator_file, exported_media, foreign_subfolders
@@ -518,6 +520,8 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
         own = sizes[name]
         claimed: set[str] = set()
         entries = _golden_info(golden / name) if golden is not None else []
+        if infos is not None:
+            infos[name] = entries
         year = release_year(name)
         # The .bin of a .cue (and the discs of an .m3u) have entries of their own: they go with the game.
         named = {relative for item in entries for relative in _referenced(golden / name, item["rom"].removeprefix("./"))}

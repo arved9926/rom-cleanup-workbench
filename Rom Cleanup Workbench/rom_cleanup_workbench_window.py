@@ -38,7 +38,7 @@ from workbench_state import (  # noqa: F401  (SETTINGS_PATH and the scope names 
     DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SETTINGS_PATH,
     format_kb, load_confirmed_saves, load_hide_empty, load_last_collection, load_list_sort, load_overview_sort,
     load_scope, save_hide_empty, save_last_collection, save_list_sort, save_overview_sort, save_scope,
-    load_compact, save_compact, folder_line,
+    load_compact, save_compact, load_font_size, save_font_size, folder_line,
 )
 from workbench_state import SCOPES as _SCOPES
 from workbench_state import drives as _drives
@@ -177,8 +177,8 @@ class FolderPanel:
         for widget in (self.entry, self.tree):
             widget.bindtags((str(widget), widget.winfo_class(), "all"))
             widget.bind("<Escape>", lambda _event: self.close())
-            widget.bind("<Control-MouseWheel>", window._on_zoom)
-        self.tree.bind("<Control-MouseWheel>", window._on_zoom)
+            window.bind_zoom(widget)
+        window.bind_zoom(self.tree)
 
         self.paths: dict[str, Path] = {}
         for drive in _drives():
@@ -318,6 +318,91 @@ class _AnalysisReplaced(Exception):
     """A newer analysis has replaced this one."""
 
 
+class _ScrollArea(ttk.Frame):
+    """A form's fields in a part that scrolls (Merkliste 118): inner takes the fields. It is as high as the room
+    there is, so that lists in it still grow; with less room than the fields need, a scroll bar appears. The
+    mouse wheel scrolls it, except over a list or text that scrolls itself; a field that gets the focus (Tab)
+    comes into view. watch() after the last field was made."""
+
+    _SCROLL_THEMSELVES = ("Treeview", "Text", "Listbox", "TScrollbar")
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(self, background=_BLACK, highlightthickness=0, borderwidth=0, yscrollincrement=1)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.inner = ttk.Frame(self.canvas)
+        self._item = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self._job = None
+        self.canvas.bind("<Configure>", self._changed)
+
+    def watch(self) -> None:
+        def descend(widget) -> None:
+            widget.bind("<Configure>", self._changed, add="+")  # a line that wraps anew, another font size
+            if widget.winfo_class() not in self._SCROLL_THEMSELVES:
+                widget.bind("<MouseWheel>", self._wheel)
+                if widget.tk.call("tk", "windowingsystem") == "x11":  # the wheel as buttons 4 and 5
+                    widget.bind("<Button-4>", lambda _event: self._scroll(-1))
+                    widget.bind("<Button-5>", lambda _event: self._scroll(1))
+            widget.bind("<FocusIn>", lambda _event: self.see(widget), add="+")
+            for child in widget.winfo_children():
+                descend(child)
+
+        descend(self.inner)
+        self.canvas.bind("<MouseWheel>", self._wheel)
+        self._fit()
+
+    def _changed(self, _event=None) -> None:
+        if self._job is None:
+            self._job = self.after_idle(self._fit)
+
+    def _fit(self) -> None:
+        self._job = None
+        if not self.winfo_exists():
+            return
+        needed, room = self.inner.winfo_reqheight(), self.canvas.winfo_height()
+        self.canvas.configure(width=self.inner.winfo_reqwidth(), height=needed)  # what it asks for, if there is room
+        if self.canvas.winfo_width() <= 1:
+            return  # not shown yet
+        height = max(needed, room)
+        self.canvas.itemconfigure(self._item, width=self.canvas.winfo_width(), height=height)
+        self.canvas.configure(scrollregion=(0, 0, self.canvas.winfo_width(), height))
+        if needed > room:
+            self.scrollbar.grid(row=0, column=1, sticky="ns", padx=(8, 0))
+        else:
+            self.scrollbar.grid_remove()
+            self.canvas.yview_moveto(0)
+
+    def scrolls(self) -> bool:
+        return bool(self.scrollbar.winfo_manager())
+
+    def _scroll(self, steps: int) -> str:
+        if self.scrolls():
+            self.canvas.yview_scroll(steps * 3 * tkfont.nametofont("TkDefaultFont").metrics("linespace"), "units")
+        return "break"  # a choice field would otherwise change its value under the wheel
+
+    def _wheel(self, event) -> str:
+        return self._scroll(-1 if event.delta > 0 else 1)
+
+    def see(self, widget) -> None:
+        """Scrolls just as far as needed to show widget."""
+        if not self.scrolls():
+            return
+        top = widget.winfo_rooty() - self.inner.winfo_rooty()
+        bottom, room = top + widget.winfo_height(), self.canvas.winfo_height()
+        first = self.canvas.canvasy(0)
+        if top < first or widget.winfo_height() > room:
+            target = top
+        elif bottom > first + room:
+            target = bottom - room
+        else:
+            return
+        self.canvas.yview_moveto(target / max(self.inner.winfo_height(), 1))
+
+
 class SettingsPanel:
     """Edits language, region priority, delete keywords and ZIP or plain file in place of the file list.
 
@@ -333,7 +418,13 @@ class SettingsPanel:
         # A broken file raises ValueError before anything opens.
         self.values, own = settings_for(window.config_file, self.root_folder, self.platform)
         self.own_before = own
-        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        self.frame.columnconfigure(0, weight=1)
+        self.frame.rowconfigure(1, weight=1)
+        heading = ttk.Frame(self.frame)  # stays; the fields below it scroll (Merkliste 118)
+        self.area = _ScrollArea(self.frame)
+        self.area.grid(row=1, column=0, sticky="nsew")
+        frame = self.area.inner
         frame.columnconfigure(0, weight=1, uniform="half")
         frame.columnconfigure(1, weight=1, uniform="half")
         frame.rowconfigure(2, weight=1)
@@ -355,8 +446,7 @@ class SettingsPanel:
                                    foreground=_LIGHT_GRAY)
             scope_hint.grid(row=1, column=1, columnspan=3, sticky="ew", pady=(4, 0))
             scope_hint.bind("<Configure>", lambda event: scope_hint.configure(wraplength=max(event.width, 1)))
-        heading = ttk.Frame(frame)
-        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 20))
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 20))
         # Save and Cancel at the top, so that they stay visible even in a low window.
         ttk.Button(heading, text=tr("settings.cancel"), command=self.close).pack(side="right")
         ttk.Button(heading, text=tr("settings.save"), command=lambda: window.save_settings(self)).pack(side="right", padx=8)
@@ -448,8 +538,9 @@ class SettingsPanel:
         for widget in (language_box, self.regions, new_entry, tags_entry):
             widget.bindtags((str(widget), widget.winfo_class(), "all"))
             widget.bind("<Escape>", lambda _event: self.close())
-            widget.bind("<Control-MouseWheel>", window._on_zoom)
+            window.bind_zoom(widget)
         self.regions.bind("<Control-e>", lambda _event: self.close())
+        self.area.watch()
         new_entry.focus_set()
 
     def language_code(self) -> str:
@@ -942,14 +1033,20 @@ class ProfileForm:
         self.window = window
         self.choosing = None  # the folder choice of a target folder while it is open (Merkliste 112)
         self.old_name = profile.name if profile is not None else None
-        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        self.frame.columnconfigure(0, weight=1)
+        self.frame.rowconfigure(1, weight=1)
+        # The title above and Save and Cancel below stay; the fields between them scroll (Merkliste 118).
+        self.area = _ScrollArea(self.frame)
+        self.area.grid(row=1, column=0, sticky="nsew")
+        frame = self.area.inner
         # Platforms and genres side by side on the left, each as wide as its longest entry; the free room stays
         # on the right (Merkliste 34: on a large screen they stood far apart).
         frame.columnconfigure(4, weight=1)
         frame.rowconfigure(4, weight=1)
         title = tr("profile.form_edit", name=profile.name) if profile is not None else tr("profile.form_new")
-        ttk.Label(frame, text=title, font=window.bold_font, foreground=_CHANGED_TEXT).grid(
-            row=0, column=0, columnspan=5, sticky="w", pady=(0, 10))
+        ttk.Label(self.frame, text=title, font=window.bold_font, foreground=_CHANGED_TEXT).grid(
+            row=0, column=0, sticky="w", pady=(0, 10))
         self.name = tk.StringVar(frame, profile.name if profile is not None else "")
         fields = ttk.Frame(frame)  # before the device's list: made later, the frame would hide it
         fields.grid(row=1, column=0, columnspan=5, sticky="w")
@@ -963,6 +1060,7 @@ class ProfileForm:
         self.size = tk.StringVar(frame, f"{size:g}" if size else "")
         self.stars = tk.StringVar(frame, f"{profile.min_stars:g}" if profile is not None and profile.min_stars else "")
         entries = []
+        label_width = tkfont.nametofont("TkDefaultFont").measure("0" * 44)  # longer ones wrap: the fields stay in view
         for row, (label, widget) in enumerate((
                 ("profile.field.name", ttk.Entry(fields, textvariable=self.name, width=32)),
                 ("profile.field.backend", self.backend))):
@@ -990,10 +1088,10 @@ class ProfileForm:
         wanted = ttk.Frame(fields)
         wanted.grid(row=5, column=1, sticky="w", padx=(12, 0), pady=3)
         self.metadata = {}
-        for name in PROFILE_METADATA:
+        for number, name in enumerate(PROFILE_METADATA):  # in rows of three, so that a narrow window shows all
             self.metadata[name] = tk.BooleanVar(frame, profile is not None and name in profile.metadata)
             check = ttk.Checkbutton(wanted, text=tr(f"profile.metadata.{name}"), variable=self.metadata[name])
-            check.pack(side="left", padx=(0, 10))
+            check.grid(row=number // 3, column=number % 3, sticky="w", padx=(0, 10))
             entries.append(check)
         # Where the export goes (Merkliste 35): empty for Targets; an SD card's ROMs, ES-DE's folder for Android
         self.games_dir = tk.StringVar(frame, (profile.games_dir or "") if profile is not None else "")
@@ -1001,10 +1099,11 @@ class ProfileForm:
         for row, (key, variable, default) in enumerate((
                 ("profile.field.games_dir", self.games_dir, "Targets/…/ROMs"),
                 ("profile.field.esde_dir", self.esde_dir, "Targets/…/ES-DE")), 6):
-            ttk.Label(fields, text=tr(key, default=default)).grid(row=row, column=0, sticky="w", pady=3)
+            ttk.Label(fields, text=tr(key, default=default), wraplength=label_width).grid(
+                row=row, column=0, sticky="w", pady=3)
             place = ttk.Frame(fields)
             place.grid(row=row, column=1, sticky="w", padx=(12, 0), pady=3)
-            entry = ttk.Entry(place, textvariable=variable, width=48)
+            entry = ttk.Entry(place, textvariable=variable, width=44)
             entry.pack(side="left")
             entries.append(entry)
             ttk.Button(place, text=tr("profile.choose_folder"),
@@ -1022,15 +1121,19 @@ class ProfileForm:
                                           tr("profile.field.platforms"))
         items = [(str(number), genre_name(number), str(main) if main else "") for number, main in genre_items()]
         self.genres = self._check_tree(frame, 4, 2, items, {str(number) for number in (profile.genres if profile else [])})
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=5, column=0, columnspan=5, sticky="e", pady=(10, 0))
+        buttons = self.buttons = ttk.Frame(self.frame)
+        buttons.grid(row=2, column=0, sticky="e", pady=(10, 0))
         ttk.Button(buttons, text=tr("profile.save"), command=window.save_profile).pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text=tr("settings.cancel"), command=window.close_profile_form).pack(side="left")
+        for widget in (*entries, self.platforms, self.genres):
+            window.bind_zoom(widget)
+        self.area.watch()
         entries[0].focus_set()
 
     def _check_tree(self, frame, row: int, column: int, items, checked: set, heading: str = ""):
         """A list with a check mark per entry: a click or Space ticks or unticks it."""
-        tree = ttk.Treeview(frame, show="tree", selectmode="browse", height=12)
+        # at least six rows, more with the room there is: the form scrolls only when that does not fit either
+        tree = ttk.Treeview(frame, show="tree", selectmode="browse", height=6)
         tree.grid(row=row, column=column, sticky="nsew", padx=(16, 0) if column else (0, 0))
         font = tkfont.nametofont("TkDefaultFont")
         nested = any(parent for _key, _name, parent in items)
@@ -1149,7 +1252,7 @@ class InfoPanel:
                 text.insert("end", block[1] + "\n")
         text.configure(state="disabled")  # to read, not to type into; the window's keys stay active
         text.bindtags((str(text), "Text", str(window.root), "all"))
-        text.bind("<Control-MouseWheel>", window._on_zoom)
+        window.bind_zoom(text)
 
     def plain_text(self) -> str:
         return self.text.get("1.0", "end").strip()
@@ -1165,10 +1268,15 @@ class EditPanel:
         self.result, self.entry = result, entry
         self.golden = None  # a game of the golden copy (Merkliste 32): (game, the panel it was opened from)
         values = form_values(info)
-        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        self.frame.columnconfigure(0, weight=1)
+        self.frame.rowconfigure(1, weight=1)
+        heading = ttk.Frame(self.frame)  # stays; the fields below it scroll (Merkliste 118)
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        self.area = _ScrollArea(self.frame)
+        self.area.grid(row=1, column=0, sticky="nsew")
+        frame = self.area.inner
         frame.columnconfigure(1, weight=1)
-        heading = ttk.Frame(frame)
-        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
         ttk.Label(heading, text=tr("game.edit.title", name=name or entry.path.name), font=window.bold_font,
                   foreground=_CHANGED_TEXT if name else _KEEP_TEXT).pack(side="left")
         ttk.Button(heading, text=tr("settings.cancel"), command=window.close_edit).pack(side="right", padx=(8, 0))
@@ -1217,7 +1325,8 @@ class EditPanel:
             widget.bind("<Escape>", lambda _event: window.close_edit() or "break")
             widget.bind("<Control-s>", lambda _event: window.save_edit() or "break")
             widget.bind("<Control-S>", lambda _event: window.save_edit() or "break")
-            widget.bind("<Control-MouseWheel>", window._on_zoom)
+            window.bind_zoom(widget)
+        self.area.watch()
         self.first = widgets[0]
 
     def values(self) -> dict:
@@ -1378,7 +1487,7 @@ class OverviewPanel:
         self.tree.bind("<Double-Button-1>", self._open_clicked)
         self.tree.bind("<Return>", lambda _event: self.open() or "break")
         # Ctrl+mouse wheel changes the font size here as in the list (the window's binding is not reached).
-        self.tree.bind("<Control-MouseWheel>", window._on_zoom)
+        window.bind_zoom(self.tree)
         self.tree.bindtags((str(self.tree), self.tree.winfo_class(), str(window.root), "all"))
 
     def visible(self) -> list:
@@ -1768,7 +1877,10 @@ class ReviewWindow:
             self.root = tk.Tk()
         except tk.TclError as error:
             raise RuntimeError(str(error)) from error
+        self.font_size = min(_MAX_FONT_SIZE, max(_MIN_FONT_SIZE, load_font_size(settings_path)
+                                                 or self._usual_font_size()))
         self.root.title("Rom Cleanup Workbench")
+        self._use_icon()
         self.root.geometry("1100x650")
         self.root.minsize(_MIN_WIDTH, _MIN_HEIGHT)
         # An explicit choice at startup takes precedence over the saved state.
@@ -2291,6 +2403,7 @@ class ReviewWindow:
         if size == self.font_size:
             return
         self.font_size = size
+        save_font_size(self.settings_path, size)  # the next start opens with it (Merkliste 115)
         self._apply_font()
         self.bold_font.configure(size=size)
         self.nothing_font.configure(size=size * _NOTHING_TO_DO_SCALE)
@@ -2319,6 +2432,42 @@ class ReviewWindow:
         self.root.update_idletasks()
         needed = min(self.bottom_row.winfo_reqwidth(), self.root.winfo_screenwidth())
         self.root.minsize(max(_MIN_WIDTH, needed), _MIN_HEIGHT)
+
+    def _use_icon(self) -> None:
+        """The program's own icon instead of Tk's feather (Merkliste 117); without the file it stays."""
+        folder = Path(__file__).parent
+        try:
+            if self.root.tk.call("tk", "windowingsystem") == "win32":
+                self.root.iconbitmap(default=str(folder / "icon.ico"))  # all sizes, sharp in the taskbar too
+            else:
+                self._icon = tk.PhotoImage(master=self.root, file=str(folder / "icon.png"))
+                self.root.iconphoto(True, self._icon)
+        except tk.TclError:
+            pass
+
+    def bind_zoom(self, widget) -> None:
+        """Ctrl with the mouse wheel, + and -, and 0 for the usual size (Merkliste 115), on a widget whose own
+        keys or wheel would otherwise act first."""
+        widget.bind("<Control-MouseWheel>", self._on_zoom)
+        if self.root.tk.call("tk", "windowingsystem") == "x11":  # there the wheel may come as buttons 4 and 5
+            widget.bind("<Control-Button-4>", lambda _event: self._zoom(1))
+            widget.bind("<Control-Button-5>", lambda _event: self._zoom(-1))
+        for key, steps in (("plus", 1), ("equal", 1), ("KP_Add", 1), ("minus", -1), ("KP_Subtract", -1)):
+            widget.bind(f"<Control-{key}>", lambda _event, steps=steps: self._zoom(steps))
+        for key in ("<Control-Key-0>", "<Control-KP_0>"):
+            widget.bind(key, lambda _event: self._zoom(self._usual_font_size() - self.font_size))
+
+    def _zoom(self, steps: int) -> str:
+        self.change_font_size(steps)
+        return "break"
+
+    def _usual_font_size(self) -> int:
+        """The size without a choice of the user. Under Linux Tk often takes a 4K screen for one of 96 dpi and
+        everything would be tiny: there it grows with the screen."""
+        if self.root.tk.call("tk", "windowingsystem") != "x11" or self.root.winfo_fpixels("1i") > 110:
+            return _FONT_SIZE
+        factor = self.root.winfo_screenheight() / 1080
+        return min(2 * _FONT_SIZE, round(_FONT_SIZE * factor)) if factor > 1.4 else _FONT_SIZE
 
     def _on_zoom(self, event) -> str:
         self.change_font_size(1 if event.delta > 0 else -1)
@@ -2595,8 +2744,8 @@ class ReviewWindow:
         # With the settings open, Esc only returns to the list.
         self.root.bind("<Escape>", lambda _event: self._on_escape())
         # The list needs its own binding, because its default binding would otherwise scroll first.
-        self.root.bind("<Control-MouseWheel>", self._on_zoom)
-        self.tree.bind("<Control-MouseWheel>", self._on_zoom)
+        self.bind_zoom(self.root)
+        self.bind_zoom(self.tree)
         # The list's default keys would stop on the dividing lines and do not know Shift.
         self.tree.bind("<Up>", lambda _event: self._move_cursor(-1, False))
         self.tree.bind("<Down>", lambda _event: self._move_cursor(1, False))
@@ -2616,7 +2765,7 @@ class ReviewWindow:
         entry.bind("<Shift-Tab>", lambda _event: self.leave_search())
         entry.bind("<Down>", lambda _event: self.leave_search())
         entry.bind("<Escape>", lambda _event: self.leave_search(clear=True))
-        entry.bind("<Control-MouseWheel>", self._on_zoom)
+        self.bind_zoom(entry)
 
     def _choose_scope(self, number: int) -> None:
         """1, 2 and 3 choose a view, like a click on its option."""
