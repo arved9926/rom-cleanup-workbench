@@ -1,6 +1,6 @@
 # Grafiken für das Benutzerhandbuch
 
-Vorschlag vom 2026-12-15 (Merkliste 122). Die Grafiken erstellt der User, abgelegt werden sie in `docs/grafiken`.
+Vorschlag vom 2026-12-15 (Merkliste 122). Alle neun sind geliefert (1344 × 756 Pixel, mit Rahmen) und im deutschen Handbuch eingesetzt. Die Grafiken erstellt der User, abgelegt werden sie in `docs/grafiken`.
 
 **Für alle gleich**
 
