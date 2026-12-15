@@ -68,6 +68,7 @@ _HIDE_EMPTY_KEY = "hide_empty_folders"
 _LIST_SORT_KEY = "list_sort"
 _COMPACT_KEY = "only_game_names"
 _SORT_KEY = "overview_sort"
+_FONT_KEY = "font_size"
 SCOPE_MARKED = "marked"
 SCOPE_REMOVED = "removed"
 SCOPE_ALL_FILES = "all"
@@ -204,6 +205,16 @@ def load_compact(path: Path) -> bool:
 
 def save_compact(path: Path, compact: bool) -> None:
     _save_settings(path, **{_COMPACT_KEY: bool(compact)})
+
+
+def load_font_size(path: Path) -> int | None:
+    """The window's font size chosen last; None without one."""
+    value = _load_settings(path).get(_FONT_KEY)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def save_font_size(path: Path, size: int) -> None:
+    _save_settings(path, **{_FONT_KEY: int(size)})
 
 
 def load_hide_empty(path: Path) -> bool:

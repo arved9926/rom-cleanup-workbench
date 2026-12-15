@@ -4357,6 +4357,23 @@ class ReviewWindowTests(RedundanzTestCase):
         window._on_zoom(down)
         self.assertEqual(window.font_size, 10)
 
+    def test_the_font_size_is_kept_and_the_keys_change_it(self):
+        """Merkliste 115: Ctrl with + and -, Ctrl+0 for the usual size; the next start opens with the size chosen."""
+        from workbench_state import load_font_size
+
+        self.write("Title (USA).bin")
+        window = self.open_window()
+        for widget in (window.root, window.tree, window.search_entry):
+            for key in ("plus", "minus", "KP_Add", "KP_Subtract", "Key-0"):
+                self.assertTrue(widget.bind(f"<Control-{key}>"), key)
+        usual = window.font_size
+        self.assertEqual(window._zoom(4), "break")
+        self.assertEqual(load_font_size(window.settings_path), usual + 4)
+        again = type(window)(window.analyze, window.directory, "all", window.settings_path)
+        self.addCleanup(again.root.destroy)
+        self.assertEqual(again.font_size, usual + 4)
+        self.assertEqual(again.bold_font.cget("size"), usual + 4)
+
     def test_demote_and_promote_move_the_rows(self):
         self.write("Title (USA).bin")
         self.write("Title (Japan).bin")
@@ -13090,6 +13107,35 @@ class ProfilePageTests(GoldenViewTests):
         self.assertIs(window.profile_form, form)
         window.close_profile_form()
 
+    def test_the_form_scrolls_in_a_low_window_and_save_stays_visible(self):
+        """Merkliste 118: without a scroll bar the lower fields and Save could not be reached."""
+        window = self.page()
+        window.root.deiconify()  # only a shown canvas moves what lies in it
+        window.root.geometry("1100x450")
+        window.change_font_size(5)
+        window.new_profile()
+        form, area = window.profile_form, window.profile_form.area
+        for _ in range(3):
+            window.root.update()
+        self.assertTrue(area.scrolls())
+        self.assertLessEqual(form.buttons.winfo_rooty() + form.buttons.winfo_height(),
+                             window.middle.winfo_rooty() + window.middle.winfo_height())
+        self.assertEqual(area.canvas.yview()[0], 0)
+        area._wheel(mock.Mock(delta=-120))
+        self.assertGreater(area.canvas.yview()[0], 0)
+        area.canvas.yview_moveto(0)
+        area.see(form.genres)  # as when Tab reaches it
+        self.assertGreater(area.canvas.yview()[0], 0)
+        window.root.update()
+        self.assertLess(form.genres.winfo_rooty(), area.canvas.winfo_rooty() + area.canvas.winfo_height())
+        window.change_font_size(-100)
+        window.root.geometry("1100x1000")
+        for _ in range(3):
+            window.root.update()
+        self.assertFalse(area.scrolls())  # everything fits: no scroll bar
+        self.assertEqual(area.canvas.yview()[0], 0)
+        window.close_profile_form()
+
     def test_a_new_profile_is_saved_from_its_form_and_the_rows_show_what_it_takes(self):
         import workbench_profiles
 
@@ -14369,6 +14415,24 @@ class ExportFolderTests(TargetProfileTests):
         plan = workbench_export.export_plan(self.roms, profile.backend, self.config, profile=profile, fresh=fresh)
         self.assertIsNone(plan.problem)
         return plan, workbench_export.run_export(plan)
+
+    def test_the_planning_lists_folders_asks_no_single_file_and_says_how_far_it_is(self):
+        """Merkliste 119: 14,521 media of one platform took 100 s on a NAS, without a word."""
+        import workbench_export
+
+        self.export(self.profile())
+        read, said, real = [], [], workbench_export._golden_info
+        with mock.patch.object(workbench_export, "_golden_info",
+                               lambda folder: read.append(folder.name) or real(folder)), \
+                mock.patch.object(workbench_export._Listings, "stat", autospec=True,
+                                  side_effect=workbench_export._Listings.stat) as asked:
+            plan = workbench_export.export_plan(self.roms, "batocera", self.config, profile=self.profile(),
+                                                progress=lambda text, done, total: said.append(text))
+        self.assertEqual(sorted(read), sorted(set(read)))  # each gamelist.xml once
+        self.assertTrue(asked.called)
+        self.assertEqual(plan.files, 0)  # sizes and times from the listing: everything is there already
+        self.assertTrue([text for text in said if text.startswith("Checking the media: ")])
+        self.assertTrue([text for text in said if text.startswith("Checking the target: ")])
 
     def test_the_folders_are_stored_and_checked(self):
         import workbench_profiles
