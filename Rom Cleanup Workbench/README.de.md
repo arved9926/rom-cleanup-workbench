@@ -18,11 +18,11 @@ Findet doppelte ROM-Dateien in einem Verzeichnis anhand des Spielnamens und legt
 Für Windows und Linux gibt es fertige Pakete; Python musst du dafür nicht installieren.
 Das Programm spricht Englisch, Deutsch, Italienisch, Spanisch, Französisch und Japanisch (siehe [Sprache](#sprache)).
 
-**Wichtig:** Das Programm liest deine Sammlung nur; was es schreibt, landet im Game-Repository daneben (Datenbank, Golden Copy). Zusammenführen (`j`), Umbenennen (`F2`) und Vereinheitlichen (`v`) werden nur geplant und erst in der Golden Copy ausgeführt; Das Ergänzen aus anderen Sammlungen merkt sich Informationen und Medien in der Datenbank. Der Export (`b`) liest die Golden Copy. In die Sammlung schreibt das Programm nichts.
+**Wichtig:** Das Programm liest deine Sammlung nur; was es schreibt, landet im Game-Repository daneben (Datenbank, Golden Copy). Zusammenführen (`j`), Umbenennen (`F2`) und Vereinheitlichen (`v`) werden nur geplant und erst in der Golden Copy ausgeführt; das Ergänzen aus anderen Sammlungen merkt sich Informationen und Medien in der Datenbank. Der Export (`b`) liest die Golden Copy. In die Sammlung schreibt das Programm nichts.
 
 ## Installation
 
-Das Programm gibt es als fertiges Paket für Windows und Linux. Alles Nötige ist darin; Python oder andere Programme musst du nicht installieren, und ein GitHub-Konto brauchst du nicht. Die Pakete stehen auf der [Seite der Releases](https://github.com/arved9926/rom-cleanup-workbench/releases) beim neuesten Release unter **Assets**. `<Version>` steht hier für seine Nummer, etwa `0.4`.
+Das Programm gibt es als fertiges Paket für Windows und Linux. Alles Nötige ist darin; Python oder andere Programme musst du nicht installieren, und ein GitHub-Konto brauchst du nicht. Die Pakete stehen auf der [Seite der Releases](https://github.com/arved9926/rom-cleanup-workbench/releases) beim neuesten Release unter **Assets**. `<Version>` steht hier für seine Nummer, etwa `0.41`.
 
 ### Windows
 
