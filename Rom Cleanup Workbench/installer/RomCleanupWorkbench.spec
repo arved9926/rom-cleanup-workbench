@@ -18,6 +18,7 @@ a = Analysis(
     # the terminal version and the tests stay out (the window does not need Textual)
     excludes=["rom_cleanup_workbench_tui", "textual", "rich", "test_rom_cleanup_workbench", "run_tests",
               "make_tutorial_collection"],
+    datas=[(str(program / "icon.ico"), ".")],  # the window's icon (Merkliste 117)
     noarchive=False,
 )
 pyz = PYZ(a.pure)
@@ -28,6 +29,7 @@ exe = EXE(
     exclude_binaries=True,
     name="RomCleanupWorkbench",
     console=False,
+    icon=str(program / "icon.ico"),
     upx=False,  # packed exes trip virus scanners more often
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="RomCleanupWorkbench", upx=False)

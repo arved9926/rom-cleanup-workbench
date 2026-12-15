@@ -22,6 +22,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
 OutputBaseFilename=RomCleanupWorkbench-{#AppVersion}-Setup
 UninstallDisplayName=Rom Cleanup Workbench
+SetupIconFile=..\icon.ico
 UninstallDisplayIcon={app}\RomCleanupWorkbench.exe
 Compression=lzma2
 SolidCompression=yes

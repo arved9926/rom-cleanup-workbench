@@ -19,7 +19,7 @@ a = Analysis(
         "workbench_platforms", "workbench_enrich", "workbench_distribute", "workbench_extension_table",
         "workbench_extensions", "workbench_keys", "workbench_state", "translations", "PIL.Image",
     ] + collect_submodules("textual") + collect_submodules("rich"),
-    datas=collect_data_files("textual"),
+    datas=collect_data_files("textual") + [(str(program / "icon.png"), ".")],
     excludes=["test_rom_cleanup_workbench", "run_tests", "make_tutorial_collection"],
     noarchive=False,
 )

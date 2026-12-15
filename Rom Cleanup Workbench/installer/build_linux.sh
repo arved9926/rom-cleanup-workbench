@@ -35,19 +35,8 @@ mkdir -p "$work" "$dist" "$output"
 "$python" -m PyInstaller --noconfirm --clean --distpath "$dist" --workpath "$work/pyinstaller" \
     "$here/$name-linux.spec"
 
-# the icon: drawn here, so that no picture has to lie in the repository
-"$python" - "$work/$name.png" <<'EOF'
-import sys
-from PIL import Image, ImageDraw, ImageFont
-
-size = 256
-icon = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-draw = ImageDraw.Draw(icon)
-draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=40, fill=(30, 132, 58, 255))
-font = ImageFont.load_default(size=96)
-draw.text((size / 2, size / 2), "RCW", font=font, fill="white", anchor="mm")
-icon.save(sys.argv[1])
-EOF
+# the icon (drawn by make_icon.py, Merkliste 117)
+cp "$here/../icon.png" "$work/$name.png"
 
 desktop="[Desktop Entry]
 Type=Application
