@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -130,9 +131,13 @@ class GoldenPlan:
             lines.append(tr("golden.keep_media", count=len(self.to_keep), folder=DONOR_MEDIA_FOLDER))
         if self.free is not None:
             lines.append(tr("golden.space", needed=megabytes(self.needed), free=megabytes(self.free)))
-        shown = [f"{folder} → {target}" if folder != target else folder for folder, target in self.platforms]
-        if shown:
-            lines.append(tr("golden.platforms", platforms=", ".join(shown)))
+        changes = Counter(path.split("/", 1)[0] for path in [*(job.path for job in self.jobs), *self.deletions])
+        if changes:  # only where something changes, with how many files (Merkliste 140)
+            lines.append(tr("golden.platforms", platforms=", ".join(
+                f"{_shown_key(name)} ({count})" for name, count in sorted(changes.items(), key=lambda item: item[0].casefold()))))
+        current = {target.split("/", 1)[0] for _folder, target in self.platforms} - changes.keys()
+        if current:
+            lines.append(tr("golden.platforms_current", count=len(current)))
         if self.skipped:
             lines.append(tr("golden.foreign", count=len(self.skipped), example=self.skipped[0][0]))
         if self.missing:
@@ -826,6 +831,7 @@ def new_media(root: Path, quick: bool = False) -> list[tuple]:
             name, _, rest = path.partition("/")
             own.setdefault(name, {})[rest] = listed
         names = _changed_folders(golden, collection) if quick else sorted(own)
+        roms = _SourceRoms(root)
         infos: dict[str, dict] = {}
         for name, found in sorted(_walk_golden(golden, [name for name in names if name in own]).items()):
             known = {rest.casefold() for rest in own[name]}
@@ -841,9 +847,9 @@ def new_media(root: Path, quick: bool = False) -> list[tuple]:
             have: dict[tuple, set] = {}
             for relative, category, path, _stamp_of in media.assigned + media.equivalent:
                 folder, source = own[name].get(relative, ("", ""))[:2]
-                if path.casefold() in known or not source.startswith(folder + "/") or not folder:
+                rom = roms.rom(folder, source)
+                if path.casefold() in known or rom is None:
                     continue
-                rom = source[len(folder) + 1:]
                 if folder not in infos:
                     infos[folder] = collection.game_info(folder)
                 ours = infos[folder].get(rom) or {}
@@ -918,6 +924,7 @@ def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
     counted: set[tuple] = set()  # (platform folder, rom)
     with Collection(root) as collection:
         files = collection.golden_files()
+        roms = _SourceRoms(root)
         infos: dict[str, dict] = {}
         for name in folders:
             entries = _read_entries(golden / name / "gamelist.xml")
@@ -929,10 +936,10 @@ def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
                     listed = files.get(f"{name}/{relative}")
                     if listed is None or listed[1] == GAMELIST:
                         continue  # not a file of ours (or the scraper's own): nothing to join it to
-                    folder, source = listed[0], listed[1]
-                    if not source.startswith(folder + "/"):
+                    folder = listed[0]
+                    rom = roms.rom(folder, listed[1])
+                    if rom is None:
                         continue
-                    rom = source[len(folder) + 1:]
                     if folder not in infos:
                         infos[folder] = collection.game_info(folder)
                     ours = infos[folder].get(rom) or {}
@@ -1218,6 +1225,31 @@ def _source_key(root: Path, source: Path) -> str:
     return text
 
 
+class _SourceRoms:
+    """_source_key's way back: the game's file in its platform folder, as the database names it. The files of an
+    included collection are kept with their whole path, those of a mixed folder with the real folder's
+    (Merkliste 139)."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self._bases: dict[str, str] = {}
+
+    def rom(self, folder: str | None, source: str) -> str | None:
+        """None if the file does not lie in that folder. Needs the collections known (inside Collection(root))."""
+        from workbench_db import folder_path
+
+        if not folder or not source:
+            return None
+        if source.startswith(folder + "/"):
+            return source[len(folder) + 1:]
+        if folder not in self._bases:
+            self._bases[folder] = _source_key(self.root, Path(str(folder_path(self.root, folder))))
+        base = self._bases[folder]
+        if os.path.normcase(source[:len(base)]) == os.path.normcase(base) and source[len(base):len(base) + 1] in ("/", "\\"):
+            return source[len(base) + 1:].replace(os.sep, "/")
+        return None
+
+
 def _same_stamp(source: Path, target: Path) -> bool:
     """copy2 keeps the time: the same size and, to two seconds, the same time is the same file."""
     first, second = _stamp(source), _stamp(target)
@@ -1420,11 +1452,14 @@ class GoldenGame:
     reason: str | None = None  # why the chosen profile leaves it out
     locked: bool = False  # locked by hand: no export takes it (Merkliste 29)
     edited: set = field(default_factory=set)  # its fields changed by hand (e), marked ✎ (Merkliste 32)
+    rom: str | None = None  # its name in the source folder, where source is a whole path (included collection)
 
     @property
     def source_rom(self) -> str:
         """Its file's name in the folder of the collection it came from, as the database keeps its information
         there ("057 Contra (USA).nes", "Featured Games/x.sfc" stays "x.sfc" in sfc/Featured Games)."""
+        if self.rom is not None:
+            return self.rom
         prefix = f"{self.source_folder}/"
         return self.source[len(prefix):] if self.source.startswith(prefix) else PurePosixPath(self.source).name
 
@@ -1554,6 +1589,7 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
     names = sorted({path.split("/", 1)[0] for path in files}, key=str.casefold)
     if golden is None or not names:
         return GoldenPage(title, "", [("note", tr("golden.view.none", platform=platform))], None)
+    source_roms = _SourceRoms(root)
     blocks: list = []
     games: list = []
     left_out = {}  # (golden folder, file) -> why the profile does not take it
@@ -1603,6 +1639,7 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
             info, game_media = (entries or {}).get(relative, ({}, {}))
             game = GoldenGame(name, relative, source_folder, source, file_size or 0, info, game_media,
                               left_out.get((name, relative)), path in locked)
+            game.rom = source_roms.rom(source_folder, source)
             game.edited = set(edited.get(source_folder, {}).get(game.source_rom, set()))
             games.append(game)
     subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)

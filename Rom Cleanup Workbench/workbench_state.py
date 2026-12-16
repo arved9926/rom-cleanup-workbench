@@ -94,6 +94,14 @@ def format_kb(size: int | None) -> str:
     return f"{number} {tr('unit.kb')}"
 
 
+def scan_share(number: int, count: int, done: int, total: int) -> tuple[float, int]:
+    """The bar of a scan (value, maximum): it counts the platforms and moves on within one by its files, so that
+    it runs through once (Merkliste 137). A scan of one platform counts that one's files."""
+    if count <= 1:
+        return done, max(total, 1)
+    return number - 1 + min(done / max(total, 1), 1), count
+
+
 def format_mb(size: int) -> str:
     """Megabytes, below one the kilobytes, with the language's thousands separator: 420,573 MB reads like a
     fraction in German (Merkliste 124)."""
