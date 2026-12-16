@@ -3334,7 +3334,7 @@ class ReviewWindow:
             self.status.set(tr("game.edit.saved", count=len(changed)) if changed else tr("game.edit.unchanged"))
             return
         try:
-            changed = edit_game(panel.entry.path.parent, panel.entry.path.name, panel.values())
+            changed = edit_game(self.directory, panel.entry.path, panel.values())
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("game.edit.error_title"), str(error), parent=self.root)
             return

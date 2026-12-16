@@ -1651,6 +1651,22 @@ class Collection:
             "SELECT folder FROM platforms WHERE merge_into = ?", (head,))), key=str.casefold)
         return [head, *sources]
 
+    def place_of(self, directory: Path, path: Path) -> tuple[str, str]:
+        """(folder, name) under which the database knows a file of the platform opened as directory: the folder
+        of the planned merge it belongs to and its name there, "F/Game.gbc" in a folder of letters (Merkliste
+        149). A file no scan has seen: its own folder and name."""
+        places = []
+        for folder in self.members(self.key(directory)):
+            base = folder_path(self.root, folder)
+            name = _name_in(base, path)
+            if name is not None and self._db.execute(
+                    "SELECT 1 FROM files f JOIN platforms p ON p.id = f.platform_id WHERE p.folder = ? AND f.name = ?",
+                    (folder, name)).fetchone():
+                places.append((len(Path(base).parts), folder, name))
+        if places:
+            return max(places)[1:]  # the nearest folder
+        return self.key(path.parent), path.name
+
     def golden_name(self, folder: str) -> str | None:
         """The folder's name in the golden copy as planned with F2; None: by its system or its own name."""
         row = self._db.execute("SELECT golden_name FROM platforms WHERE folder = ?", (folder,)).fetchone()
@@ -1825,6 +1841,14 @@ def folder_path(root: Path, key: str) -> Path:
         if base is not None:
             return base / folder
     return Path(root) / key  # an unknown collection: a key that is no folder, so nothing is found there
+
+
+def _name_in(directory: Path, path: Path) -> str | None:
+    """A file's name within a platform folder, with "/" in a folder of letters; None if it is not below it."""
+    try:
+        return path.relative_to(Path(directory)).as_posix()
+    except ValueError:
+        return None
 
 
 def _path(directory) -> Path:
@@ -2264,8 +2288,8 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
     apply_played(results, info, config.prefer_played)
     for directory, _facts in parts:  # each folder only its own: a same name in the other folder may differ
         collection.update_checksums(collection.key(directory), {
-            entry.path.name: entry._sha256 for result in results for entry in result.keep + result.marked
-            if entry.path.parent == directory and not entry.is_zip and entry._sha256})
+            name: entry._sha256 for result in results for entry in result.keep + result.marked
+            if not entry.is_zip and entry._sha256 and (name := _name_in(directory, entry.path)) is not None})
     collection.save_summary(folders[0], *summary_of(results, members_points(collection, folders)),
                             key=members_summary_key(collection, folders, config))
     for directory, facts in parts:
@@ -2330,8 +2354,8 @@ def members_summary_key(collection: "Collection", folders: list[str], config: Co
 
 
 def _apply_moves(collection: "Collection", name: str, facts: list[FileFacts], results: list[GroupResult],
-                 config: Config, directory: Path | None = None) -> None:
-    """Applies the remembered k and x of the folder name (only to its own files, given its directory);
+                 config: Config, directory: Path) -> None:
+    """Applies the remembered k and x of the folder name in directory (only to its own files);
     a move of a file that changed since is forgotten."""
     from rom_cleanup_workbench import Review
 
@@ -2342,14 +2366,15 @@ def _apply_moves(collection: "Collection", name: str, facts: list[FileFacts], re
     review = Review(results, config)
     for result in results:
         for entry in list(result.keep + result.marked):
-            if directory is not None and entry.path.parent != directory:
+            rom = _name_in(directory, entry.path)
+            if rom not in stamps:
                 continue
-            move = moves.pop(entry.path.name, None)
+            move = moves.pop(rom, None)
             if move is None:
                 continue
             size, mtime, decision = move
-            if stamps.get(entry.path.name) != (size, mtime):
-                collection.save_move(name, entry.path.name, None, None, None)
+            if stamps[rom] != (size, mtime):
+                collection.save_move(name, rom, None, None, None)
             elif decision == "keep" and entry in result.marked:
                 review.promote(result, entry)
             elif decision == "kept":  # kept by hand and carried out by a cleanup: stays kept
@@ -2375,7 +2400,7 @@ def record_move(root: Path, directory: Path, entry, kept: bool) -> None:
     else:  # back where it was: a file kept by hand since a cleanup is kept again
         decision = "kept" if kept and entry.kept_by_hand else None
     with Collection(root) as collection:  # the file's own folder: in a planned merge, not always directory
-        collection.save_move(collection.key(entry.path.parent), entry.path.name, size, mtime, decision)
+        collection.save_move(*collection.place_of(directory, entry.path), size, mtime, decision)
 
 
 def is_played(info: dict | None) -> bool:
@@ -3596,9 +3621,9 @@ def toggle_no_game(directory: Path, roms: list) -> bool | None:
     root = root_of(directory)
     if root is None or not roms:
         return None
-    places = [(folder_key(root, rom.parent), rom.name) if isinstance(rom, Path) else (folder_key(root, directory), rom)
-              for rom in roms]
     with Collection(root) as collection:
+        places = [collection.place_of(directory, rom) if isinstance(rom, Path) else (collection.key(directory), rom)
+                  for rom in roms]
         infos = {folder: collection.game_info(folder) for folder in {folder for folder, _rom in places}}
         no_game = not all(infos[folder].get(rom, {}).get("kind") == "no_game" for folder, rom in places)
         for folder, rom in places:
@@ -3669,8 +3694,9 @@ def platform_row(root: Path, folder: str, config: Config) -> OverviewRow:
         return _overview_row(collection, folder_path(root, folder), config)
 
 
-def edit_game(directory: Path, rom: str, form: dict) -> list[str]:
-    """Saves a filled-in edit form for a ROM; ValueError if a value is wrong. Returns the changed columns."""
+def edit_game(directory: Path, rom, form: dict) -> list[str]:
+    """Saves a filled-in edit form for a ROM; ValueError if a value is wrong. Returns the changed columns.
+    rom: a name in directory, or a path: then its own folder counts (a planned merge has several)."""
     from workbench_view import parse_form
 
     directory = _path(directory)
@@ -3681,7 +3707,9 @@ def edit_game(directory: Path, rom: str, form: dict) -> list[str]:
         raise ValueError(tr("game.only_collection"))
     values = parse_form(form)
     with Collection(root) as collection:
-        return collection.save_edits(collection.key(directory), rom, values)
+        folder, name = (collection.place_of(directory, rom) if isinstance(rom, Path)
+                        else (collection.key(directory), rom))
+        return collection.save_edits(folder, name, values)
 
 
 def gamelist_path(directory: Path) -> Path:

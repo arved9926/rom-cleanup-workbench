@@ -11535,6 +11535,44 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertIn("<video>./Media/race.mp4</video>", text)
         self.assertIn("<desc>Racing.</desc>", text)
 
+    def test_a_choice_by_hand_for_a_file_in_a_letter_folder_stays(self):
+        """Merkliste 149: k, x, n and e went to a folder "gbc/GBC official/F", which no platform is."""
+        import workbench_db
+        from rom_cleanup_workbench import Review
+
+        self.letter_folder("F1 (USA).gbc", ["F1 (Brazil).gbc"])
+        gbc = self.roms / "gbc"
+        letters = gbc / "GBC official"
+
+        def opened():
+            return workbench_db.open_platform(self.roms, gbc, self.config)
+
+        def entry_of(results, name, kept):
+            return next((result, entry) for result in results
+                        for entry in (result.keep if kept else result.marked) if entry.path.name == name)
+
+        for name, kept in (("F1 (Brazil).gbc", False), ("Zelda (USA).gbc", True)):  # k, then x
+            with self.subTest(name=name):
+                results = opened()
+                review = Review(results, self.config, directory=gbc, collection_root=self.roms)
+                (review.demote if kept else review.promote)(*entry_of(results, name, kept))
+                entry_of(opened(), name, not kept)  # still there after opening again
+                results = opened()
+                review = Review(results, self.config, directory=gbc, collection_root=self.roms)
+                (review.promote if kept else review.demote)(*entry_of(results, name, not kept))
+                entry_of(opened(), name, kept)  # and taken back
+
+        race, zelda = letters / "F" / "F1 (Brazil).gbc", letters / "Z" / "Zelda (USA).gbc"
+        self.assertTrue(workbench_db.edit_game(gbc, race, {"name": "Formula One"}))
+        self.assertTrue(workbench_db.toggle_no_game(gbc, [zelda]))
+        info = workbench_db.load_game_info(gbc)
+        self.assertEqual(workbench_db.info_of(info, race)["name"], "Formula One")
+        self.assertEqual(workbench_db.info_of(info, zelda)["kind"], "no_game")
+        self.assertFalse(workbench_db.toggle_no_game(gbc, [zelda]))
+        with workbench_db.Collection(self.roms) as collection:
+            folders = [row[0] for row in collection._db.execute("SELECT folder FROM platforms")]
+        self.assertFalse([folder for folder in folders if folder.endswith(("/F", "/Z"))])
+
     def test_the_kept_file_in_a_letter_folder_gets_the_media(self):
         text = self.letter_folder(None, ["F1 (Brazil).gbc", "F1 (USA).gbc"])
         self.assertIn("<path>./F1 (USA).gbc</path>", text)
