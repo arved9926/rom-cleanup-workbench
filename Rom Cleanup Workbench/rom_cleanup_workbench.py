@@ -72,7 +72,12 @@ _AMPERSANDS_RE = re.compile("&+")  # "&&" = "&"
 _VERSUS_RE = re.compile(r"\b(?:versus|vs)\b\.?")
 # A number in front of the name, such as the "057" of a numbered collection, is no part of it:
 # "057 Robocop", "057 - Robocop", "057. Robocop" = "Robocop". Not in "4 in 1", which names the game.
-_LEADING_NUMBER_RE = re.compile(r"^\d+\.?\s+(?!in\s*\d)(?=\S)")
+# Two digits and more may stand without a space: "003.Aero Blasters" (R36Ultra pcengine/Featured Games), but not
+# before an extension: "1942.zip.cfg" and "005.state.auto" are files of the games 1942 and 005.
+_POINT_NUMBER = (r"\d{2,}\.(?=[^\W\d_])(?!(?i:zip|rar|chd|cue|bin|iso|img|ccd|sub|gdi|m3u|pbp|state\d*|srm|sav|nv|hi|fs|"
+                 r"cfg|eep|rtc|mcr|mcd|nes|fds|sfc|smc|gb|gbc|gba|nds|z64|n64|v64|md|gen|smd|sms|gg|pce|sgx|lnx|ngc|ngp|"
+                 r"ws|wsc|col|rom|txt|xml|png|jpg|mp4)(?:\.|$))")
+_LEADING_NUMBER_RE = re.compile(r"^(?:\d+\.?\s+(?!in\s*\d)(?=\S)|" + _POINT_NUMBER + ")")
 _THE_RE = re.compile(r"^the\s+|(?:,\s*|\s+)the,?$")
 # In the game name only the form v1.1 counts, so that "Title V2" stays a title of its own.
 _NAME_VERSION_RE = re.compile(r"[\s_-]+(v\d+(?:\.\d+)+)$", re.IGNORECASE)
@@ -140,8 +145,10 @@ def game_key(game: str) -> str:
     return key.replace(" ", "") or normalize(game)
 
 
-# The same number in the file name, with what separates it from the name: "073 ", "073 - ", "073_".
-_FILE_NUMBER_RE = re.compile(r"^\d+\.?[\s_-]+")
+# The same number with what separates it from the name: "073 ", "073 - ", "073_", "073.". In a game's name or title,
+# and in a file name, where "720.nv" and "005.state.auto" are a number and an extension.
+_GAME_NUMBER_RE = re.compile(r"^(?:\d+\.?[\s_-]+|" + _POINT_NUMBER + ")")
+_FILE_NUMBER_RE = re.compile(r"^(?:\d+\.?[\s_-]+|" + _POINT_NUMBER + r"(?!\w+$))")
 # Files that name other files in their content: renaming those files would break them.
 _INDEX_SUFFIXES = {".cue", ".gdi", ".m3u", ".mds", ".toc", ".ccd"}
 
@@ -176,7 +183,7 @@ def game_title(entry: "Entry", group: list["Entry"] | None = None) -> str:
     group: all files of the game, to tell a list number from a number of the title (list_numbered).
     """
     if any(other is entry for other in list_numbered(group if group is not None else [entry])):
-        return _FILE_NUMBER_RE.sub("", entry.game, count=1)
+        return _GAME_NUMBER_RE.sub("", entry.game, count=1)
     return entry.game
 
 
@@ -1312,7 +1319,7 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
             entry.precedence = (precedence or {}).get(directory, 0)
             if directory in unnumbered:  # only numbers of the list's width: "3-D WorldRunner" keeps its 3
                 width = unnumbered[directory] if isinstance(unnumbered, dict) else None
-                match = _FILE_NUMBER_RE.match(entry.game)
+                match = _GAME_NUMBER_RE.match(entry.game)
                 if match and (width is None or len(match.group().strip(" ._-")) == width):
                     entry.game = entry.game[match.end():] or entry.game
             first = seen.setdefault(PurePosixPath(item.name).name.casefold(), (directory, item))

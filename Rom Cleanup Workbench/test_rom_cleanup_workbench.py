@@ -11464,6 +11464,141 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertEqual(sorted(path.name for path in golden.iterdir() if path.suffix == ".nes"),
                          ["210 Captain Saver.nes", "Contra (USA).nes"])
 
+    @mock.patch("workbench_golden.LIST_MINIMUM", 3)
+    def test_a_cue_of_a_numbered_list_names_its_renamed_files(self):
+        """"001 Game 1.cue" became Game 1.cue, but still named "001 Game 1.bin": the game did not start."""
+        import workbench_db
+        import workbench_golden
+        from workbench_numbers import keep_folder_numbers
+
+        (self.roms / "psx").mkdir()
+        for number in range(1, 5):
+            self.write("psx", f"{number:03d} Game {number} (USA).cue",
+                       f'FILE "{number:03d} Game {number} (USA).bin" BINARY\n'.encode())
+            self.write("psx", f"{number:03d} Game {number} (USA).bin", b"disc%d" % number)
+        workbench_db.scan_all(self.roms)
+        golden = self.repository.folder / "Golden Copy" / "psx"
+
+        def build():
+            outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+            self.assertEqual(outcome.errors, [])
+            for cue in golden.glob("*.cue"):
+                self.assertIn(f'FILE "{cue.stem}.bin"', cue.read_text(encoding="utf-8"))
+                self.assertTrue(cue.with_suffix(".bin").is_file())
+            return sorted(path.name for path in golden.glob("*.cue"))
+
+        self.assertEqual(build(), [f"Game {number} (USA).cue" for number in range(1, 5)])
+        keep_folder_numbers(self.roms, "psx", True)
+        self.assertEqual(build(), [f"{number:03d} Game {number} (USA).cue" for number in range(1, 5)])
+        keep_folder_numbers(self.roms, "psx", False)
+        self.assertEqual(build(), [f"Game {number} (USA).cue" for number in range(1, 5)])
+
+    def numbered_list(self):
+        """pcengine with Featured Games numbered "003.Title" as on R36Ultra; returns build() -> the names there."""
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "pcengine" / "Featured Games").mkdir(parents=True)
+        self.write("pcengine", "Aero Blasters (USA).pce", b"own aero")
+        self.write("pcengine", "Zipang (Japan).pce", b"zipang")
+        for number, name in enumerate(("Violent Soldier (J)", "Aero Blasters (J)", "Aero Blasters (U)", "Klax (U)"), 1):
+            self.write("pcengine", f"Featured Games/{number:03d}.{name}.pce",
+                       b"own aero" if name == "Aero Blasters (U)" else name.encode())
+        (self.roms / "pcengine" / "Featured Games" / "gamelist.xml").write_text(
+            "<gameList><game><path>./004.Klax (U).pce</path><name>004.Klax (U)</name></game></gameList>",
+            encoding="utf-8")
+        workbench_db.integrate_subfolder(self.roms, "pcengine/Featured Games")
+        golden = self.repository.folder / "Golden Copy" / "pcengine"
+
+        def build():
+            outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+            self.assertEqual(outcome.errors, [])
+            return sorted(path.name for path in golden.iterdir() if path.suffix == ".pce")
+        return build
+
+    def golden_game(self, start):
+        import workbench_golden
+
+        return next(game for game in workbench_golden.golden_page(self.roms, "pcengine").games
+                    if start in game.file)
+
+    @mock.patch("workbench_golden.LIST_MINIMUM", 3)
+    def test_a_list_number_with_a_point_goes_and_makes_no_double(self):
+        """R36Ultra pcengine/Featured Games: "003.Aero Blasters (U).pce" was a game of its own, 30 games twice,
+        and named "003.Aero Blasters (U).Aero Blasters (U).pce"."""
+        self.assertEqual(self.numbered_list()(), ["Aero Blasters (USA).pce", "Klax (U).pce",
+                                                  "Violent Soldier (J).pce", "Zipang (Japan).pce"])
+        from workbench_golden import list_number_width, numbered_renames
+        self.assertIsNone(list_number_width(["001.A.pce", "001.B.pce", "002.C.pce", "003.D.pce"]))  # 001 twice
+        self.assertEqual(numbered_renames(["005.state.auto", "005.chd", "006.Klax.pce"],
+                                          {"005.chd": "Speed", "006.Klax.pce": "Klax"}),
+                         {"005.state.auto": "Speed.state.auto", "005.chd": "Speed.chd"})
+        for name in ("1942.zip.cfg", "005.state.auto", "720.nv", "1942.zip"):  # a number and extensions
+            self.assertIsNone(rf._FILE_NUMBER_RE.match(name), name)
+        self.assertNotEqual(rf.game_key("1942.zip"), rf.game_key("1943.zip"))  # the games of 1942.zip.cfg
+
+    @mock.patch("workbench_golden.LIST_MINIMUM", 3)
+    def test_kept_list_numbers_belong_to_the_game(self):
+        """Merkliste 146: the version the rules keep gets the number, whichever folder it comes from."""
+        import workbench_db
+        from workbench_numbers import keep_folder_numbers, keep_game_number, number_choice
+
+        build = self.numbered_list()
+        before = CollectionSnapshot(self.roms)
+        plain = build()
+        choice = number_choice(self.roms, self.golden_game("Aero"), self.config)
+        self.assertEqual((choice.folder, choice.kept, choice.folder_kept, choice.count),
+                         ("pcengine/Featured Games", False, False, 3))
+        self.assertIsNone(number_choice(self.roms, self.golden_game("Zipang"), self.config))
+        row = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}["pcengine"]
+        self.assertEqual(row.golden, "current")
+        keep_folder_numbers(self.roms, choice.folder, True)
+        row = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}["pcengine"]
+        self.assertEqual(row.golden, "outdated")
+        names = build()
+        self.assertEqual(names, ["001.Violent Soldier (J).pce", "003.Aero Blasters (USA).pce", "004.Klax (U).pce",
+                                 "Zipang (Japan).pce"])  # the own version fills the place, no game twice
+        text = (self.repository.folder / "Golden Copy" / "pcengine" / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertIn("<name>004.Klax (U)</name>", text)
+        self.assertIn("<name>003.Aero Blasters", text)
+        self.assertEqual(build(), names)  # stays so
+        choice = number_choice(self.roms, self.golden_game("Aero"), self.config)
+        self.assertEqual((choice.kept, choice.folder_kept), (True, True))
+        keep_game_number(self.roms, choice, False)  # this one without
+        self.assertEqual(build(), ["001.Violent Soldier (J).pce", "004.Klax (U).pce", "Aero Blasters (USA).pce",
+                                   "Zipang (Japan).pce"])
+        keep_folder_numbers(self.roms, "pcengine/Featured Games", False)
+        self.assertEqual(build(), plain)
+        keep_game_number(self.roms, number_choice(self.roms, self.golden_game("Klax"), self.config), True)
+        self.assertEqual(build(), ["004.Klax (U).pce", "Aero Blasters (USA).pce", "Violent Soldier (J).pce",
+                                   "Zipang (Japan).pce"])
+        keep_game_number(self.roms, number_choice(self.roms, self.golden_game("Klax"), self.config), False)
+        self.assertEqual(build(), plain)
+        assert_collection_unchanged(self, before)
+
+    @mock.patch("workbench_golden.LIST_MINIMUM", 3)
+    def test_the_number_key_in_the_window(self):
+        build = self.numbered_list()
+        build()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.open_golden()
+        window.golden_panel.tree.selection_set("pcengine")
+        window.golden_panel.open()
+        panel = window.info_panel
+        panel.tree.selection_set("pcengine/Klax (U).pce")
+        with mock.patch.object(window, "ask", return_value="folder") as ask:
+            panel.number()
+        self.assertIn("(3 games with a number)", ask.call_args.args[2])
+        self.assertIn("have their list numbers from the next F12 on", window.status.get())
+        self.assertIn("004.Klax (U).pce", build())
+        game = panel.games["pcengine/Zipang (Japan).pce"]
+        with mock.patch.object(panel, "selected", return_value=game):
+            panel.number()
+        self.assertIn("no file of this game has a list number", window.status.get())
+        from workbench_golden import golden_game_blocks
+        self.assertIn(("note", "e edits the information."), golden_game_blocks(game)[2])  # Merkliste 145
+
     def test_a_subfolder_of_a_merged_platform_names_its_platform(self):
         """Merkliste 49: sfc goes into snes; sfc/Featured Games and snes/Featured Games both stand under snes."""
         import workbench_db
@@ -14098,6 +14233,42 @@ class GoldenPageLookTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertIs(app.screen, page)
             self.assertEqual(len(table.rows), 5)
+
+
+class NumberTerminalTests(OverviewTerminalBase):
+
+    async def test_the_number_key_in_the_terminal(self):
+        """Merkliste 146."""
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "nes" / "057 - Robocop (USA).nes").write_bytes(b"robocop")
+        workbench_db.overview(self.roms, self.config)
+        build = lambda: workbench_golden.run_golden(  # noqa: E731
+            workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        build()
+        golden = workbench_golden.golden_folder(self.roms) / "nes"
+        self.assertTrue((golden / "Robocop (USA).nes").is_file())
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("g")
+            await pilot.pause()
+            table = app.screen.query_one("#golden-table")
+            table.move_cursor(row=table.get_row_index("nes"))
+            await pilot.press("enter")
+            await pilot.pause()
+            table = app.screen.query_one("#golden-games")
+            table.move_cursor(row=table.get_row_index("nes/Robocop (USA).nes"))
+            await pilot.press("number_sign")
+            await pilot.pause()
+            self.assertTrue(app.question_open())
+            await pilot.press("enter")  # this number stays
+            await pilot.pause()
+            self.assertFalse(app.question_open())
+        build()
+        self.assertTrue((golden / "057 - Robocop (USA).nes").is_file())
+        self.assertFalse((golden / "Robocop (USA).nes").exists())
 
 
 class ProfilePageTerminalTests(OverviewTerminalBase):

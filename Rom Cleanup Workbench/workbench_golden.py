@@ -278,7 +278,7 @@ def list_number_width(names) -> int | None:
         match = _FILE_NUMBER_RE.match(PurePosixPath(name).name)
         digits = match.group().strip(" ._-") if match else ""
         if digits.isdigit():
-            stem = PurePosixPath(name).name.split(".")[0].casefold()
+            stem = PurePosixPath(name).name[match.end():].split(".")[0].casefold()
             by_width.setdefault(len(digits), {}).setdefault(int(digits), set()).add(stem)
     for width, numbers in sorted(by_width.items(), key=lambda item: -len(item[1])):
         if len(numbers) < LIST_MINIMUM or any(len(stems) > 1 for stems in numbers.values()):
@@ -308,9 +308,9 @@ def name_without_number(title: str | None, rom: str) -> str | None:
     "001 Super Mario Bros" for Super Mario Bros.nes -> "Super Mario Bros". A number the file has too stays
     ("1943 - The Battle of Midway" for 1943 - The Battle of Midway.zip), and so does one that belongs to the
     title ("1943: The Battle of Midway")."""
-    from rom_cleanup_workbench import _FILE_NUMBER_RE
+    from rom_cleanup_workbench import _GAME_NUMBER_RE
 
-    match = _FILE_NUMBER_RE.match(title or "")
+    match = _GAME_NUMBER_RE.match(title or "")
     if match is None:
         return title
     digits = match.group().strip(" ._-")
@@ -353,9 +353,13 @@ def numbered_renames(files, titles: dict) -> dict[str, str]:
     """Files named only with a number (R36Ultra psx: 000501.chd, its name only in the gamelist.xml) -> the
     game's name: "Speed Racer.chd". Files of the same number (000501.cue, 000501.bin, 000501.srm) get the same
     name. Only files directly in the folder; a number without a name in the gamelist.xml stays (Merkliste 60)."""
+    from rom_cleanup_workbench import _FILE_NUMBER_RE
+
     groups: dict[str, list[str]] = {}
     for relative in files:
         path = PurePosixPath(relative)
+        if _FILE_NUMBER_RE.match(relative):  # 003.Aero Blasters (U).pce has a name
+            continue
         if "/" not in relative and _NUMBER_ONLY.match(path.stem.split(".")[0]):
             groups.setdefault(path.stem.split(".")[0], []).append(relative)
     renames = {}
@@ -371,10 +375,11 @@ def numbered_renames(files, titles: dict) -> dict[str, str]:
 
 
 def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, jobs: dict,
-                   titles: dict | None = None) -> dict:
+                   titles: dict | None = None, numbers: dict | None = None) -> dict:
     """The kept game files of one folder under name, with the planned renames. results may be those of a
     planned merge (several folders): only folder's own files are taken here. titles: rom -> its name in the
-    gamelist.xml, for files named only with a number (Merkliste 60)."""
+    gamelist.xml, for files named only with a number (Merkliste 60). numbers: file -> the list number its name
+    keeps or gets (workbench_numbers.kept_numbers)."""
     from rom_cleanup_workbench import marked_paths, rename_plan
     from workbench_db import _same_content, folder_path
     from workbench_gamelist import is_side_file
@@ -402,6 +407,11 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
             stripped = strip_list_number(relative, width) if "/" not in relative else relative
             if stripped != relative:
                 renames[_key(directory / relative)] = stripped
+    given = {_key(path): prefix for path, prefix in (numbers or {}).items()}
+    for relative in files if given else ():  # the list numbers kept on request (Merkliste 146)
+        key, own = _key(directory / relative), PurePosixPath(relative).name
+        if key in given:
+            renames[key] = own if own.startswith(given[key]) else given[key] + renames.get(key, own)
     for relative, renamed in planned_file_names(root, folder).items():  # by hand, F2 (Merkliste 94): wins
         if relative in files:
             renames[_key(directory / relative)] = PurePosixPath(renamed).name
@@ -453,17 +463,22 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         taken[path.casefold()] = (folder, directory / relative)
         jobs[path] = Job(path, folder, source=directory / relative)
         names[relative] = destination
-    for relative, destination in names.items():  # a .cue or .m3u of a renamed game names the new files
-        if relative in numbered and PurePosixPath(relative).suffix.casefold() in _REFERENCING:
-            text = _renamed_references(directory / relative, {PurePosixPath(old).name: PurePosixPath(new).name
-                                                              for old, new in names.items() if old in numbered})
+    # A .cue or .m3u names the new files, whatever renamed them: the game's name for a number, a list number that
+    # goes ("001 Game.cue" named "001 Game.bin", which was Game.bin) or stays, F2.
+    moved = {PurePosixPath(old).name: PurePosixPath(new).name for old, new in names.items()
+             if PurePosixPath(old).name != PurePosixPath(new).name}
+    for relative, destination in names.items() if moved else ():
+        path = PurePosixPath(relative)
+        if path.suffix.casefold() in _REFERENCING and jobs.get(f"{name}/{destination}") is not None:
+            text = _renamed_references(directory / relative, moved)
             if text is not None:
                 jobs[f"{name}/{destination}"] = Job(f"{name}/{destination}", folder, text=text)
     return names
 
 
 def _renamed_references(path: Path, renamed: dict[str, str]) -> str | None:
-    """The text of a .cue or .m3u with the names of renamed files replaced; None if it cannot be read."""
+    """The text of a .cue or .m3u with the names of renamed files replaced; None if it names none of them or
+    cannot be read."""
     from workbench_profiles import read_index_file
 
     data = read_index_file(path)  # a disc image under the wrong extension is copied as it is (Merkliste 95)
@@ -473,7 +488,11 @@ def _renamed_references(path: Path, renamed: dict[str, str]) -> str | None:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         text = data.decode("latin-1")
-    for old in sorted(renamed, key=len, reverse=True):
+    lowered = text.casefold()
+    named = [old for old in renamed if old.casefold() in lowered]
+    if not named:
+        return None
+    for old in sorted(named, key=len, reverse=True):
         text = re.sub(re.escape(old), lambda _match, new=renamed[old]: new, text, flags=re.IGNORECASE)
     return text
 
@@ -503,7 +522,7 @@ def _heirs(root: Path, results) -> dict[tuple[str, str], list[tuple[str, str]]]:
 
 def _information_jobs(root: Path, collection, folder: str, name: str, names: dict, jobs: dict,
                       gamelists: dict, heirs: dict | None = None, missing: list | None = None,
-                      stamps: "_Stamps | None" = None) -> None:
+                      stamps: "_Stamps | None" = None, numbers: dict | None = None) -> None:
     """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form.
     stamps: the folders' listings, so that a medium is looked up without a question per file."""
     from collections import Counter
@@ -513,7 +532,10 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
     from workbench_gamelist import is_side_file, title_of
     from workbench_ports import is_start_file, ports_folder
 
+    from workbench_numbers import numbered_title
+
     stamps = stamps if stamps is not None else _Stamps()
+    given = {_key(path): prefix for path, prefix in (numbers or {}).items()}
     info = collection.game_info(folder)
     ports = ports_folder(folder_path(root, folder))
     # ROMs are matched without case (a gamelist.xml may write Qix for QIX), except where two names differ
@@ -565,6 +587,9 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
             entry["name"] = title_of(rom)  # a name made from the file follows its new name: 0010 Title -> Title
         elif "name" not in (item.get("edited") or set()):
             entry["name"] = name_without_number(entry.get("name"), rom)  # 001 Super Mario Bros (Merkliste 93)
+        prefix = given.get(_key(folder_path(root, folder) / original)) if given else None
+        if prefix and "name" not in (item.get("edited") or set()) and PurePosixPath(rom).name.startswith(prefix):
+            entry["name"] = numbered_title(entry.get("name"), prefix)  # the file keeps its number (Merkliste 146)
         media = {category: [(folder, path) for path in paths]
                  for category, paths in (item.get("media") or {}).items()}
         for other, marked in (heirs or {}).get((folder, own), []):
@@ -1077,6 +1102,7 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
         CHANGED, NO_GAMES, NOT_SCANNED, OMITTED, Collection, daphne_folder, folder_path, golden_target,
         open_platform, with_own_settings,
     )
+    from workbench_numbers import kept_numbers
 
     for number, row in enumerate(rows, 1):
         if progress:
@@ -1107,12 +1133,14 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
             effective = with_own_settings(config, collection.own_config(row.folder))
         results = open_platform(root, folder_path(root, row.folder), effective)
         heirs = _heirs(root, results)
+        numbers = kept_numbers(root, results)
         for folder in members:
             with Collection(root) as collection:
                 titles = collection.game_names(folder)
-            names = _platform_jobs(root, folder, results, name, taken, jobs, titles)
+            names = _platform_jobs(root, folder, results, name, taken, jobs, titles, numbers)
             with Collection(root) as collection:
-                _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs, plan.missing, stamps)
+                _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs, plan.missing, stamps,
+                                  numbers)
             plan.platforms.append((folder, name))
             built.add(folder)
         with Collection(root) as collection:
@@ -1776,6 +1804,7 @@ def golden_game_blocks(game: GoldenGame, golden: Path | None = None) -> tuple[st
         blocks.append(("note", tr("golden.game.no_entry")))
     if game.edited:
         blocks.append(("note", tr("golden.game.edited_note")))
+    blocks.append(("note", tr("game.edit_hint")))  # as in a platform's game view (Merkliste 145)
     blocks.append(("heading", tr("game.section.media")))
     if not game.media:
         blocks.append(("note", tr("game.no_media")))

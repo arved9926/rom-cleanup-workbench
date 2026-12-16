@@ -1434,6 +1434,8 @@ class Collection:
     def golden_key(self, folder: str, config: Config) -> str:
         """What a platform's golden copy depends on: the settings, the scanned files, the changes by hand,
         the game information and media and the system. Another key: the golden copy is out of date."""
+        from workbench_numbers import key_rows
+
         platform_id = self._platform_id(folder, create=False)
         digest = hashlib.sha256(config_key(config).encode("utf-8"))
         digest.update(repr(self.assigned_system(folder)).encode("utf-8"))
@@ -1446,6 +1448,8 @@ class Collection:
                           "ORDER BY rom, category, place"):
                 for row in self._db.execute(query, (platform_id,)):
                     digest.update(repr(row).encode("utf-8"))
+        for row in key_rows(self, folder):  # the list numbers kept on request (Merkliste 146)
+            digest.update(repr(row).encode("utf-8"))
         return digest.hexdigest()
 
     def members_golden_key(self, folder: str, config: Config) -> str:
@@ -1969,7 +1973,7 @@ def originals_of(folder: Path) -> Path | None:
 #    scraper marked as no game go (2026-12-05).
 # 8: the program knows the regions' names and short forms, a language lifts a file behind its region, and in
 #    ports only the start files are games (2026-12-16).
-RULES_VERSION = 8
+RULES_VERSION = 9
 
 
 def config_key(config: Config) -> str:

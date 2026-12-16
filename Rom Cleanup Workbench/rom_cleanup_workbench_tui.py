@@ -1623,6 +1623,7 @@ class GoldenScreen(Screen):
                 Binding("enter", "open", show=False, priority=True),
                 Binding("x,X", "lock", show=False), Binding("k,K", "unlock", show=False),
                 Binding("e,E", "edit", show=False), Binding("f2", "rename_file", show=False),
+                Binding("number_sign", "number", show=False),
                 Binding("f1,question_mark", "show_keys", show=False)]
     COLUMNS = ("name", "media", "desc", "size", "rating", "players", "year")
     _FIRST_DOWN = ("media", "desc", "size", "rating", "players")  # the most or best first; name and year ascending
@@ -1821,6 +1822,26 @@ class GoldenScreen(Screen):
                             else tr("filename.taken_back", old=game.file), timeout=4)
 
         self.app.push_screen(NameScreen(title, tr("filename.prompt", name=game.file), game.file), named)
+
+    def action_number(self) -> None:
+        """#: the list number in front of the name stays or goes, for this game or all of its folder in the
+        collection (Merkliste 146). Only planned; the next F12 does it."""
+        from workbench_numbers import apply_choice, choice_question, number_choice
+
+        game = self.selected()
+        if game is None or self.root_folder is None:
+            return
+        choice = number_choice(self.root_folder, game, self.app.config_loader())
+        if choice is None:
+            self.app.notify(tr("number.none", name=game.file), timeout=4)
+            return
+
+        def answered(answer) -> None:
+            self.app.notify(apply_choice(self.root_folder, game, choice, answer) if answer
+                            else tr("number.cancelled"), timeout=4)
+
+        text, buttons = choice_question(game, choice)
+        self.app.ask("question", tr("number.title"), text, buttons, "game", answered)
 
     def action_lock(self) -> None:
         self._lock(True)
