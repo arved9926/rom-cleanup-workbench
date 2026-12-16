@@ -124,9 +124,12 @@ def _sha256(path: Path) -> str | None:
 
 
 def _game_and_regions(name: str, config) -> tuple[str, frozenset]:
-    from rom_cleanup_workbench import game_key, parse_filename
+    from rom_cleanup_workbench import game_key, parse_tag_groups
+    from workbench_regions import with_letters
 
-    game, tags = parse_filename(Path(name).name)
+    name = Path(name).name
+    game, groups = parse_tag_groups(name)
+    tags = [tag for group in with_letters(name, groups) for tag in group]
     regions = frozenset(config.canonical(tag) for tag in tags if config.is_region(config.canonical(tag)))
     return game_key(game), regions
 

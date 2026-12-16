@@ -33,6 +33,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from translations import DEFAULT_LANGUAGE, LANGUAGES, NO_REGION_WORDS, current_language, set_language, tr
+from workbench_regions import LANGUAGES as LANGUAGES_OF_REGIONS, REGIONS, with_letters
 from workbench_state import config_folder
 
 NO_REGION = "none"
@@ -44,12 +45,8 @@ DEFAULT_CONFIG = {
     # Entries after "none", such as "Beta", push a file back (see Config.rank). Japan stays a
     # region there, because it has other spellings: Japanese files come after files without region.
     "region_priority": ["USA", "Europe", NO_REGION, "Japan", "Beta"],
-    # U, E and J are the short forms of GoodTools names such as "Title (J) [o1].nes".
-    "region_aliases": {
-        "USA": ["US", "U"],
-        "Europe": ["Europa", "EU", "E"],
-        "Japan": ["JP", "JPN", "J"],
-    },
+    # Own spellings of a region, beside those the program knows (workbench_regions).
+    "region_aliases": {},
     # Extra info that marks a file for deletion (rule 2); none by default, the settings can add some.
     "delete_tags": [],
     "part_tags": ["Disc", "Disk", "CD", "Side", "Seite", "Part", "Teil", "Track"],
@@ -305,11 +302,19 @@ class Config:
     _canonical: dict[str, str] = field(init=False, repr=False)
 
     def __post_init__(self):
-        self._canonical = {
-            normalize(alias): normalize(region)
-            for region, aliases in self.region_aliases.items()
-            for alias in aliases
-        }
+        self._canonical = {normalize(alias): normalize(region)
+                           for region, aliases in REGIONS.items() for alias in aliases}
+        for code, (_region, names) in LANGUAGES_OF_REGIONS.items():
+            self._canonical.update({normalize(name): code for name in names})
+        self._languages = {code: normalize(region) for code, (region, _names) in LANGUAGES_OF_REGIONS.items()}
+        # The own ones are added. One that only repeats the language ("DE" for Germany) leaves it a language;
+        # one for another region makes it that region's.
+        for region, aliases in self.region_aliases.items():
+            region = self._region(region)
+            for alias in aliases:
+                if self._region(alias) != region:
+                    self._canonical[normalize(alias)] = region
+                    self._languages.pop(normalize(alias), None)
         # "keine", "aucune" and so on mean the same as "none" in region_priority.
         for word in NO_REGION_WORDS:
             self._canonical.setdefault(normalize(word), NO_REGION)
@@ -320,10 +325,10 @@ class Config:
             self.low_priority_tags = []
         self._ranks = {}
         for index, region in enumerate(self.region_priority):
-            self._ranks.setdefault(self.canonical(region), index)
+            self._ranks.setdefault(self._region(region), index)
         self._none_rank = self._ranks.get(NO_REGION, len(self.region_priority))
         # Regions with other spellings stay regions wherever they stand (for ZIP contents).
-        self._aliased = {self.canonical(region) for region in self.region_aliases}
+        self._aliased = {self._region(region) for region in (*REGIONS, *self.region_aliases)}
 
     @classmethod
     def load(cls, path: Path | None) -> "Config":
@@ -356,6 +361,16 @@ class Config:
         normalized = normalize(tag)
         return self._canonical.get(normalized, normalized)
 
+    def _region(self, name: str) -> str:
+        """canonical, but for a language its region: "Deutsch" in the priority list means Germany."""
+        tag = self.canonical(name)
+        return self._languages.get(tag, tag)
+
+    def fingerprint(self) -> dict:
+        """What decides about regions, whichever way it is written (for workbench_db.config_key)."""
+        return {"priority": [self._region(entry) for entry in self.region_priority],
+                "names": self._canonical, "languages": self._languages}
+
     def is_region(self, tag: str) -> bool:
         """A region of the list: an entry before "none", or one with other spellings anywhere.
 
@@ -368,7 +383,7 @@ class Config:
     def _position(self, tag: str) -> int | None:
         """The place of a bracket part in the priority list; a keyword also matches "Beta 2"."""
         tag = self.canonical(tag)
-        if tag == NO_REGION:
+        if tag == NO_REGION or tag in self._languages:
             return None
         if tag in self._ranks:
             return self._ranks[tag]
@@ -376,7 +391,18 @@ class Config:
                      if self.canonical(entry) != NO_REGION and _matches_tag(tag, [entry])]
         return min(positions) if positions else None
 
-    def rank(self, tags: list[str], groups: list[list[str]] | None = None) -> tuple[int, int]:
+    def _spoken(self, groups: list[list[str]], has_place: bool) -> float | None:
+        """The place of the best language of a file: just behind its region's. It only lifts a file, so a region
+        after "none" does not count, but for a file that names that one language and no region: "Title (Ja)"."""
+        spoken = [self._ranks[self._languages[tag]] for group in groups for tag in map(self.canonical, group)
+                  if self._languages.get(tag) in self._ranks]
+        lists = [group for group in groups
+                 if any(self.canonical(tag) in self._languages or normalize(tag) == "en" for tag in group)]
+        alone = not has_place and len(lists) == 1 and len(lists[0]) == 1
+        spoken = [place for place in spoken if place < self._none_rank or alone]
+        return min(spoken) + 0.5 if spoken else None
+
+    def rank(self, tags: list[str], groups: list[list[str]] | None = None) -> tuple[float, float]:
         """Smaller is better: (the file's place, its best entry).
 
         Within one bracket the best entry counts ("(USA, Japan)" counts as USA), across
@@ -384,6 +410,8 @@ class Config:
         such as Beta after "none", pushes a file back. Without any entry of the list, "none"
         applies. Among files in the same place, the best entry decides, but never better than
         "none": a Beta without region and a Beta from a region placed after "none" are equal.
+        A language lifts a file to half a place behind its region: with Germany first, "(Germany)" comes
+        before "(Europe) (En,Fr,De)", and that before "(Europe)"; but it does not lift a Beta.
         groups: the brackets; without them every tag counts as a bracket of its own.
         """
         groups = groups if groups is not None else [[tag] for tag in tags]
@@ -395,10 +423,23 @@ class Config:
                 bracket_places.append(min(places))
                 best = min(best, min(places))
         place = max(bracket_places) if bracket_places else self._none_rank
+        spoken = self._spoken(groups, bool(bracket_places))
+        if spoken is not None:
+            if spoken > self._none_rank:
+                place = spoken
+            elif place <= self._none_rank:
+                place = min(place, spoken)
+            else:
+                best = min(best, spoken)
         return place, best
 
-    def rank_label(self, index: int) -> str:
-        """The entry of the priority list at this place, as written there; "none" past its end."""
+    def rank_label(self, index: float) -> str:
+        """The entry of the priority list at this place, as written there; "none" past its end. Half a place
+        behind it: the language of that region, "Germany (De)"."""
+        if index != int(index):
+            entry = self.region_priority[int(index)]
+            code = next(code for code, region in self._languages.items() if region == self._region(entry))
+            return f"{entry} ({code.capitalize()})"
         return self.region_priority[index] if index < len(self.region_priority) else NO_REGION
 
     def with_regions(self, regions: list[str]) -> list[str]:
@@ -439,7 +480,7 @@ class Config:
         groups = groups if groups is not None else [[tag] for tag in tags]
         for name in self.delete_tags:
             for group in groups:
-                hits = [part for part in group if _contains_word(part, name)]
+                hits = [part for part in group if _contains_word(part, name) or self._means(part, name, group)]
                 if not hits:
                     continue
                 only_the_word = all(self.canonical(part) == self.canonical(name) for part in hits)
@@ -448,6 +489,14 @@ class Config:
                     continue
                 return name
         return None
+
+    def _means(self, part: str, name: str, group: list[str]) -> bool:
+        """The keyword in another spelling: "Deutschland" means "(Germany)". A language counts only alone in its
+        bracket: the keyword "Deutsch" means "(German)", never "(En,Fr,De)"."""
+        part = self.canonical(part)
+        if part != self.canonical(name):
+            return False
+        return part in self._aliased or (part in self._languages and len(group) == 1)
 
     def version_key(self, tags: list[str]) -> frozenset[str]:
         """Files with the same key belong together (Disc 1 + 2, .cue + .bin)."""
@@ -668,7 +717,9 @@ def _adopt_tags_from_zip(entry: Entry, config: Config) -> None:
     regions = []
     versions = []
     for member in entry.members or []:
-        game, tags = parse_filename(PurePosixPath(member.name).name)
+        inner = PurePosixPath(member.name).name
+        game, groups = parse_tag_groups(inner)
+        tags = [tag for group in with_letters(inner, groups) for tag in group]
         if game_key(game) != game_key(entry.game):
             continue
         for tag in map(config.canonical, tags):
@@ -1215,8 +1266,9 @@ def scan_facts(directory: Path, progress=None, files: list[Path] | None = None) 
 
 
 def _entry_from_facts(directory: Path, facts: FileFacts, config: Config) -> Entry:
-    game, tag_groups = parse_tag_groups(PurePosixPath(facts.name).name)  # A/Alleyway.zip: the letter is no name
-    tag_groups = [[config.canonical(tag) for tag in group] for group in tag_groups]
+    name = PurePosixPath(facts.name).name  # A/Alleyway.zip: the letter is no name
+    game, tag_groups = parse_tag_groups(name)
+    tag_groups = [[config.canonical(tag) for tag in group] for group in with_letters(name, tag_groups)]
     entry = Entry(directory / facts.name, game, [tag for group in tag_groups for tag in group],
                   tag_groups=tag_groups)
     entry._size = facts.size
@@ -1414,7 +1466,12 @@ def rename_plan(results: list[GroupResult]) -> tuple[list[tuple[Entry, Path]], l
 
 
 def matches_search(result: GroupResult, pattern: str) -> bool:
-    """True if a file name of the game contains the pattern; an empty pattern matches everything.
+    """True if a file name of the game contains the pattern (text_matches)."""
+    return text_matches((entry.path.name for entry in result.keep + result.marked), pattern)
+
+
+def text_matches(texts, pattern: str) -> bool:
+    """True if one of the texts contains the pattern; an empty pattern matches everything.
 
     Only * and ? are wildcards: ROM names often contain square brackets such as [!], so
     they stay ordinary characters here, unlike in fnmatch. Case does not count.
@@ -1428,7 +1485,7 @@ def matches_search(result: GroupResult, pattern: str) -> bool:
         return True
     parts = (".*" if char == "*" else "." if char == "?" else re.escape(char) for char in pattern)
     regex = re.compile("".join(parts), re.IGNORECASE | re.DOTALL)
-    return any(regex.search(entry.path.name) for entry in result.keep + result.marked)
+    return any(regex.search(text) for text in texts)
 
 
 @dataclass

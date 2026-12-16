@@ -1967,15 +1967,19 @@ def originals_of(folder: Path) -> Path | None:
 # 6: plain files of the same version with the same content: one stays (2026-11-29).
 # 7: files with the same name in the gamelist.xml and an unpacked ROM of the same size are one game, and files a
 #    scraper marked as no game go (2026-12-05).
-RULES_VERSION = 7
+# 8: the program knows the regions' names and short forms, a language lifts a file behind its region, and in
+#    ports only the start files are games (2026-12-16).
+RULES_VERSION = 8
 
 
 def config_key(config: Config) -> str:
     """Fingerprint of the settings that decide, so that the overview knows when to count again."""
     values = {
         "rules": RULES_VERSION,
-        "region_priority": config.region_priority, "region_aliases": config.region_aliases,
-        "delete_tags": config.delete_tags, "part_tags": config.part_tags, "prefer_zip": config.prefer_zip,
+        # by what they mean: another spelling of a region or another order of the keywords decides the same
+        "regions": config.fingerprint(),
+        "delete_tags": sorted({" ".join(tag.split()).casefold() for tag in config.delete_tags}),
+        "part_tags": sorted({" ".join(tag.split()).casefold() for tag in config.part_tags}), "prefer_zip": config.prefer_zip,
         "prefer_played": config.prefer_played,
     }
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()[:16]
@@ -3127,9 +3131,10 @@ class ScanCancelled(Exception):
 
 
 def scan_all(root: Path, full: bool = False, progress=None, config: Config | None = None,
-             finished_row=None, only: str | None = None) -> list[tuple[str, int, int]]:
+             finished_row=None, only: str | None = None, outdated: bool = False) -> list[tuple[str, int, int]]:
     """Scans every platform folder one after the other and saves each at once; with only, the folders
-    analysed together with that one (r in the overview: the folders that go into it, its subfolders).
+    analysed together with that one (r in the overview: the folders that go into it, its subfolders). outdated: only
+    the folders that changed since their scan or were never scanned.
 
     progress(platform, number, count, done, total) reports the state; it may raise ScanCancelled.
     With a configuration, finished_row(OverviewRow) gets each platform's numbers as soon as it is done.
@@ -3148,6 +3153,13 @@ def scan_all(root: Path, full: bool = False, progress=None, config: Config | Non
             folders = [path for directory in folders
                        for path in (directory, *(folder_path(root, key) for key in integrated
                                                 if key.split("/", 1)[0] == collection.key(directory)))]
+        if outdated:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=8) as pool:  # side by side: a NAS lets one wait for each listing
+                stamps = list(pool.map(lambda path: (_stamps(path), _gamelist_stamp(path)), folders))
+            folders = [path for path, stamp in zip(folders, stamps)
+                       if collection.state(path, *stamp) in (NOT_SCANNED, CHANGED)]
         for number, directory in enumerate(folders, 1):
             key = collection.key(directory)
 
@@ -3203,6 +3215,19 @@ def rows_below(row, rows: dict) -> list:
     owners = {row.folder, *(item.folder for item in below)}
     below += [item for item in rows.values() if getattr(item, "parent", None) in owners and not item.merged_into]
     return below
+
+
+def platform_matches(row, rows: dict, pattern: str) -> bool:
+    """The overview's filter (Merkliste 143): the platform's name, its system, its manufacturer and the names of the
+    folders below it (PORTS, SFC)."""
+    from rom_cleanup_workbench import text_matches
+    from workbench_platforms import manufacturer_label
+
+    if not pattern.strip():
+        return True
+    return text_matches([golden_target(row), shown_key(row.folder), row.system or "",
+                         manufacturer_label(row.system or row.folder) or "",
+                         *(shown_key(below.folder) for below in rows_below(row, rows))], pattern)
 
 
 OWN_ROW = "*own*"  # + a platform's key: the row below its heading that stands for the folder itself (Merkliste 72)

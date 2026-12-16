@@ -153,7 +153,7 @@ class AsciiScrollBarRender(ScrollBarRender):
 
 
 class DotSwitch(Checkbox):
-    """A switch with the red dot of the views instead of a check mark (Deep Scan, Hide empty)."""
+    """A switch with the red dot of the views instead of a check mark (Hide empty)."""
 
     BUTTON_INNER = "●"
 
@@ -417,9 +417,55 @@ class FilterInput(Input):
         if event.key in self._LEAVE_KEYS:
             event.stop()
             event.prevent_default()
-            self.app.action_leave_filter(self._LEAVE_KEYS[event.key])
+            place = self.screen if isinstance(self.screen, PlatformFilter) else self.app
+            place.action_leave_filter(self._LEAVE_KEYS[event.key])
             return
         await super()._on_key(event)
+
+
+class PlatformFilter:
+    """The filter of the overview and of the golden copy's page (Merkliste 143): / goes into the field, Enter back
+    to the table, Esc clears it. The app keeps the text (FILTER_STORE) while the screen is away."""
+
+    FILTER_STORE = ""  # the app's attribute
+    FILTER_TABLE = ""
+
+    @property
+    def pattern(self) -> str:
+        return getattr(self.app, self.FILTER_STORE)
+
+    def filter_row(self) -> ComposeResult:
+        with Horizontal(id="platform-filter-row"):
+            yield Static(tr("window.filter_platforms"), id="platform-filter-label", markup=False)
+            yield FilterInput(self.pattern, id="platform-filter", select_on_focus=True)
+
+    def filter_focused(self) -> bool:
+        return isinstance(self.focused, FilterInput)
+
+    def action_focus_filter(self) -> None:
+        field = self.query_one("#platform-filter", FilterInput)
+        self.set_focus(field)
+        field.select_all()
+
+    def action_leave_filter(self, clear: bool = False) -> None:
+        field = self.query_one("#platform-filter", FilterInput)
+        if clear:
+            field.value = ""
+        self._apply_filter(field.value)
+        self.set_focus(self.query_one(self.FILTER_TABLE, DataTable))
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        event.stop()
+        self._apply_filter(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.action_leave_filter()
+
+    def _apply_filter(self, text: str) -> None:
+        if text != self.pattern:
+            setattr(self.app, self.FILTER_STORE, text)
+            self.refill()
 
 
 class _QuestionScroll(VerticalScroll):
@@ -754,7 +800,7 @@ class FolderScreen(Screen):
         self.dismiss(None)
 
 
-class OverviewScreen(Screen):
+class OverviewScreen(PlatformFilter, Screen):
     """The collection: one row per platform folder, as in the window. The start page.
 
     dismiss() hands (platform, rescan, full) to the app, or "folder" for the folder choice.
@@ -771,7 +817,7 @@ class OverviewScreen(Screen):
         Binding("b,B", "export", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
-        Binding("d,D", "toggle_full", show=False),
+        Binding("d,D", "scan_menu(True)", show=False),
         Binding("h,H", "toggle_hide_empty", show=False),
         Binding("n,N", "toggle_no_games", show=False),
         Binding("g,G", "golden_view", show=False),
@@ -780,6 +826,10 @@ class OverviewScreen(Screen):
     ]
     TOTAL = "*total*"
     LINE = "*line*"
+    FILTER_STORE, FILTER_TABLE = "_platform_pattern", "#overview-table"
+
+    def refill(self) -> None:
+        self._fill()
 
     def __init__(self, root: Path, rows, message: str | None = None):
         super().__init__()
@@ -804,18 +854,18 @@ class OverviewScreen(Screen):
         with Horizontal(id="overview-buttons"):
             yield Button(tr("overview.open"), id="overview-open", compact=True)
             yield Button(tr("overview.scan"), id="overview-scan", compact=True)
-            yield Button(tr("overview.scan_all"), id="overview-scan-all", compact=True)
+            yield Button(tr("overview.full"), id="overview-full", compact=True)
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("overview.sources"), id="overview-sources", compact=True)
             yield Button(tr("golden.view_button"), id="overview-golden-view", compact=True)
             yield Button(tr("golden.button"), id="overview-golden", compact=True)
             yield Button(tr("export.button"), id="overview-export", compact=True)
-            for switch in (DotSwitch(tr("overview.full"), id="overview-full", compact=True),
-                           DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
-                                     id="overview-hide", compact=True)):
-                yield _plain_radio(switch) if getattr(self.app, "ascii", False) else switch
+            switch = DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
+                               id="overview-hide", compact=True)
+            yield _plain_radio(switch) if getattr(self.app, "ascii", False) else switch
             yield Button(tr("settings.cancel"), id="overview-cancel", compact=True)
+        yield from self.filter_row()
         yield Static("", id="overview-status", markup=False)
         yield ProgressBar(id="overview-progress", show_eta=False)
 
@@ -835,13 +885,15 @@ class OverviewScreen(Screen):
         self.call_after_refresh(self._wrap_buttons)
 
     def visible(self) -> list:
-        """The rows shown, in the chosen order: all, or without the folders that hold no game file."""
-        from workbench_db import sort_rows
+        """The rows shown, in the chosen order: all, or without the folders that hold no game file; with text in
+        the filter only what it finds."""
+        from workbench_db import platform_matches, sort_rows
 
         hide = self.query_one("#overview-hide", Checkbox).value
         rows = [row for row in self.rows.values() if (row.has_games or row.sources or not hide)
                 and not getattr(row, "merged_into", None)  # those are shown below the folder they go into
-                and not getattr(row, "parent", None)]  # collection subfolders: below their platform
+                and not getattr(row, "parent", None)  # collection subfolders: below their platform
+                and platform_matches(row, self.rows, self.pattern)]
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
     _SORTABLE = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")
@@ -1089,8 +1141,8 @@ class OverviewScreen(Screen):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        actions = {"overview-open": self.action_open, "overview-scan": self.action_scan,
-                   "overview-scan-all": self.action_scan_all, "overview-cancel": self.app.cancel_scan_all,
+        actions = {"overview-open": self.action_open, "overview-scan": self.action_scan_menu,
+                   "overview-full": lambda: self.action_scan_menu(True), "overview-cancel": self.app.cancel_scan_all,
                    "overview-merge": self.action_merge,
                    "overview-sources": self.action_sources,
                    "overview-rename": self.action_rename,
@@ -1098,14 +1150,28 @@ class OverviewScreen(Screen):
                    "overview-golden-view": self.action_golden_view}
         actions[event.button.id]()
 
-    def _full(self) -> bool:
-        return self.query_one("#overview-full", Checkbox).value
+    def action_scan_menu(self, full: bool = False) -> None:
+        """Scan and Deep Scan (d): the highlighted platform, all, or only what is outdated (Merkliste 141)."""
+        if self._waiting():
+            return
 
-    def action_toggle_full(self) -> None:
-        box = self.query_one("#overview-full", Checkbox)
-        box.value = not box.value
+        def chosen(what) -> None:
+            if what == "one":
+                self.action_scan(full)
+            elif what is not None:
+                self.app.scan_all(self, full, **({"outdated": True} if what == "outdated" else {}))
+
+        platform = self.selected()
+        buttons = [("overview.scan_one", "one")] if platform is not None else []
+        self.app.ask("question", tr("overview.full" if full else "overview.scan"),
+                     tr("overview.scan_question", platform=platform or "–"),
+                     [*buttons, ("overview.scan_all", "all"), ("overview.scan_outdated", "outdated"),
+                      ("settings.cancel", None)], "one", chosen)
 
     def action_open(self, rescan: bool = False) -> None:
+        if self.filter_focused():  # Enter in the filter: to the table
+            self.action_leave_filter()
+            return
         platform = self.selected()
         if platform is None or self._waiting():
             return
@@ -1131,7 +1197,7 @@ class OverviewScreen(Screen):
             return
         if row.parent:  # an integrated collection subfolder: its platform opens, with it
             platform = row.merged_into or row.parent
-        self.dismiss((platform, rescan, self._full() if rescan else False))
+        self.dismiss((platform, rescan, False))
 
     def _subfolder(self, platform) -> bool:
         """Only j works on a collection subfolder; the other keys of a platform say so."""
@@ -1169,8 +1235,8 @@ class OverviewScreen(Screen):
         self.rows[platform] = row
         self._fill(note)
 
-    def action_scan(self) -> None:
-        """r, F5 and Scan: the highlighted platform is scanned here, in the overview; Enter opens it."""
+    def action_scan(self, full: bool = False) -> None:
+        """r, F5 and Scan, One: the highlighted platform is scanned here, in the overview; Enter opens it."""
         platform = self.selected()
         if platform is None or self._waiting():
             return
@@ -1179,17 +1245,20 @@ class OverviewScreen(Screen):
             return
         if self.rows[platform].parent:  # a collection subfolder: its platform, with it if integrated
             platform = self.rows[platform].merged_into or self.rows[platform].parent
-        self.app.scan_all(self, self._full(), only=platform)
+        self.app.scan_all(self, full, only=platform)
 
     def action_scan_all(self) -> None:
         if not self._waiting():
-            self.app.scan_all(self, self._full())
+            self.app.scan_all(self, False)
 
     async def action_escape(self) -> None:
         """Esc and q: a merge being chosen is cancelled first; otherwise the program ends."""
         if self.merge_source is not None:
             self.merge_source = None
             self.show_status(tr("merge.cancelled"))
+            return
+        if self.pattern:  # first all platforms again
+            self.action_leave_filter(clear=True)
             return
         await self.run_action("app.quit")
 
@@ -1302,8 +1371,8 @@ class OverviewScreen(Screen):
         self.scanning = scanning
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
-        for widget_id in ("#overview-open", "#overview-scan", "#overview-scan-all", "#overview-merge", "#overview-rename", "#overview-export",
-                          "#overview-sources", "#overview-golden", "#overview-full"):
+        for widget_id in ("#overview-open", "#overview-scan", "#overview-full", "#overview-merge", "#overview-rename", "#overview-export",
+                          "#overview-sources", "#overview-golden"):
             self.query_one(widget_id).disabled = scanning
         if not scanning:
             self.refresh_export()
@@ -1804,7 +1873,7 @@ class GoldenGameScreen(InfoScreen):
         GoldenScreen.action_open_folder(self)
 
 
-class GoldenOverviewScreen(Screen):
+class GoldenOverviewScreen(PlatformFilter, Screen):
     """g in the overview: the golden copy in yellow, one row per folder (where it came from, game files, size,
     media, gamelist.xml, state); Enter shows a folder's files, o opens it, g, q or Esc go back. The target
     profiles live here: p chooses one (the rows then show what it takes), + makes one, e edits it, Del deletes
@@ -1815,6 +1884,10 @@ class GoldenOverviewScreen(Screen):
                 Binding("plus,insert", "new_profile", show=False), Binding("e,E", "edit_profile", show=False),
                 Binding("delete", "delete_profile", show=False), Binding("b,B", "export", show=False)]
     COLUMNS = ("folder", "sources", "taken", "games", "size", "media", "complete", "gamelist", "state")
+    FILTER_STORE, FILTER_TABLE = "_golden_pattern", "#golden-table"
+
+    def refill(self) -> None:
+        self.fill()
     TOTAL = "*total*"
 
     # The buttons of the page, as the window has them above the table (Merkliste 103); the keys stay.
@@ -1859,6 +1932,7 @@ class GoldenOverviewScreen(Screen):
             yield Button(tr("profile.delete"), id="golden-delete", compact=True)
             yield Button(tr("profile.export"), id="golden-export", compact=True)
             yield Button(tr("golden.back_button"), id="golden-back", compact=True)
+        yield from self.filter_row()
         yield Static("", id="golden-summary")
         yield Static(tr("profile.hint"), id="golden-profile-hint", markup=False)
         yield Static(self._status_text(), id="status", classes="golden-bar", markup=False)
@@ -1891,10 +1965,11 @@ class GoldenOverviewScreen(Screen):
     def fill(self) -> None:
         """The rows by manufacturer, with what the chosen profile takes from each folder, or the whole golden
         copy."""
-        from workbench_golden import complete_of, megabytes
+        from workbench_golden import complete_of, folder_matches, megabytes
         from workbench_platforms import group_rows
 
         table = self.query_one("#golden-table", DataTable)
+        shown = [folder for folder in self.rows.values() if folder_matches(folder, self.pattern)]
         row = self.selected()
         table.clear(columns=True)
         selection = self.selection
@@ -1905,7 +1980,7 @@ class GoldenOverviewScreen(Screen):
         yellow = self._yellow()
         by_folder = selection.by_folder() if selection is not None else {}
         self.order = []  # the folders as shown
-        for label, members in group_rows(list(self.rows.values()), by_year=True):
+        for label, members in group_rows(shown, by_year=True):
             # The manufacturer's heading with the group's sums, as in the overview; its folders below it,
             # oldest console first.
             numbers = [by_folder.get(folder.name, (0, 0, 0)) if selection is not None else (0, 0, folder.size)
@@ -1922,8 +1997,8 @@ class GoldenOverviewScreen(Screen):
             for folder in members:
                 self._add_folder(table, columns, folder, selection, by_folder)
                 self.order.append(folder.name)
-        self._totals(table, columns, selection)
-        if row is not None and row.name in self.rows:
+        self._totals(table, columns, selection, shown)
+        if row is not None and row.name in self.order:
             table.move_cursor(row=table.get_row_index(row.name))
         elif self.order:  # the first folder, not its manufacturer's heading
             table.move_cursor(row=table.get_row_index(self.order[0]))
@@ -1953,13 +2028,18 @@ class GoldenOverviewScreen(Screen):
                      state=_padded(tr(f"overview.golden.{folder.state}") if folder.state else "", style=style))
         table.add_row(*(cells[column] for column in columns), key=folder.name)
 
-    def _totals(self, table, columns, selection) -> None:
+    def _totals(self, table, columns, selection, rows) -> None:
         from workbench_golden import complete_of, megabytes
 
-        rows = list(self.rows.values())
-        total_size = selection.size() if selection is not None else sum(folder.size for folder in rows)
+        total_size, taken = sum(folder.size for folder in rows), ""
+        if selection is not None:
+            total_size, taken = selection.size(), len(selection.taken())
+            if len(rows) < len(self.rows):  # filtered: the sums of what is shown
+                by_folder = selection.by_folder()
+                numbers = [by_folder.get(folder.name, (0, 0, 0)) for folder in rows]
+                total_size, taken = sum(number[2] for number in numbers), sum(number[0] for number in numbers)
         totals = {"folder": _padded(tr("overview.total"), style="bold"),
-                  "taken": _padded(str(len(selection.taken())) if selection is not None else "", justify="right",
+                  "taken": _padded(str(taken), justify="right",
                                    style="bold"),
                   "games": _padded(str(sum(folder.games for folder in rows)), justify="right", style="bold"),
                   "size": _padded(megabytes(total_size), justify="right", style="bold"),
@@ -2120,11 +2200,17 @@ class GoldenOverviewScreen(Screen):
     def action_close(self) -> None:
         if self.busy:  # a profile's games are being chosen (Merkliste 37)
             return
+        if self.pattern:  # first all folders again
+            self.action_leave_filter(clear=True)
+            return
         self.dismiss(None)
 
     def action_open(self) -> None:
         """Enter: the games of the highlighted folder in columns; with a profile those it leaves out are grey."""
         if self.busy:  # a profile's games are being chosen (Merkliste 37)
+            return
+        if self.filter_focused():  # Enter in the filter: to the table
+            self.action_leave_filter()
             return
         from workbench_golden import golden_page
 
@@ -2736,10 +2822,11 @@ class WorkbenchApp(App):
     #progress Bar > .bar--bar, #progress Bar > .bar--complete, #progress Bar > .bar--indeterminate {
         color: #1a7f37; background: #222222;
     }
-    #filter-row { height: 1; padding: 0 1; }
-    #filter-label { width: auto; margin-right: 1; }
-    #filter { width: 1fr; height: 1; border: none; padding: 0 1; background: #222222; color: #ffffff; }
-    #filter:focus { border: none; background: #333333; }
+    #filter-row, #platform-filter-row { height: 1; padding: 0 1; }
+    #platform-filter-row { margin-top: 1; }
+    #filter-label, #platform-filter-label { width: auto; margin-right: 1; }
+    #filter, #platform-filter { width: 1fr; height: 1; border: none; padding: 0 1; background: #222222; color: #ffffff; }
+    #filter:focus, #platform-filter:focus { border: none; background: #333333; }
     #views { layout: horizontal; height: auto; width: 100%; border: none; background: #000000; padding: 0 1; }
     #compact { width: auto; height: 1; background: #000000; color: #ffffff; margin-left: 2; }
     #compact > .toggle--button { color: #222222; background: #222222; }
@@ -2837,13 +2924,13 @@ class WorkbenchApp(App):
     #overview-buttons > Button:hover, #edit-buttons > Button:hover { background: #4a4a4a; }
     #overview-buttons > Button:focus, #edit-buttons > Button:focus { background: #0a4a8a; text-style: bold; }
     #overview-buttons > Button:disabled, #edit-buttons > Button:disabled { background: #2a2a2a; color: #777777; }
-    #overview-full, #overview-hide { background: #000000; color: #ffffff; }
-    #overview-full > .toggle--button, #overview-hide > .toggle--button { color: #222222; background: #222222; }
-    #overview-full.-on > .toggle--button, #overview-hide.-on > .toggle--button { color: #e5383b; background: #222222; }
-    .-colors16 #overview-full, .-colors16 #overview-hide { color: #aaaaaa; }
-    .-colors16 #overview-full > .toggle--button, .-colors16 #overview-hide > .toggle--button {
+    #overview-hide { background: #000000; color: #ffffff; }
+    #overview-hide > .toggle--button { color: #222222; background: #222222; }
+    #overview-hide.-on > .toggle--button { color: #e5383b; background: #222222; }
+    .-colors16 #overview-hide { color: #aaaaaa; }
+    .-colors16 #overview-hide > .toggle--button {
         background: #000000; color: #000000; }
-    .-colors16 #overview-full.-on > .toggle--button, .-colors16 #overview-hide.-on > .toggle--button {
+    .-colors16 #overview-hide.-on > .toggle--button {
         background: #000000; color: #ff5555; }
     #keys-notes-title { margin: 1 1 0 1; }
     #keys-notes { margin: 0 1 0 3; height: auto; }
@@ -2892,13 +2979,13 @@ class WorkbenchApp(App):
     .-colors16 #games > .datatable--cursor, .-colors16 #games > .datatable--selected,
     .-colors16 #folder-tree > .tree--cursor,
     .-colors16 #regions > .option-list--option-highlighted { background: #0000aa; color: #ffffff; }
-    .-colors16 #filter, .-colors16 #folder-path, .-colors16 SettingsScreen Input,
+    .-colors16 #filter, .-colors16 #platform-filter, .-colors16 #folder-path, .-colors16 SettingsScreen Input,
     .-colors16 #regions { background: #aaaaaa; color: #000000; }
-    .-colors16 #filter:focus, .-colors16 #folder-path:focus,
+    .-colors16 #filter:focus, .-colors16 #platform-filter:focus, .-colors16 #folder-path:focus,
     .-colors16 SettingsScreen Input:focus { background: #00aaaa; color: #000000; }
-    .-colors16 #filter > .input--cursor, .-colors16 #folder-path > .input--cursor,
+    .-colors16 #filter > .input--cursor, .-colors16 #platform-filter > .input--cursor, .-colors16 #folder-path > .input--cursor,
     .-colors16 SettingsScreen Input > .input--cursor { background: #000000; color: #ffffff; text-style: none; }
-    .-colors16 #filter > .input--selection, .-colors16 #folder-path > .input--selection,
+    .-colors16 #filter > .input--selection, .-colors16 #platform-filter > .input--selection, .-colors16 #folder-path > .input--selection,
     .-colors16 SettingsScreen Input > .input--selection { background: #0000aa; color: #ffffff; }
     .-colors16 #question-buttons > Button, .-colors16 #folder-head > Button,
     .-colors16 #overview-buttons > Button, .-colors16 #edit-buttons > Button,
@@ -2992,6 +3079,7 @@ class WorkbenchApp(App):
         self._file_keys = {}  # id(entry) -> row key; stays the same for the whole analysis
         self._game_numbers = {}  # id(result) -> the game's number in the row keys
         self.pattern = ""  # the filter the list shows; the field may hold newer text during the delay
+        self._platform_pattern = self._golden_pattern = ""  # the filters of the overview and of the golden copy
         self._filter_timer = None
         self.deleting = False  # While files are deleted in the background, nothing may change the list.
         self.had_errors = False  # A file could not be deleted: the program ends with exit code 1.
@@ -3400,6 +3488,11 @@ class WorkbenchApp(App):
         widget.screen.set_focus(widget)
 
     def action_focus_filter(self) -> None:
+        if isinstance(self.screen, PlatformFilter):
+            self.screen.action_focus_filter()
+            return
+        if len(self.screen_stack) > 1:
+            return  # another page lies on the list
         field = self.query_one("#filter", FilterInput)
         self._focus_now(field)
         field.select_all()
@@ -3711,8 +3804,9 @@ class WorkbenchApp(App):
             self.query_one("#games", GameTable).focus()
             self.start_analysis(rescan=rescan, full=full)
 
-    def scan_all(self, screen: OverviewScreen, full: bool, only: str | None = None) -> None:
-        """Scans every platform in a background thread (with only: that one, r); each is saved at once;
+    def scan_all(self, screen: OverviewScreen, full: bool, only: str | None = None, outdated: bool = False) -> None:
+        """Scans every platform in a background thread (with only: that one, r; outdated: those that changed or
+        were never scanned); each is saved at once;
         nothing is deleted. The overview stays."""
         import threading
 
@@ -3741,7 +3835,7 @@ class WorkbenchApp(App):
 
         def work() -> None:
             try:
-                finished = scan_all(root, full=full, progress=report, config=config, only=only,
+                finished = scan_all(root, full=full, progress=report, config=config, only=only, outdated=outdated,
                                     finished_row=lambda row: self.call_from_thread(screen.set_row, row))
                 message = tr("overview.scan_finished", count=len(finished))
             except ScanCancelled:
