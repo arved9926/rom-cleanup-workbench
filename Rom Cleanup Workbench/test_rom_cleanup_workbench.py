@@ -11493,6 +11493,53 @@ class CollectionSubfolderTests(OverviewWindowBase):
         keep_folder_numbers(self.roms, "psx", False)
         self.assertEqual(build(), [f"Game {number} (USA).cue" for number in range(1, 5)])
 
+    def letter_folder(self, main, other):
+        """gbc with main and "GBC official" with F/<other>, which has a video and a description; -> gamelist."""
+        import workbench_db
+        import workbench_golden
+
+        (self.roms / "gbc" / "GBC official" / "F").mkdir(parents=True)
+        if main:
+            self.write("gbc", main, b"main")
+        (self.roms / "gbc" / "GBC official" / "Z").mkdir()
+        self.write("gbc", "GBC official/Z/Zelda (USA).gbc", b"zelda")
+        for name in other:
+            self.write("gbc", f"GBC official/F/{name}", name.encode())
+        workbench_db.integrate_subfolder(self.roms, "gbc/GBC official")
+        workbench_db.scan_all(self.roms)
+        video = self.repository.folder / "Donor Media" / "race.mp4"  # as enriched from a donor
+        video.parent.mkdir()
+        video.write_bytes(b"video")
+        with workbench_db.Collection(self.roms) as collection:
+            place = (collection._platform_id("gbc/GBC official", create=False), f"F/{other[0]}")
+            changed = collection._db.execute("UPDATE game_info SET kind = 'game', name = 'F1', created = 0, "
+                                             "description = 'Racing.' WHERE platform_id = ? AND rom = ?", place)
+            self.assertEqual(changed.rowcount, 1)
+            collection._db.execute("INSERT INTO media (platform_id, rom, category, path, origin) "
+                                   "VALUES (?, ?, 'video', ?, 'donor')", (*place, str(video)))
+            collection._db.commit()
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(outcome.errors, [])
+        golden = self.repository.folder / "Golden Copy" / "gbc"
+        self.assertTrue((golden / "Media" / "race.mp4").is_file())
+        return (golden / "gamelist.xml").read_text(encoding="utf-8")
+
+    def test_a_discarded_file_in_a_letter_folder_hands_over_its_media(self):
+        """Merkliste 148: F1 Championship (Brazil) in GBC official/F lost to (Europe), and its video was gone."""
+        text = self.letter_folder("F1 (USA).gbc", ["F1 (Brazil).gbc"])
+        self.assertIn("<path>./F1 (USA).gbc</path>", text)
+        self.assertIn("<video>./Media/race.mp4</video>", text)
+
+    def test_the_same_file_in_a_letter_folder_hands_over_its_information(self):
+        text = self.letter_folder("F1 (USA).gbc", ["F1 (USA).gbc"])
+        self.assertIn("<video>./Media/race.mp4</video>", text)
+        self.assertIn("<desc>Racing.</desc>", text)
+
+    def test_the_kept_file_in_a_letter_folder_gets_the_media(self):
+        text = self.letter_folder(None, ["F1 (Brazil).gbc", "F1 (USA).gbc"])
+        self.assertIn("<path>./F1 (USA).gbc</path>", text)
+        self.assertIn("<video>./Media/race.mp4</video>", text)
+
     def numbered_list(self):
         """pcengine with Featured Games numbered "003.Title" as on R36Ultra; returns build() -> the names there."""
         import workbench_db

@@ -505,18 +505,28 @@ def _collision_label(folder: str) -> str:
     return source if source is not None else PurePosixPath(plain).name
 
 
-def _heirs(root: Path, results) -> dict[tuple[str, str], list[tuple[str, str]]]:
+def _heirs(root: Path, results, members) -> dict[tuple[str, str], list[tuple[str, str]]]:
     """(folder, kept ROM) -> (folder, ROM) of the marked files of its game, casefolded: their media fill the
     categories it lacks (an identical copy that is not kept hands over its picture, also from another
-    folder of a planned merge)."""
+    folder of a planned merge). members: the folders of the platform; a file in a folder of letters is known
+    there with it (F/F1 Championship.zip in GBC official, Merkliste 148)."""
+    from workbench_db import folder_key, folder_path
+
+    directories = sorted(((folder_path(root, member), member) for member in members),
+                         key=lambda item: len(Path(item[0]).parts), reverse=True)  # the nearest one first
+
+    def place(path: Path) -> tuple[str, str]:
+        for directory, member in directories:
+            try:
+                return member, path.relative_to(directory).as_posix().casefold()
+            except ValueError:
+                continue
+        return folder_key(root, path.parent), path.name.casefold()
+
     heirs = {}
     for result in results:
         if result.keep and result.marked:
-            from workbench_db import folder_key
-
-            heir = result.keep[0].path
-            heirs[(folder_key(root, heir.parent), heir.name.casefold())] = [
-                (folder_key(root, entry.path.parent), entry.path.name.casefold()) for entry in result.marked]
+            heirs[place(result.keep[0].path)] = [place(entry.path) for entry in result.marked]
     return heirs
 
 
@@ -564,7 +574,8 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
     def hands_over(other: str, marked: str, own: str) -> bool:
         """A marked file whose information goes to the kept one: the same file in another folder, or any copy
         of the game in another collection (Merkliste 50: the own file lost to Paket2's, its entry stays)."""
-        return other != folder and (marked == own or _other_collection(other, folder))
+        same = PurePosixPath(marked).name == PurePosixPath(own).name
+        return other != folder and (same or _other_collection(other, folder))
 
     for (heir_folder, own), twins in (heirs or {}).items():
         if heir_folder == folder and own not in items:
@@ -1132,7 +1143,7 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
         with Collection(root) as collection:
             effective = with_own_settings(config, collection.own_config(row.folder))
         results = open_platform(root, folder_path(root, row.folder), effective)
-        heirs = _heirs(root, results)
+        heirs = _heirs(root, results, members)
         numbers = kept_numbers(root, results)
         for folder in members:
             with Collection(root) as collection:
