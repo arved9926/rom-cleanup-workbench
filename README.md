@@ -7,7 +7,7 @@
 
 # Rom Cleanup Workbench
 
-Turns many unsorted ROM collections into one clean collection, the golden copy, and from it a version of its own for each device. Your collections are only read. A window for Windows and Linux, a terminal version for Linux, a UI in English, German, Italian, Spanish, French and Japanese.
+Turns one or several unsorted or partly overlapping ROM collections into one clean collection, the golden copy, and from it a version of its own for each device. Your collections are only read. A window for Windows and Linux, a terminal version for Linux, a UI in English, German, Italian, Spanish, French and Japanese.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Rom%20Cleanup%20Workbench/docs/logo/overview-dark.jpg">
