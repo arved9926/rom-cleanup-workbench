@@ -378,11 +378,13 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
     from rom_cleanup_workbench import marked_paths, rename_plan
     from workbench_db import _same_content, folder_path
     from workbench_gamelist import is_side_file
+    from workbench_ports import is_start_file, ports_folder
 
     directory = folder_path(root, folder)
     marked = {_key(path) for path in marked_paths(results)}
     renames = {_key(entry.path): target.name for entry, target in rename_plan(results)[0]}
     files = _game_files(directory)
+    ports = ports_folder(directory)
     if "/" in folder:  # sfc/Featured Games/sfc.cfg: a setting of that folder, of no use in the platform's
         stems = {name.casefold() for relative in files if PurePosixPath(relative).suffix.casefold() != ".cfg"
                  for name in (PurePosixPath(relative).stem, PurePosixPath(relative).name)}  # x.cfg, x.zip.cfg
@@ -391,7 +393,7 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
 
     # List numbers go, in a subfolder (top100) as in a platform folder (R36Ultra nes: 001 ... 500), Merkliste 92;
     # never in an arcade folder, where a number is a set's name (1942.zip).
-    width = None if is_arcade_folder(name) else list_number_width(
+    width = None if is_arcade_folder(name) or ports else list_number_width(
         relative for relative in files if "/" not in relative)
     if "/" in folder:  # a collection subfolder: only its list numbers go, no other number (# PT-BR #/1943 - ...)
         renames = {}
@@ -405,7 +407,7 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
             renames[_key(directory / relative)] = PurePosixPath(renamed).name
 
     # In arcade folders a number is the set's name (1942.zip): MAME finds the game by it.
-    numbered = {} if is_arcade_folder(name) or not titles else numbered_renames(files, titles)
+    numbered = {} if is_arcade_folder(name) or ports or not titles else numbered_renames(files, titles)
     for relative, renamed in numbered.items():
         renames.setdefault(_key(directory / relative), renamed)
     names = {}
@@ -422,6 +424,8 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
             if _same_content(directory / relative, owner[1]):
                 names[relative] = destination  # the other folder brings the very same file
                 continue
+            if ports and not is_start_file(relative):
+                continue  # data of a port two collections have: under another name no start file would find it
             if owner[0] != folder and is_side_file(destination):
                 # a save game or setting of the same game from another folder: the newest one is taken,
                 # never a second copy beside it (the emulator would read only one of them)
@@ -504,11 +508,14 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
     stamps: the folders' listings, so that a medium is looked up without a question per file."""
     from collections import Counter
 
+    from workbench_db import folder_path
     from workbench_export import _source_of
     from workbench_gamelist import is_side_file, title_of
+    from workbench_ports import is_start_file, ports_folder
 
     stamps = stamps if stamps is not None else _Stamps()
     info = collection.game_info(folder)
+    ports = ports_folder(folder_path(root, folder))
     # ROMs are matched without case (a gamelist.xml may write Qix for QIX), except where two names differ
     # only in case (possible on Linux): those keep their own information and media.
     roms = [rom.removeprefix("./") for rom in (item["rom"] for item in info.values())]
@@ -546,6 +553,8 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
     for own, item in items.items():
         if item["kind"] not in ("game", "folder") or is_side_file(own):
             continue  # a save game or setting (Title.srm, 720.cfg) is copied, but is no game of its own
+        if ports and not is_start_file(item["rom"].removeprefix("./")):
+            continue  # the data of a port are copied, but only its start file is the game (Merkliste 144)
         rom = renamed.get(own)
         if rom is None:
             continue  # not kept (marked), or its file is gone
@@ -989,6 +998,7 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         open_platform, overview, scan_all, with_own_settings,
     )
     from workbench_gamelist import build_gamelist
+    from workbench_ports import ports_folder
 
     root = Path(root)
     golden = golden_folder(root)
@@ -1034,6 +1044,9 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
     rows.sort(key=lambda row: (row.folder != row.system, row.folder.casefold()))
     with Collection(root) as collection:
         own_files = collection.golden_files()
+        # folders of ports an earlier version put loose into it: now they go there as they are (Merkliste 144)
+        left_out |= {folder for folder in {listed[0] for listed in own_files.values()}
+                     if "/" in folder and ports_folder(folder_path(root, folder).parent)}
         plan.away = [(name, folder) for name, folder in collection.sources() if not folder.is_dir()]
         # What the planning asks the network drive, read beforehand and side by side (Merkliste 52): the game
         # files of every folder and the folders of their media.

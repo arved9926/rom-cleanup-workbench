@@ -714,6 +714,8 @@ class Collection:
         if not self.root.is_dir():
             return []
         listings: dict[Path, set[str]] = {}
+        from workbench_ports import ports_folder
+
         sources = dict(self.sources())
         reached = {name: path.is_dir() for name, path in sources.items()}
 
@@ -750,7 +752,9 @@ class Collection:
                 if part not in listings[parent]:
                     return False
                 parent = parent / part
-            return True
+            # A folder of ports holds a game's data and is no folder of games any more: one integrated with an
+            # earlier version goes with its ports folder again (Merkliste 144).
+            return not ("/" in folder and ports_folder(parent.parent))
 
         gone = [folder for (folder,) in self._db.execute("SELECT folder FROM platforms") if not present(folder)]
         if gone:
@@ -2868,6 +2872,10 @@ def collection_subfolders(directory: Path) -> list[str]:
     if getattr(directory, "platform", None):
         return []  # a mixed folder's files of one platform (Merkliste 68): no subfolders of its own
     directory = _path(directory)
+    from workbench_ports import ports_folder
+
+    if ports_folder(directory):
+        return []  # its folders hold the data of its start files (Merkliste 144)
     # One reading of the folder: on Windows its listing already says what is a folder and what is hidden.
     # A call per entry took 20 s for the overview of a collection on a NAS (mame alone has 30,000 files).
     own, names = set(), []

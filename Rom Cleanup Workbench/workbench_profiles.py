@@ -496,6 +496,7 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
     from workbench_gamelist import is_bios
     from workbench_golden import GAMELIST, MEDIA_FOLDER, golden_folder
     from workbench_platforms import release_year
+    from workbench_ports import ports_folder
 
     golden = golden_folder(Path(root))
     with Collection(root) as collection:
@@ -572,9 +573,10 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
         # Files no entry names go along as helper files (a BIOS) or game folders (DOS), but a collection of games in
         # a subfolder (nes/HACKS) never does: the target has no such folder (Merkliste 86, 87).
         foreign = foreign_subfolders(golden / name) if golden is not None else set()
+        ports = golden is not None and ports_folder(golden / name)  # the settings of a port are its data
         rest = [relative for relative in own if relative not in claimed
                 and not relative.startswith(f"{MEDIA_FOLDER}/") and relative.split("/", 1)[0] not in foreign
-                and not emulator_file(relative)]
+                and (ports and "/" in relative or not emulator_file(relative))]
         extra[name] = rest
         extra_size[name] = sum(own[relative] for relative in rest)
     selection = Selection(profile, choices, extra, extra_size)

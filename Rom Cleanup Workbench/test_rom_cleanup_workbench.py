@@ -12177,6 +12177,97 @@ class IncludedCollectionsTerminalTests(OverviewTerminalBase):
                 self.assertEqual(collection.donors(), [])
 
 
+class PortsTests(OverviewWindowBase):
+    """Merkliste 144: in ports only the start files are games; their data folders go along as they are."""
+
+    DATA = {"Quake/id1/PAK0.PAK": b"pak", "Dinothawr/dinothawr.game": b"d1", "Dinothawr/second.game": b"d2",
+            "wsd/one.zip": b"1", "wsd/config/wsd.cfg": b"cfg", "saves/start.sav": b"save"}
+
+    def setUp(self):
+        super().setUp()
+        import workbench_db
+
+        self.write("nes", "Title (USA).nes", b"usa")
+        (self.roms / "ports").mkdir()
+        for name in ("Quake.sh", "Dinothawr.sh"):
+            self.write("ports", name, name.encode())
+        for name, data in self.DATA.items():
+            (self.roms / "ports" / name).parent.mkdir(parents=True, exist_ok=True)
+            self.write("ports", name, data)
+        (self.roms / "ports" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Quake.sh</path><name>Quake</name><desc>Shooter</desc></game>"
+            "<game><path>./Dinothawr/second.game</path><name>No game</name></game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms)
+        self.golden = self.repository.folder / "Golden Copy" / "ports"
+
+    def build(self):
+        import workbench_golden
+
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        self.assertIsNone(plan.problem)
+        return workbench_golden.run_golden(plan)
+
+    def files(self, folder):
+        return {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()}
+
+    def test_only_the_start_files_count_and_no_folder_can_be_integrated(self):
+        import workbench_db
+
+        rows = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual(rows["ports"].games, 2)
+        self.assertEqual([name for name in rows if name.startswith("ports/")], [])
+
+    def test_the_golden_copy_holds_the_folders_as_they_are(self):
+        self.build()
+        self.assertEqual(self.files(self.golden), {"Quake.sh", "Dinothawr.sh", "gamelist.xml", *self.DATA})
+        written = (self.golden / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertEqual(written.count("<game>"), 2)
+        self.assertIn("Shooter", written)
+        self.assertNotIn("second.game", written)
+
+    def test_a_folder_integrated_by_an_earlier_version_is_released_and_its_loose_files_go(self):
+        import workbench_db
+
+        with mock.patch("workbench_ports.ports_folder", return_value=False), \
+                mock.patch("workbench_ports.is_start_file", return_value=True):
+            workbench_db.overview(self.roms, self.config)
+            workbench_db.integrate_subfolder(self.roms, "ports/Dinothawr")
+            self.build()
+        self.assertIn("second.game", self.files(self.golden))  # loose, as 0.42 built it
+        self.build()
+        self.assertEqual(self.files(self.golden), {"Quake.sh", "Dinothawr.sh", "gamelist.xml", *self.DATA})
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.merges(), {})
+
+    def test_the_export_takes_the_folders_along(self):
+        from workbench_export import export_plan, run_export
+        from workbench_profiles import Profile
+
+        self.build()
+        target = self.roms.parent / "card"
+        profile = Profile("Card", "batocera", games_dir=str(target))
+        plan = export_plan(self.roms, "batocera", self.config, profile=profile)
+        self.assertIsNone(plan.problem)
+        run_export(plan)
+        self.assertLessEqual({"Quake.sh", "Dinothawr.sh", *self.DATA}, self.files(target / "ports"))
+        self.assertEqual(export_plan(self.roms, "batocera", self.config, profile=profile).foreign, [])
+
+    def test_data_under_the_same_name_in_two_collections_are_not_renamed(self):
+        import workbench_db
+
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        other = Path(elsewhere.name) / "PORTS"
+        (other / "Quake" / "id1").mkdir(parents=True)
+        (other / "Quake.sh").write_bytes(b"Quake.sh")
+        (other / "Quake" / "id1" / "PAK0.PAK").write_bytes(b"another pak")
+        with workbench_db.Collection(self.roms) as collection:
+            collection.add_source("Card", other.parent)
+        self.build()
+        self.assertEqual((self.golden / "Quake/id1/PAK0.PAK").read_bytes(), b"pak")
+        self.assertFalse([name for name in self.files(self.golden) if "[" in name])
+
+
 class GoldenCopyTests(OverviewWindowBase):
     """Step 2: cleaning up builds the golden copy; the collection is only read."""
 
