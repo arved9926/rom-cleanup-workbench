@@ -594,6 +594,67 @@ class AnalyzeTests(RedundanzTestCase):
         self.assertEqual(self.names(result.keep), ["Title (USA) (Alphabet).bin"])
         self.assertEqual(self.names(result.marked), ["Title (USA) (Alpha 2).bin", "Title (USA) (Alpha 1).bin"])
 
+    # Names of regions and languages (Merkliste 142) -------------------------------------------
+
+    def test_every_name_of_a_region_counts_as_that_region(self):
+        self.use_priority("Germany", "France", "Italy", "Spain", "Europe", "USA", "none", "Japan")
+        for place, names in enumerate((
+                ("Deutschland", "Germania", "Alemania", "Allemagne", "ドイツ", "GER"), ("Frankreich", "Francia"),
+                ("Italien", "Italia", "Italie"), ("Spanien", "España", "Espagne"), ("Europa", "EU", "E"),
+                ("US", "U", "États-Unis"))):
+            for name in names:
+                self.assertEqual(self.config.rank([name]), (place, place), name)
+        self.assertEqual(self.config.rank(["J"])[0], 7)
+
+    def test_the_region_comes_before_its_language_and_that_before_the_rest(self):
+        self.use_priority("Germany", "Europe", "USA", "none", "Japan", "Beta")
+        names = ["Title (Germany).bin", "Title (De).bin", "Title (Europe) (En,Fr,De).bin", "Title (USA) (En,De).bin",
+                 "Title (Europe) (En,Fr).bin", "Title (USA).bin", "Title (Europe) (En,De) (Beta).bin"]
+        ranks = [self.config.rank([], rf.parse_tag_groups(name)[1]) for name in names]
+        self.assertEqual([place for place, _best in ranks], [0, 0.5, 0.5, 0.5, 1, 2, 5])
+        self.assertLess(ranks[2], ranks[3])  # Europe before USA, both with German
+        for name in names[2:]:
+            self.write(name)
+        result = self.single()
+        self.assertEqual(self.names(result.keep), ["Title (Europe) (En,Fr,De).bin"])
+        notes = [str(note) for entry in result.marked for note in entry.notes]
+        self.assertTrue(any("Germany (De)" in note for note in notes), notes)
+
+    def test_a_language_never_pushes_a_file_back(self):
+        self.use_priority("USA", "Europe", "none", "Japan")
+        self.assertEqual(self.config.rank([], [["USA"], ["En", "Ja"]]), (0, 0))
+        self.assertEqual(self.config.rank([], [["En", "Ja"]]), (2, 2))
+        self.assertEqual(self.config.rank([], [["World"], ["En"], ["Ja"]]), (2, 2))
+        self.assertEqual(self.config.rank([], [["Ja"]])[0], 3.5)  # in Japanese only
+
+    def test_single_letters_count_only_in_round_brackets(self):
+        self.use_priority("Germany", "France", "none")
+        for name, expected in (("Title (F).bin", "france"), ("Title [f].bin", "f"), ("Title [F].bin", "f"),
+                               ("Title (f).bin", "f"), ("Title (G) [!].bin", "germany")):
+            entry = rf._entry_from_facts(Path("."), rf.FileFacts(name, 1, 1), self.config)
+            self.assertEqual(entry.tags[0], expected, name)
+
+    def test_own_names_are_added_and_may_take_a_name_over(self):
+        self.use_priority("Germany", "Asia", "none", aliases={"Germany": ["DE", "Bundesrepublik"], "Asia": ["JP"]})
+        self.assertEqual(self.config.rank(["Bundesrepublik"])[0], 0)
+        self.assertEqual(self.config.rank(["Allemagne"])[0], 0)
+        self.assertEqual(self.config.rank([], [["En", "De"]])[0], 0.5)  # stays a language
+        self.assertEqual(self.config.rank(["JP"])[0], 1)
+
+    def test_delete_keywords_find_the_other_names_of_a_region_but_no_language_list(self):
+        config = rf.Config(["USA", "none"], {}, ["Deutschland", "Deutsch"], [])
+        self.assertEqual(config.delete_reason(["germany"]), "Deutschland")
+        self.assertEqual(config.delete_reason([], [["de"]]), "Deutsch")
+        self.assertIsNone(config.delete_reason([], [["europe"], ["en", "fr", "de"]]))
+
+    def test_the_same_settings_written_differently_need_no_new_count(self):
+        from workbench_db import config_key
+
+        one = rf.Config(["Germany", "none"], {"Germany": ["DE", "GER"]}, ["Hack", "Beta"], ["Disc"])
+        other = rf.Config(["Deutschland", "keine"], {}, ["beta", "Hack"], ["Disc"])
+        self.assertEqual(config_key(one), config_key(other))
+        self.assertNotEqual(config_key(one), config_key(rf.Config(["USA", "none"], {}, ["Hack", "Beta"], ["Disc"])))
+
     def test_old_low_priority_tags_become_keywords_after_none(self):
         config = rf.Config(["USA", "none", "Japan"], {}, [], [], ["Beta", "Proto", "japan"])
         self.assertEqual(config.region_priority, ["USA", "none", "Japan", "Beta", "Proto"])
@@ -1851,8 +1912,8 @@ class OverviewWindowTests(OverviewWindowBase):
         window.toggle_keys()  # in the overview: its keys
         panel = window.keys_panel
         self.assertEqual(panel.context, "overview")
-        self.assertIn(("d", "Deep Scan on/off"), panel.key_labels)
-        self.assertEqual(len(panel.notes), 5)  # the overview's explanation lives here now, one point each
+        self.assertIn(("d", "Deep Scan: one, all or only outdated"), panel.key_labels)
+        self.assertEqual(len(panel.notes), 7)  # the overview's explanation lives here now, one point each
         self.assertEqual(panel.notes[1].split(":")[0], "State “changed”")
         self.assertFalse(window._overview_keys_work())  # nothing acts behind the keys
         window._on_escape()
@@ -1876,7 +1937,7 @@ class OverviewWindowTests(OverviewWindowBase):
         # Tk sends keys only to a window with the focus, which a test cannot rely on: the list passes
         # its keys on to the window's bindings, and those call these methods.
         self.assertIn(str(window.root), tree.bindtags())
-        keys = {"<KeyPress-d>": "_toggle_full_key", "<KeyPress-a>": "_scan_all_key", "<KeyPress-c>": "show_credits",
+        keys = {"<KeyPress-d>": "_deep_scan_key", "<KeyPress-a>": "_scan_all_key", "<KeyPress-c>": "show_credits",
                 "<KeyPress-q>": "_quit_key", "<Escape>": "_on_escape", "<KeyPress-r>": "reanalyze",
                 "<KeyPress-s>": "toggle_settings", "<KeyPress-f>": "choose_directory"}
 
@@ -1884,10 +1945,9 @@ class OverviewWindowTests(OverviewWindowBase):
             getattr(window, keys[key])()  # looked up now, so that the mocks below take effect
             window.root.update()
 
-        press("<KeyPress-d>")
-        self.assertTrue(window.overview_panel.full.get())
-        press("<KeyPress-d>")
-        self.assertFalse(window.overview_panel.full.get())
+        with mock.patch.object(window.overview_panel, "show_scan_menu") as menu:
+            press("<KeyPress-d>")
+        menu.assert_called_once_with(full=True)
         with mock.patch.object(window, "scan_all") as scan_all:
             press("<KeyPress-a>")
         scan_all.assert_called_once()
@@ -1901,7 +1961,7 @@ class OverviewWindowTests(OverviewWindowBase):
         with mock.patch.object(window, "scan_all") as scan_all, \
                 mock.patch.object(window, "open_platform", side_effect=AssertionError("opened")):
             press("<KeyPress-r>")
-        scan_all.assert_called_once_with(only="nes")  # scanned in the overview, not opened
+        scan_all.assert_called_once_with(only="nes", full=False)  # scanned in the overview, not opened
         press("<KeyPress-s>")  # no settings without a configuration file (with one: the general ones, Merkliste 102)
         self.assertIsNone(window.settings_panel)
         press("<KeyPress-f>")
@@ -2258,7 +2318,7 @@ class ScanAllTests(OverviewWindowBase):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         panel = window.overview_panel
-        widgets = [panel.hide_box, panel.full_box, *panel.buttons]
+        widgets = [panel.hide_box, *panel.buttons]
         for width in (1900, 900):
             window.root.geometry(f"{width}x700")
             for _ in range(5):
@@ -2273,6 +2333,86 @@ class ScanAllTests(OverviewWindowBase):
             if width == 900:
                 self.assertGreater(len(lines), 1)
                 self.assertGreater(panel.controls.winfo_height(), panel.buttons[0].winfo_reqheight() * 2)
+
+    def test_the_filter_finds_platforms_in_the_overview_and_the_golden_copy(self):
+        """Merkliste 143."""
+        import workbench_db
+        import workbench_golden
+
+        self.fill()
+        (self.roms / "PORTS").mkdir()
+        self.write("PORTS", "Quake.sh", b"q")
+        (self.roms / "mastersystem").mkdir()
+        self.write("mastersystem", "Alex (USA).sms", b"a")
+        (self.roms / "sms").mkdir()
+        self.write("sms", "Bubble (USA).sms", b"b")
+        workbench_db.scan_all(self.roms, config=self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        self.assertNotIn("disabled", window.search_entry.state())
+        self.assertEqual(window.filter_label.cget("text"), "Filter platform names:")
+        self.assertEqual(window.focus_search(), "break")
+
+        def shown(text):
+            window._filter_text().set(text)
+            window.leave_search()
+            return [row.folder for row in panel.visible()]
+
+        self.assertEqual(shown("port"), ["PORTS"])
+        self.assertEqual(panel.selected(), "PORTS")
+        self.assertEqual(shown("sms"), ["mastersystem"])  # by a folder below it
+        self.assertEqual(shown("sega"), ["mastersystem"])  # by its manufacturer
+        self.assertEqual(shown("nothing like it"), [])
+        self.assertIsNone(panel.selected())
+        shown("port")
+        window.open_golden()
+        golden = window.golden_panel
+        self.assertEqual(len(golden.order), 4)  # a filter of its own
+        window._filter_text().set("nintendo")
+        window.leave_search()
+        self.assertEqual(sorted(golden.order), ["nes", "snes"])
+        window._on_escape()  # clears the filter first
+        self.assertEqual(len(golden.order), 4)
+        window._on_escape()
+        self.assertIsNone(window.golden_panel)
+        self.assertEqual(window.platform_search.get(), "port")  # still there
+        with mock.patch.object(window, "close") as close:
+            window._on_escape()
+            self.assertEqual(len(panel.visible()), 4)
+            close.assert_not_called()
+            window._on_escape()
+        close.assert_called_once()
+
+    def test_the_scan_buttons_offer_one_all_and_only_outdated(self):
+        """Merkliste 141."""
+        self.fill()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        panel = window.overview_panel
+        panel.select("nes")
+        self.assertEqual([button.cget("text") for button in (panel.scan_button, panel.deep_button)],
+                         ["Scan ▾", "Deep Scan ▾"])
+        for full in (False, True):
+            menu = panel.scan_menu(full)
+            self.assertEqual([menu.entrycget(index, "label") for index in range(menu.index("end") + 1)],
+                             ["One", "All", "Only Outdated"])
+            with mock.patch.object(window, "scan_all") as scan_all:
+                for index in range(3):
+                    menu.invoke(index)
+            self.assertEqual(scan_all.call_args_list, [
+                mock.call(only="nes", full=full), mock.call(full=full), mock.call(full=full, outdated=True)])
+
+    def test_only_outdated_scans_what_changed_or_was_never_scanned(self):
+        import workbench_db
+
+        self.fill()
+        self.assertEqual({name for name, _files, _read in workbench_db.scan_all(self.roms, outdated=True)},
+                         {"nes", "snes"})
+        self.assertEqual(workbench_db.scan_all(self.roms, outdated=True), [])
+        self.write("snes", "New (USA).sfc", b"new")
+        self.assertEqual([name for name, _files, _read in workbench_db.scan_all(self.roms, outdated=True)], ["snes"])
 
     def test_the_window_scans_all_and_shows_the_numbers(self):
         self.fill()
@@ -2407,7 +2547,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
                 await self.settle(app, pilot)
                 row = app.screen.query_one("#overview-buttons")
                 shown = [widget for widget in row.children if widget.display]
-                self.assertEqual(len(shown), 11)  # nine buttons and two switches (no Enrich since Merkliste 65); Cancel only while scanning
+                self.assertEqual(len(shown), 10)  # nine buttons and a switch (no Enrich since Merkliste 65); Cancel only while scanning
                 for widget in shown:
                     region = widget.region
                     self.assertGreaterEqual(region.x, row.region.x, (width, widget.id))
@@ -2562,21 +2702,46 @@ class OverviewTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertEqual(list(self.overview_rows(app)), ["nes", "snes", "bios", "*line*", "*total*"])  # Nintendo, Other
 
-    async def test_d_switches_the_deep_scan_and_the_title_is_green(self):
+    async def test_d_asks_what_the_deep_scan_reads_and_the_title_is_green(self):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-            box = app.screen.query_one("#overview-full")
-            self.assertEqual(str(box.label), "Deep Scan")
-            await pilot.press("d")
-            await pilot.pause()
-            self.assertTrue(box.value)
+            for key, button, full in (("d", "#overview-full", True), (None, "#overview-scan", False)):
+                with mock.patch.object(app, "scan_all") as scan_all:
+                    if key:
+                        await pilot.press(key)
+                    else:
+                        await pilot.click(button)
+                    await pilot.pause()
+                    self.assertEqual([str(item) for item in app.screen.labels],
+                                     ["One", "All", "Only Outdated", "Cancel"])
+                    await pilot.press("right", "right", "enter")
+                    await pilot.pause()
+                    self.assertEqual(scan_all.call_args.args[1:], (full,))
+                    self.assertEqual(scan_all.call_args.kwargs, {"outdated": True})
             title = app.screen.query_one("#overview-title")
             self.assertEqual(title.styles.color.hex.lower(), "#3fb950")
             await pilot.press("enter")  # a platform: "Platform: nes" below the help
             await self.settle(app, pilot)
             info = app.query_one("#info").render()
             self.assertEqual(str(info), "Platform: nes")
+
+    async def test_the_filter_finds_platforms(self):
+        """Merkliste 143."""
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 30)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("slash", *"snes")
+            await pilot.pause()
+            self.assertEqual(list(self.overview_rows(app)), ["snes", "*line*", "*total*"])
+            await pilot.press("enter")  # to the table, opens nothing
+            await pilot.pause()
+            self.assertTrue(app.overview_open())
+            self.assertEqual(app.focused.id, "overview-table")
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(list(self.overview_rows(app)), ["nes", "snes", "*line*", "*total*"])
+            self.assertTrue(app.is_running)
 
     async def test_a_click_on_a_heading_sorts(self):
         app = self.app(self.roms)
@@ -13297,9 +13462,9 @@ class ScraperIncludedCollectionTests(OverviewWindowBase):
         other = tempfile.TemporaryDirectory()
         self.addCleanup(other.cleanup)
         self.other = Path(other.name) / "Handheld"
-        (self.other / "PORTS" / "Cave_Story").mkdir(parents=True)
+        (self.other / "PORTS").mkdir(parents=True)
         (self.other / "PORTS" / "Quake.sh").write_bytes(b"quake")
-        (self.other / "PORTS" / "Cave_Story" / "Doukutsu.exe").write_bytes(b"cave")
+        (self.other / "PORTS" / "Cave Story.sh").write_bytes(b"cave")
         workbench_db.overview(self.roms, self.config)
         with workbench_db.Collection(self.roms) as collection:
             collection.add_source("Handheld", self.other)
@@ -13313,14 +13478,14 @@ class ScraperIncludedCollectionTests(OverviewWindowBase):
 
     def scrape(self):
         ports = self.golden / "ports"
-        self.assertTrue((ports / "Cave_Story" / "Doukutsu.exe").is_file())
+        self.assertTrue((ports / "Cave Story.sh").is_file())
         for path in ("downloaded_images/Quake-image.png", "manuals/Quake.pdf"):
             (ports / path).parent.mkdir(exist_ok=True)
             (ports / path).write_bytes(path.encode())
         (ports / "gamelist.xml").write_text(
             "<gameList><game><path>./Quake.sh</path><name>Quake</name><desc>Found online.</desc>"
             "<image>./downloaded_images/Quake-image.png</image></game>"
-            "<game><path>./Cave_Story/Doukutsu.exe</path><name>Cave Story</name><desc>A cave.</desc></game>"
+            "<game><path>./Cave Story.sh</path><name>Cave Story</name><desc>A cave.</desc></game>"
             "</gameList>", encoding="utf-8")
 
     def test_f12_takes_back_what_a_scraper_added_to_an_included_collection(self):
@@ -13346,8 +13511,8 @@ class ScraperIncludedCollectionTests(OverviewWindowBase):
         page = workbench_golden.golden_page(self.roms, next(
             row.platform for row in workbench_golden.golden_overview(self.roms) if row.name == "ports"))
         games = {game.file: game for game in page.games}
-        game = games["Cave_Story/Doukutsu.exe"]
-        self.assertEqual(game.source_rom, "Cave_Story/Doukutsu.exe")
+        game = games["Cave Story.sh"]
+        self.assertEqual(game.source_rom, "Cave Story.sh")
         self.assertEqual(workbench_golden.golden_game_info(self.roms, game)["name"], "Cave Story")
 
     def test_the_question_names_only_platforms_with_changes(self):
@@ -13922,6 +14087,17 @@ class GoldenPageLookTerminalTests(OverviewTerminalBase):
             keys = [key.value for key in table.rows]
             self.assertEqual(keys, ["*maker*Nintendo", "nes", "gb", "snes", "*total*"])  # 1983, 1989, 1990
             self.assertEqual(page.selected().name, "nes")
+            await pilot.press("slash", *"tgb", "home", "delete")  # letters stay in the field; Merkliste 143
+            await pilot.pause()
+            self.assertEqual([key.value for key in table.rows], ["*maker*Nintendo", "gb", "*total*"])
+            await pilot.press("enter")  # to the table, opens nothing
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            self.assertIs(page.focused, table)
+            await pilot.press("escape")  # clears the filter first
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            self.assertEqual(len(table.rows), 5)
 
 
 class ProfilePageTerminalTests(OverviewTerminalBase):

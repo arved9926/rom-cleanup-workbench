@@ -1875,6 +1875,16 @@ def _games_among(files, has_gamelist: bool, named) -> list:
     return games + sorted(folders, key=str.casefold)
 
 
+def folder_matches(row: GoldenRow, pattern: str) -> bool:
+    """The filter of the golden copy's page (Merkliste 143): the folder, its manufacturer and the folders of the
+    collection it came from."""
+    from rom_cleanup_workbench import text_matches
+    from workbench_db import shown_key
+    from workbench_platforms import manufacturer_label
+
+    return text_matches([row.name, manufacturer_label(row.name) or "", *map(shown_key, row.sources)], pattern)
+
+
 def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
     """Every folder of the golden copy, by name, from the database's list of its files and one look at each
     gamelist.xml and at each folder's time (a scraper may have added something: state "scraped"). states: platform folder -> state of its

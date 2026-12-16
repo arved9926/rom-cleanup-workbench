@@ -17,7 +17,7 @@ a = Analysis(
         "rom_cleanup_workbench_window", "rom_cleanup_workbench_tui", "workbench_db", "workbench_view",
         "workbench_golden", "workbench_export", "workbench_profiles", "workbench_gamelist", "workbench_genres",
         "workbench_platforms", "workbench_enrich", "workbench_distribute", "workbench_extension_table",
-        "workbench_extensions", "workbench_keys", "workbench_ports", "workbench_state", "translations", "make_tutorial_collection",
+        "workbench_extensions", "workbench_keys", "workbench_ports", "workbench_regions", "workbench_state", "translations", "make_tutorial_collection",
         "PIL.Image",
     ] + collect_submodules("textual") + collect_submodules("rich"),
     datas=collect_data_files("textual") + [(str(program / "icon.png"), ".")],

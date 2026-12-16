@@ -62,7 +62,8 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
                                         ("r  F5", "keys.scan"), ("a", "keys.scan_all"),
                                         ("F12", "keys.cleanup_all"), ("j", "keys.merge"),
                                         ("F2", "keys.rename"), ("t", "keys.system"), ("v", "keys.normalize"),
-                                        ("b", "keys.export"), ("g", "keys.golden_view")]),
+                                        ("b", "keys.export"), ("g", "keys.golden_view"),
+                                        ("/", "keys.filter_platforms")]),
             ("keys.section.switches", [("d", "keys.deep_scan"), ("h", "keys.hide_empty"), ("n", "keys.no_games")]),
             ("keys.section.program", [("s", "keys.general_settings"), ("f", "keys.other_roms_folder"), *zoom,
                                       ("c", "keys.credits"),
@@ -93,7 +94,8 @@ def key_notes(context: str) -> list[str]:
     """Explanations below the keys, one point each: in the overview what its states and switches mean."""
     if context == OVERVIEW:
         return [tr("keys.note.open"), tr("keys.note.state", changed=tr("overview.state.changed")),
-                tr("keys.note.scan"), tr("keys.note.scan_all"),
+                tr("keys.note.scan"), tr("keys.note.scan_all"), tr("keys.note.scan_outdated"),
+                tr("keys.note.filter_platforms"),
                 tr("keys.note.no_games", no_games=tr("overview.state.no_games"), omitted=tr("overview.state.omitted"))]
     return []
 

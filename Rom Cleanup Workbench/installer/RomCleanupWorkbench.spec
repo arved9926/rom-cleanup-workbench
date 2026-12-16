@@ -13,7 +13,7 @@ a = Analysis(
         "rom_cleanup_workbench_window", "workbench_db", "workbench_view", "workbench_golden", "workbench_export",
         "workbench_profiles", "workbench_gamelist", "workbench_genres", "workbench_platforms", "workbench_enrich",
         "workbench_distribute", "workbench_extension_table", "workbench_extensions", "workbench_keys",
-        "workbench_ports", "workbench_state", "translations", "make_tutorial_collection", "PIL.Image",
+        "workbench_ports", "workbench_regions", "workbench_state", "translations", "make_tutorial_collection", "PIL.Image",
     ],
     # the terminal version and the tests stay out (the window does not need Textual)
     excludes=["rom_cleanup_workbench_tui", "textual", "rich", "test_rom_cleanup_workbench", "run_tests"],

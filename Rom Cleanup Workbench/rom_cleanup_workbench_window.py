@@ -802,9 +802,11 @@ class GoldenPanel:
         """The rows by manufacturer as in the overview (a heading with the group's sums, its folders below it by
         the year the console came out), with what the chosen profile takes from each folder (selection), or the
         whole golden copy."""
-        from workbench_golden import complete_of, megabytes
+        from workbench_golden import complete_of, folder_matches, megabytes
         from workbench_platforms import group_rows
 
+        pattern = self.window.golden_search.get()
+        shown_rows = [row for row in self.rows.values() if folder_matches(row, pattern)]
         self.selection = selection
         tree = self.tree
         chosen = tree.selection()
@@ -823,7 +825,7 @@ class GoldenPanel:
             return tr("profile.taken_value", taken=_count(taken), total=_count(games)) if selection is not None else ""
 
         self.order = []  # the folders as shown
-        for label, members in group_rows(list(self.rows.values()), by_year=True):
+        for label, members in group_rows(shown_rows, by_year=True):
             group = self._MAKER + label
             numbers = [counted(row) for row in members]
             tree.insert("", "end", group, text=label, tags=("maker",), open=True,
@@ -840,9 +842,12 @@ class GoldenPanel:
                                     tr("golden.overview.yes") if row.gamelist else "–",
                                     tr(f"overview.golden.{row.state}") if row.state else ""))
                 self.order.append(row.name)
-        rows = list(self.rows.values())
-        total_size = selection.size() if selection is not None else sum(row.size for row in rows)
-        taken_total = len(selection.taken()) if selection is not None else ""
+        rows = shown_rows
+        total_size, taken_total = sum(row.size for row in rows), ""
+        if selection is not None:
+            total_size, taken_total = selection.size(), len(selection.taken())
+            if len(rows) < len(self.rows):  # filtered: the sums of what is shown
+                total_size, taken_total = sum(counted(row)[2] for row in rows), sum(counted(row)[0] for row in rows)
         tree.insert("", "end", "*total*", text=tr("overview.total"), tags=("total",),
                     values=("", _count(taken_total) if selection is not None else "", _count(sum(row.games for row in rows)),
                             megabytes(total_size), _count(sum(row.media for row in rows)),
@@ -859,6 +864,9 @@ class GoldenPanel:
             if tree.exists(item):
                 tree.selection_set(item)
                 tree.focus(item)
+        if not tree.selection() and self.order:  # what was chosen is filtered away
+            tree.selection_set(self.order[0])
+            tree.focus(self.order[0])
 
     def selected(self):
         selection = self.tree.selection()
@@ -1440,7 +1448,7 @@ class OverviewPanel:
         heading.columnconfigure(1, weight=1)
         ttk.Label(heading, text=tr("overview.title"), font=window.bold_font,
                   foreground=_KEEP_TEXT).grid(row=0, column=0, sticky="nw", padx=(0, 16), pady=(6, 0))
-        # On screen: (Cancel while scanning) Hide empty, Deep Scan, Open, Scan, Scan all, Merge, Rename,
+        # On screen: (Cancel while scanning) Hide empty, Open, Scan, Deep Scan, Merge, Rename,
         # Normalize, Enrich, Export; what does not fit moves to a further line.
         self.controls = _FlowRow(heading)
         self.controls.grid(row=0, column=1, sticky="ew")
@@ -1451,14 +1459,10 @@ class OverviewPanel:
         self.hide_box = ttk.Checkbutton(self.controls, text=tr("overview.hide_empty"), variable=self.hide_empty,
                                         command=self._hide_empty_changed, style=_DOT_STYLE)
         self.controls.add(self.hide_box)
-        self.full = tk.BooleanVar(frame, False)
-        self.full_box = ttk.Checkbutton(self.controls, text=tr("overview.full"), variable=self.full,
-                                        style=_DOT_STYLE)
-        self.controls.add(self.full_box)
         self.buttons = []
         for key, command in (("overview.open", self.open),
-                             ("overview.scan", self.scan),
-                             ("overview.scan_all", window.scan_all), ("overview.merge", window._merge_key),
+                             ("overview.scan", self.show_scan_menu),
+                             ("overview.full", lambda: self.show_scan_menu(full=True)), ("overview.merge", window._merge_key),
                              ("overview.rename", window._rename_key),
                              ("overview.sources", window._sources_key),
                              ("golden.view_button", window._view_golden),
@@ -1468,6 +1472,9 @@ class OverviewPanel:
             self.controls.add(button)
             self.buttons.append(button)
         self.golden_button, self.export_button = self.buttons[-2:]
+        self.scan_button, self.deep_button = self.buttons[1:3]
+        for button in (self.scan_button, self.deep_button):  # they open a menu: One, All, Only Outdated
+            button.configure(text=button.cget("text") + " ▾")
         self.refresh_export()
 
         self.sort_column, self.sort_descending = load_overview_sort(window.settings_path)
@@ -1510,11 +1517,13 @@ class OverviewPanel:
 
     def visible(self) -> list:
         """The rows shown, in the chosen order: all, or without the folders that hold no game file. A folder
-        that goes into another (planned merge) is shown below that one, not here."""
-        from workbench_db import sort_rows
+        that goes into another (planned merge) is shown below that one, not here. With text in the filter only
+        what it finds."""
+        from workbench_db import platform_matches, sort_rows
 
         rows = [row for row in self.rows.values() if (row.has_games or row.sources or not self.hide_empty.get())
-                and not getattr(row, "merged_into", None) and not getattr(row, "parent", None)]
+                and not getattr(row, "merged_into", None) and not getattr(row, "parent", None)
+                and platform_matches(row, self.rows, self.window.platform_search.get())]
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
     def sort_by(self, column: str) -> None:
@@ -1777,8 +1786,33 @@ class OverviewPanel:
             folder = row.merged_into or row.parent
         self.window.open_platform(folder, rescan=rescan, full=full)
 
-    def scan(self) -> None:
-        """r, F5 and Scan: the highlighted platform is scanned here, in the overview; Enter opens it."""
+    def scan_menu(self, full: bool = False) -> tk.Menu:
+        """What Scan or Deep Scan reads: the highlighted platform, all, or what is outdated (Merkliste 141)."""
+        if getattr(self, "_scan_menu", None) is not None:
+            self._scan_menu.destroy()
+        menu = self._scan_menu = tk.Menu(
+            self.frame, tearoff=False, background=_DARK_GRAY, foreground=_WHITE, activebackground=_SELECTED,
+            activeforeground=_WHITE, disabledforeground=_LIGHT_GRAY, font=tkfont.nametofont("TkDefaultFont"))
+        menu.add_command(label=tr("overview.scan_one"), command=lambda: self.scan(full),
+                         state="normal" if self.selected() is not None else "disabled")
+        menu.add_command(label=tr("overview.scan_all"), command=lambda: self.window.scan_all(full=full))
+        menu.add_command(label=tr("overview.scan_outdated"),
+                         command=lambda: self.window.scan_all(full=full, outdated=True))
+        return menu
+
+    def show_scan_menu(self, full: bool = False) -> None:
+        """Scan, Deep Scan and d: the menu below the button."""
+        if self.window._batch is not None or self.window._busy is not None:
+            return
+        button = self.deep_button if full else self.scan_button
+        menu = self.scan_menu(full)
+        try:
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def scan(self, full: bool = False) -> None:
+        """r, F5 and Scan, One: the highlighted platform is scanned here, in the overview; Enter opens it."""
         folder = self.selected()
         if folder is None or (self.window._batch is not None or self.window._busy is not None):
             return
@@ -1787,7 +1821,7 @@ class OverviewPanel:
             return
         if self.rows[folder].parent:  # a collection subfolder: its platform, with it if integrated
             folder = self.rows[folder].merged_into or self.rows[folder].parent
-        self.window.scan_all(only=folder)
+        self.window.scan_all(only=folder, full=full)
 
     def toggle_no_games(self) -> None:
         """Key n: the highlighted folder holds no games (or does again)."""
@@ -1818,7 +1852,7 @@ class OverviewPanel:
 
     def set_scanning(self, scanning: bool) -> None:
         """While all platforms are scanned, only Cancel works."""
-        for widget in self.buttons + [self.full_box]:
+        for widget in self.buttons:
             widget.state(["disabled"] if scanning else ["!disabled"])
         self.controls.show(self.cancel_button, scanning)
         if not scanning:
@@ -1909,6 +1943,9 @@ class ReviewWindow:
         self.info = tk.StringVar(self.root)
         self.folder = tk.StringVar(self.root)
         self.search = tk.StringVar(self.root)
+        # The same field filters the platforms in the overview and on the golden copy's page (Merkliste 143).
+        self.platform_search = tk.StringVar(self.root)
+        self.golden_search = tk.StringVar(self.root)
         self._search_job = None
         self._striped = set()
         self._group_ids = {}
@@ -2265,8 +2302,9 @@ class ReviewWindow:
         self._show_short_keys()
         self._hide_panel()
 
-    def scan_all(self, only: str | None = None) -> None:
-        """Scans every platform in the background (with only: that one, r); each is saved at once; nothing
+    def scan_all(self, only: str | None = None, full: bool = False, outdated: bool = False) -> None:
+        """Scans every platform in the background (with only: that one, r; outdated: those that changed or were
+        never scanned; full: every file is read again); each is saved at once; nothing
         is deleted. The overview stays."""
         from workbench_db import ScanCancelled, scan_all
 
@@ -2276,7 +2314,6 @@ class ReviewWindow:
         answer, cancel, state = queue.Queue(), threading.Event(), {"rows": queue.Queue(), "only": only}
         self._batch = (answer, cancel)
         state["banner"] = self._show_banner(tr("scan_all.patience")) if only is None else None
-        full = panel.full.get()
         root = self.collection_root
         try:
             config = self.config_loader()
@@ -2293,7 +2330,7 @@ class ReviewWindow:
         def work():
             try:
                 answer.put(("done", scan_all(root, full=full, progress=report, config=config,
-                                             finished_row=state["rows"].put, only=only)))
+                                             finished_row=state["rows"].put, only=only, outdated=outdated)))
             except ScanCancelled:
                 answer.put(("cancelled", None))
             except Exception as error:  # every error must reach the window
@@ -2642,13 +2679,14 @@ class ReviewWindow:
         self.settings_button = ttk.Button(bottom, text=tr("window.button.settings"), command=self.toggle_settings)
         if self.config_file is not None:
             self.settings_button.pack(side="right")
-        ttk.Label(bottom, text=tr("window.filter")).pack(side="left", padx=(0, 8))
+        self.filter_label = ttk.Label(bottom, text=tr("window.filter"))
+        self.filter_label.pack(side="left", padx=(0, 8))
         self.search_entry = ttk.Entry(bottom, textvariable=self.search, width=_FILTER_MIN_CHARS)
         self.search_entry.pack(side="left", fill="x", expand=True)
         self._bind_search_entry()
         self.bottom_row = bottom
         # Everything that acts on the file list; locked while the settings take its place.
-        self._list_controls = [reanalyze, folder, self.search_entry]
+        self._list_controls = [reanalyze, folder]  # the filter field: _refresh_filter
 
         # Above the green row, so that it stays the second-to-last row of the window.
         options = ttk.Frame(self.root, padding=(8, 8, 8, 0))
@@ -2722,7 +2760,7 @@ class ReviewWindow:
         keys = {
             "x": self.demote_selected, "k": self.promote_selected, "s": self.toggle_settings,
             "f": self.choose_directory, "r": self.reanalyze, "c": self.show_credits, "q": self._quit_key,
-            "a": self._scan_all_key, "d": self._toggle_full_key, "h": self._hide_empty_key,
+            "a": self._scan_all_key, "d": self._deep_scan_key, "h": self._hide_empty_key,
             "n": self._no_games_key, "g": self._g_key, "o": self._open_golden_folder, "p": self._p_key,
             "e": self._edit_key, "z": self.toggle_compact,
             "j": self._merge_key, "t": self._system_key, "v": self._normalize_key,
@@ -2772,7 +2810,8 @@ class ReviewWindow:
         # Without the window's bindtag, typing an "x" or "k" here cannot change a deletion mark.
         entry = self.search_entry
         entry.bindtags((str(entry), entry.winfo_class(), "all"))
-        self.search.trace_add("write", lambda *_args: self._search_changed())
+        for text in (self.search, self.platform_search, self.golden_search):
+            text.trace_add("write", lambda *_args: self._search_changed())
         entry.bind("<Return>", lambda _event: self.leave_search())
         entry.bind("<Tab>", lambda _event: self.leave_search())
         entry.bind("<Shift-Tab>", lambda _event: self.leave_search())
@@ -3351,16 +3390,39 @@ class ReviewWindow:
         if self._overview_keys_work():
             self.overview_panel.toggle_hide_empty()
 
-    def _toggle_full_key(self) -> None:
-        if self._overview_keys_work() and self._batch is None:
-            self.overview_panel.full.set(not self.overview_panel.full.get())
+    def _deep_scan_key(self) -> None:
+        if self._overview_keys_work():
+            self.overview_panel.show_scan_menu(full=True)
 
     def _close_settings_key(self) -> None:
         if self.settings_panel is not None and not self._questions:
             self.close_settings()
 
+    def _filter_place(self) -> str | None:
+        """What the filter field works on now: the files ("list"), the platforms of the overview or the folders of
+        the golden copy; None while something else lies on top."""
+        if not self._list_locked():
+            return "list"
+        if (self.settings_panel is not None or self.folder_panel is not None or self.keys_panel is not None
+                or self.info_panel is not None or self.edit_panel is not None or self.profile_form is not None
+                or self._questions):
+            return None
+        if self.golden_panel is not None:
+            return "golden"
+        return "overview" if self.overview_panel is not None else None
+
+    def _filter_text(self) -> tk.StringVar:
+        return {"overview": self.platform_search, "golden": self.golden_search}.get(self._filter_place(), self.search)
+
+    def _refresh_filter(self) -> None:
+        place = self._filter_place()
+        self.search_entry.state(["disabled"] if place is None else ["!disabled"])
+        if place is not None:
+            self.filter_label.configure(text=tr("window.filter" if place == "list" else "window.filter_platforms"))
+            self.search_entry.configure(textvariable=self._filter_text())
+
     def focus_search(self) -> str | None:
-        if self._list_locked():
+        if self._filter_place() is None or self._golden_busy():
             return None
         self.search_entry.focus_set()
         self.search_entry.selection_range(0, "end")
@@ -3370,9 +3432,10 @@ class ReviewWindow:
     def leave_search(self, clear: bool = False) -> str:
         """Shows the current result at once and returns to the list; Esc also clears the search."""
         if clear:
-            self.search.set("")
+            self._filter_text().set("")
         self._apply_search()
-        self.tree.focus_set()
+        panel = {"overview": self.overview_panel, "golden": self.golden_panel}.get(self._filter_place(), self)
+        panel.tree.focus_set()
         return "break"
 
     def _search_changed(self) -> None:
@@ -3384,6 +3447,15 @@ class ReviewWindow:
         if self._search_job is not None:
             self.root.after_cancel(self._search_job)
             self._search_job = None
+        place = self._filter_place()
+        if place == "overview":
+            self.overview_panel._fill()
+            return
+        if place == "golden":
+            self.golden_panel.show(self.golden_panel.selection)
+            return
+        if place is None:
+            return  # the field was left behind by another page, which reads its text when it comes back
         self._show_all_groups()
         # Rows hidden by the search leave the selection; x and k should work on what is shown.
         if not self.tree.selection():
@@ -3913,7 +3985,7 @@ class ReviewWindow:
             self.status.set(banner)  # what runs now, not the message of the work before (Merkliste 78)
         self._busy = "writing" if writing else "reading"
         panel = self.overview_panel
-        widgets = (panel.buttons + [panel.full_box]) if panel is not None else []
+        widgets = list(panel.buttons) if panel is not None else []
         for widget in widgets:
             widget.state(["disabled"])
         golden = self.golden_panel  # its profile's choice and buttons too (Merkliste 38)
@@ -4644,6 +4716,8 @@ class ReviewWindow:
         elif self._merge_source is not None and self._overview_keys_work():
             self._merge_source = None
             self.status.set(tr("merge.cancelled"))
+        elif self._filter_place() in ("overview", "golden") and self._filter_text().get():
+            self.leave_search(clear=True)  # first all platforms again, then back or close
         elif self.keys_panel is not None:
             self.close_keys()
         elif self.edit_panel is not None:
@@ -4673,6 +4747,7 @@ class ReviewWindow:
         locked = self._list_locked()
         for widget in self._list_controls:
             widget.state(["disabled"] if locked else ["!disabled"])
+        self._refresh_filter()
         self.settings_button.state(["disabled"] if self._questions or self.folder_panel or self.overview_panel
                                    else ["!disabled"])
         busy = self._busy is not None or self._batch is not None  # Enrich, F12, a scan in the background
