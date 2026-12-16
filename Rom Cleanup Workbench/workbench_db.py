@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
@@ -682,9 +683,10 @@ class Collection:
         twins = []
         for name, path in self.sources():
             children = _platform_children(path)
-            # Folders that differ only in case (MAME and mame on the NAS) stay out of an included collection
-            # until they are fixed there: Windows reads now the one, now the other (Merkliste 50, rule 5).
-            groups = case_twins(child.name for child in children)
+            # On Windows folders that differ only in case (MAME and mame on the NAS) stay out of an included
+            # collection until they are fixed there: it reads now the one, now the other (Merkliste 50, rule 5).
+            # Other systems keep them apart: there both come in, as two folders of one system (Merkliste 134).
+            groups = case_twins(child.name for child in children) if sys.platform == "win32" else []
             twinned = {member for group in groups for member in group}
             twins += [[shown_key(source_prefix(name) + member) for member in group] for group in groups]
             folders += [child for child in children if child.name not in twinned]
@@ -1900,8 +1902,6 @@ CASE_FILES_SHOWN = 8  # files named in the hint; the rest are counted
 def case_hint(rows, root: Path | None = None) -> str | None:
     """The overview's hint on folders and files that differ only in case; None if there are none, and
     always outside Windows: there such names are two, and the golden copy gives them names of their own."""
-    import sys
-
     from translations import tr
 
     if sys.platform != "win32":

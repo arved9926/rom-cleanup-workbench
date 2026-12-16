@@ -17,10 +17,11 @@ a = Analysis(
         "rom_cleanup_workbench_window", "rom_cleanup_workbench_tui", "workbench_db", "workbench_view",
         "workbench_golden", "workbench_export", "workbench_profiles", "workbench_gamelist", "workbench_genres",
         "workbench_platforms", "workbench_enrich", "workbench_distribute", "workbench_extension_table",
-        "workbench_extensions", "workbench_keys", "workbench_state", "translations", "PIL.Image",
+        "workbench_extensions", "workbench_keys", "workbench_state", "translations", "make_tutorial_collection",
+        "PIL.Image",
     ] + collect_submodules("textual") + collect_submodules("rich"),
     datas=collect_data_files("textual") + [(str(program / "icon.png"), ".")],
-    excludes=["test_rom_cleanup_workbench", "run_tests", "make_tutorial_collection"],
+    excludes=["test_rom_cleanup_workbench", "run_tests"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

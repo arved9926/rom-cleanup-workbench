@@ -3,7 +3,6 @@ __pycache__/
 docs/
 test_rom_cleanup_workbench.py
 run_tests.py
-make_tutorial_collection.py
 rom_cleanup_workbench_settings.json
 redundanz_config.json
 *.pptx

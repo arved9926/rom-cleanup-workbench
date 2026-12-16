@@ -65,6 +65,7 @@ _GOLDEN_BAR_STYLE = "Golden.Horizontal.TProgressbar"  # the bar at the bottom on
 _APP_NAME = "Rom Cleanup Workbench"
 _LINE_COLOR = "#888888"
 _LOCKED_TEXT = "#b0b0b0"  # light grey: a game of the golden copy locked by hand (Merkliste 29)
+_MANY_CHOICES = 8  # more check boxes below a question than this scroll
 _CHANGED_TEXT = "#e3b341"  # yellow: a platform that changed since its last scan
 # The list has no real dividing lines, so each line is a row of its own.
 _LINE_TEXT = "─" * 400
@@ -715,7 +716,7 @@ class GoldenPanel:
             tree.column(column, anchor=anchor, stretch=column == "sources")
         self.fit_columns()
         tree.tag_configure("total", font=window.bold_font)
-        tree.tag_configure("maker", font=window.bold_font, foreground=_CHANGED_TEXT)
+        tree.tag_configure("maker", font=window.bold_font, foreground=_KEEP_TEXT)  # as in the overview: yellow means outdated
         tree.tag_configure("outdated", foreground=_CHANGED_TEXT)
         tree.tag_configure("out", foreground=_LINE_COLOR)  # the profile takes nothing from it
         tree.grid(row=2, column=0, sticky="nsew")
@@ -4174,7 +4175,8 @@ class ReviewWindow:
     def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
-        from workbench_export import clear_and_export, export_plan, foreign_choices, foreign_text, run_export
+        from workbench_export import (clear_and_export, export_plan, foreign_choices, foreign_text, other_choices,
+                                      others_question, others_suffice, run_export)
         from workbench_golden import golden_plan, run_golden
 
         root, title = self.collection_root, tr("export.title")
@@ -4210,11 +4212,22 @@ class ReviewWindow:
             if not plan.files:
                 messagebox.showinfo(title, tr("export.nothing") + "\n\n" + plan.message(), parent=self.root)
                 return
-            if plan.foreign:  # games no export of the profile put there (Merkliste 35)
+            others = []
+            if plan.foreign or plan.clear_others:  # games no export of the profile put there (Merkliste 35)
                 answer = self.ask("warning", title, plan.message(), foreign_choices(plan), None)
+                if answer == "others":  # which folders of other platforms are emptied (Merkliste 129)
+                    answer = "clear"
+                    while not others_suffice(plan, others):
+                        go, ticked = self.ask("warning", title, others_question(plan, others),
+                                              (("export.others_next", True), ("settings.cancel", False)), True,
+                                              choices=other_choices(plan, others))
+                        others = [name for (name, _size), tick in zip(plan.others, ticked) if tick]
+                        if not go:
+                            answer = None
+                            break
                 if answer == "clear" and not self.ask(
                         "warning", title, tr("export.clear_confirm", target=str(plan.target),
-                                             folders=foreign_text(plan)),
+                                             folders=foreign_text(plan, others)),
                         (("export.clear_go", True), ("settings.cancel", False)), False):
                     answer = None
             else:
@@ -4224,7 +4237,7 @@ class ReviewWindow:
                 self.status.set(tr("export.cancelled"))
                 return
             if answer == "clear":
-                self._in_background(lambda report: clear_and_export(plan, root, config, profile, report),
+                self._in_background(lambda report: clear_and_export(plan, root, config, profile, report, others),
                                     lambda result, error: done(*(result if error is None else (plan, None)), error),
                                     writing=True, banner=tr("export.patience"))
                 return
@@ -4507,8 +4520,8 @@ class ReviewWindow:
         buttons: (text key, value) pairs. Enter chooses default, Esc the last button. Meanwhile the list
         and its commands are locked, so that nothing changes behind the question.
         text: a field below the message with this text; the answer is then (value, the field's text).
-        choices: check boxes below the message, [(text, possible)], ticked where possible; the answer is
-        then (value, [ticked]).
+        choices: check boxes below the message, [(text, possible)] or [(text, possible, ticked)], without
+        ticked ticked where possible; the answer is then (value, [ticked]). Many of them scroll.
         """
         colors = {"warning": _RED, "error": _RED, "question": _GREEN, "info": _GREEN}
         frame = ttk.Frame(self.middle, padding=32)
@@ -4552,16 +4565,24 @@ class ReviewWindow:
             field.grid(row=2, column=1, sticky="w", pady=(0, 24))
         ticks = []
         if choices:
-            boxes = ttk.Frame(frame)
-            boxes.grid(row=2, column=1, sticky="w", pady=(0, 24))
-            for choice_text, possible in choices:
-                tick = tk.BooleanVar(frame, possible)
+            if len(choices) > _MANY_CHOICES:
+                area = _ScrollArea(frame)
+                area.grid(row=2, column=1, sticky="nsew", pady=(0, 24))
+                frame.rowconfigure(2, weight=1)
+                boxes = area.inner
+            else:
+                area, boxes = None, ttk.Frame(frame)
+                boxes.grid(row=2, column=1, sticky="w", pady=(0, 24))
+            for choice_text, possible, *ticked in choices:
+                tick = tk.BooleanVar(frame, ticked[0] if ticked else possible)
                 box = ttk.Checkbutton(boxes, text=choice_text, variable=tick)
                 if not possible:
                     box.state(["disabled"])
                 box.pack(anchor="w", pady=2)
                 box.bind("<Return>", lambda _event: answer.set(default_index) or "break")
                 ticks.append(tick)
+            if area is not None:
+                area.watch()
         row = ttk.Frame(frame)
         row.grid(row=3, column=1, sticky="w")
         widgets = []

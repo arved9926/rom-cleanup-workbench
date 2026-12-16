@@ -115,6 +115,10 @@ class ExportPlan:
     clear_only: bool = False  # it fits only after the folders with foreign games were emptied (Merkliste 128)
     cleared_free: int | None = None  # bytes free after that, and the bytes needed then: worked out only if
     cleared_needed: int | None = None  # there is too little room as it is
+    missing: int = 0  # bytes still missing after that (or, without foreign games, as it is), Merkliste 129
+    others: list = field(default_factory=list)  # [(folder, bytes)]: platform folders of the target this export
+    # does not write into, the largest first; they may be emptied to make the room that is missing
+    clear_others: bool = False  # it fits only after some of the others were emptied too
     profile: str | None = None  # the profile exported (workbench_profiles); None: the whole golden copy
     wanted: set = field(default_factory=set)  # every file this export puts in place (written or already there)
     deletions: list = field(default_factory=list)  # files an earlier export wrote that are no longer taken (a
@@ -194,11 +198,15 @@ class ExportPlan:
                             free=_megabytes(self.free)))
         if self.foreign:
             folders = "\n".join(f"{name}: {count}" for name, count in self.foreign)
-            if self.clear_only:
+            if self.clear_others:
+                lines.append(tr("export.foreign_first", folders=folders, target=str(self.target)))
+            elif self.clear_only:
                 lines.append(tr("export.foreign_full", folders=folders, target=str(self.target),
                                 needed=_megabytes(self.cleared_needed), free=_megabytes(self.cleared_free)))
             else:
                 lines.append(tr("export.foreign", folders=folders, target=str(self.target)))
+        if self.clear_others:
+            lines.append(tr("export.others", missing=_megabytes(self.missing)))
         lines.append(tr("export.rules"))
         return "\n\n".join(lines)
 
@@ -358,13 +366,15 @@ def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], 
     return sorted(platforms.items(), key=lambda item: item[0].casefold()), outdated
 
 
-def export_plan(root: Path, backend: str, config, progress=None, profile=None, fresh: bool = False) -> ExportPlan:
+def export_plan(root: Path, backend: str, config, progress=None, profile=None, fresh: bool = False,
+                offer: bool = True) -> ExportPlan:
     """Plans the export of the golden copy of the roms folder root for backend; reads, changes nothing.
     profile (workbench_profiles.Profile): only what it takes, into its folders (Targets/<its device>/<its name>
     unless it names others, Merkliste 35); the files an earlier export of it wrote and it no longer takes are
     planned for removal, games no export of it wrote are counted as foreign, and the gamelists are mixed into
-    those the target has, unless fresh (after its folders were emptied). progress(text, done, total) counts
-    the platforms."""
+    those the target has, unless fresh (after its folders were emptied). offer: with too little room, folders
+    that could be emptied are offered; not again after that was done. progress(text, done, total) counts the
+    platforms."""
     from translations import tr
     from workbench_db import _same_content
     from workbench_golden import _free_space, golden_folder
@@ -494,14 +504,15 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         if not fresh:
             plan.foreign = _foreign(plan, progress)
     plan.free = _free_space(target)
-    _check_space(plan, listings)
+    _check_space(plan, listings, offer and profile is not None, progress)
     return plan
 
 
-def _check_space(plan: ExportPlan, listings: _Listings) -> None:
+def _check_space(plan: ExportPlan, listings: _Listings, offer: bool = False, progress=None) -> None:
     """Whether the target has room for the export. What the export itself frees counts: the files it removes
     first and the older copies it replaces, in the order run_export writes. With too little room the export
-    stops with a problem, unless emptying the folders with foreign games makes enough (Merkliste 128)."""
+    stops with a problem, unless emptying the folders with foreign games makes enough (Merkliste 128), or with
+    them other platform folders of the target (offer, Merkliste 129)."""
     from translations import tr
 
     drive = os.path.splitdrive(plan.target)[0].casefold()
@@ -526,7 +537,9 @@ def _check_space(plan: ExportPlan, listings: _Listings) -> None:
         return
     needed, free = _megabytes(plan.needed), _megabytes(plan.free)
     if not plan.foreign:
-        plan.problem = tr("export.no_space", needed=needed, free=free)
+        plan.missing = plan.needed - plan.free
+        if not _offer_others(plan, offer, progress):
+            plan.problem = tr("export.no_space", needed=needed, free=free) + _space_report(plan)
         return
     wanted = {os.path.normcase(path) for path in plan.wanted}
     wanted.update(os.path.normcase(path) for platform in plan.platforms for path in platform.wanted)
@@ -546,8 +559,84 @@ def _check_space(plan: ExportPlan, listings: _Listings) -> None:
     if plan.cleared_needed <= plan.cleared_free:
         plan.clear_only = True
         return
+    plan.missing = plan.cleared_needed - plan.cleared_free
+    if _offer_others(plan, offer, progress):
+        return
     plan.problem = tr("export.no_space_cleared", needed=needed, free=free,
-                      cleared_needed=_megabytes(plan.cleared_needed), cleared_free=_megabytes(plan.cleared_free))
+                      cleared_needed=_megabytes(plan.cleared_needed), cleared_free=_megabytes(plan.cleared_free)
+                      ) + _space_report(plan)
+
+
+_NEVER_EMPTIED = {"ports"}  # programs of the device beside its games: no platform folder to empty
+
+
+def _offer_others(plan: ExportPlan, offer: bool, progress=None) -> bool:
+    """Looks for platform folders of the target this export does not write into; whether emptying them makes
+    the room that is missing. Only folders named like a system, and only those directly in the folder for the
+    games: nothing else on the card is ever offered (Merkliste 129)."""
+    from translations import tr
+    from workbench_platforms import all_systems, system_of, target_name
+
+    if not offer:
+        return False
+    known = {(target_name(system, plan.backend) or "").casefold() for system in all_systems()} - {""}
+    own = {platform.target.casefold() for platform in plan.platforms}
+    going = {os.path.normcase(path) for path in plan.deletions}  # they count as free already
+    folders = [name for name in _folders_in(plan.target)
+               if name.casefold() not in own | _NEVER_EMPTIED and not name.startswith(".")
+               and (name.casefold() in known or system_of(name) or system_of(name, "stock"))]
+    for number, name in enumerate(folders, 1):
+        if progress:
+            progress(tr("export.checking_target", platform=name, done=number, total=len(folders)), number, len(folders))
+        size = sum(size for path, size in _sizes(plan.target / name) if os.path.normcase(path) not in going)
+        if size:
+            plan.others.append((name, size))
+    plan.others.sort(key=lambda other: (-other[1], other[0].casefold()))
+    plan.clear_others = sum(size for _name, size in plan.others) >= plan.missing
+    return plan.clear_others
+
+
+def _folders_in(folder: Path) -> list[str]:
+    try:
+        with os.scandir(folder) as entries:
+            return sorted((entry.name for entry in entries if entry.is_dir(follow_symlinks=False)), key=str.casefold)
+    except OSError:
+        return []
+
+
+_FOLDERS_SHOWN = 10  # folders named in the report on a full target; the rest are summed up
+
+
+def _space_report(plan: ExportPlan) -> str:
+    """What fills the target, below the message that there is too little room (Merkliste 129): how much is
+    missing, the folders beside the games by size, and what lies elsewhere on the drive."""
+    from translations import tr
+
+    lines = [tr("export.space_missing", missing=_megabytes(plan.missing))]
+    sizes = [(name, sum(size for _path, size in _sizes(plan.target / name))) for name in _folders_in(plan.target)]
+    sizes = sorted(((name, size) for name, size in sizes if size), key=lambda entry: (-entry[1], entry[0].casefold()))
+    if sizes:
+        shown = [f"{name}: {_megabytes(size)}" for name, size in sizes[:_FOLDERS_SHOWN]]
+        if len(sizes) > _FOLDERS_SHOWN:
+            shown.append(f"…: {_megabytes(sum(size for _name, size in sizes[_FOLDERS_SHOWN:]))}")
+        lines.append(tr("export.space_used", target=str(plan.target), folders="\n".join(shown)))
+    used = _used_space(plan.target)
+    elsewhere = used - sum(size for _name, size in sizes) if used is not None else 0
+    if elsewhere >= 1024 * 1024:
+        lines.append(tr("export.space_elsewhere", size=_megabytes(elsewhere)))
+    if plan.profile is not None:
+        lines.append(tr("export.space_profile"))
+    return "\n\n" + "\n\n".join(lines)
+
+
+def _used_space(folder: Path) -> int | None:
+    for candidate in (folder, *folder.parents):
+        if candidate.exists():
+            try:
+                return shutil.disk_usage(candidate).used
+            except OSError:
+                return None
+    return None
 
 
 def _sizes(folder: Path):
@@ -689,11 +778,14 @@ def _foreign(plan: ExportPlan, progress=None) -> list:
     return found
 
 
-def clear_folders(plan: ExportPlan) -> list[str]:
-    """Empties the platform folders of the target the export writes into (\"Empty the folders\", after two
-    questions): everything in them goes, save games too. Nothing outside them is touched. The errors."""
+def clear_folders(plan: ExportPlan, others=()) -> list[str]:
+    """Empties the platform folders of the target the export writes into, if they hold foreign games (\"Empty the
+    folders\", after two questions), and those of plan.others named in others: everything in them goes, save
+    games too. Nothing outside them is touched. The errors."""
     errors = []
-    for name in sorted({platform.target for platform in plan.platforms}):
+    offered = {name for name, _size in plan.others}
+    for name in sorted(({platform.target for platform in plan.platforms} if plan.foreign else set())
+                       | (offered & set(others))):
         folder = plan.target / name
         if not folder.is_dir() or not _inside(folder, plan.target):
             continue
@@ -708,11 +800,12 @@ def clear_folders(plan: ExportPlan) -> list[str]:
     return errors
 
 
-def clear_and_export(plan: ExportPlan, root: Path, config, profile, progress=None):
-    """\"Empty the folders\": empties the platform folders plan writes into, plans the export anew with fresh
-    gamelists and runs it. (the new plan, its outcome)."""
-    errors = clear_folders(plan)
-    fresh = export_plan(root, plan.backend, config, progress, profile=profile, fresh=True)
+def clear_and_export(plan: ExportPlan, root: Path, config, profile, progress=None, others=()):
+    """\"Empty the folders\": empties the platform folders plan writes into (if they hold foreign games) and the
+    chosen others, plans the export anew and runs it, with fresh gamelists where its own folders were emptied.
+    (the new plan, its outcome)."""
+    errors = clear_folders(plan, others)
+    fresh = export_plan(root, plan.backend, config, progress, profile=profile, fresh=bool(plan.foreign), offer=False)
     outcome = run_export(fresh, progress)
     if fresh.problem is not None:  # nothing was copied: say so, the folders are empty now (Merkliste 128)
         outcome.errors.append(fresh.problem)
@@ -722,14 +815,42 @@ def clear_and_export(plan: ExportPlan, root: Path, config, profile, progress=Non
 
 def foreign_choices(plan: ExportPlan) -> tuple:
     """The buttons of the question about games no export of the profile put there: copying beside them is
-    offered only if there is room for it (Merkliste 128)."""
+    offered only if there is room for it (Merkliste 128). With too little room even then, the next question is
+    which other folders to empty (Merkliste 129)."""
+    if plan.clear_others:
+        return (("export.choose_others", "others"), ("settings.cancel", None))
     beside = () if plan.clear_only else (("export.copy_anyway", "go"),)
     return (("export.clear", "clear"), *beside, ("settings.cancel", None))
 
 
-def foreign_text(plan: ExportPlan) -> str:
-    """The folders with foreign games, one per line (for the second question)."""
-    return "\n".join(f"{plan.target / name}: {count}" for name, count in plan.foreign)
+def foreign_text(plan: ExportPlan, others=()) -> str:
+    """Every folder that is emptied, one per line (for the second question): those with foreign games and their
+    number, the other ones the export writes into that hold anything, and the chosen others with their size."""
+    lines = [f"{plan.target / name}: {count}" for name, count in plan.foreign]
+    if plan.foreign:
+        named = {name for name, _count in plan.foreign}
+        lines += [str(plan.target / name) for name in sorted({platform.target for platform in plan.platforms} - named)
+                  if next(_sizes(plan.target / name), None) is not None]
+    lines += [f"{plan.target / name}: {_megabytes(size)}" for name, size in plan.others if name in set(others)]
+    return "\n".join(lines)
+
+
+def other_choices(plan: ExportPlan, chosen=()) -> list:
+    """The check boxes of the other folders that can be emptied: (text, possible, ticked)."""
+    return [(f"{name}: {_megabytes(size)}", True, name in set(chosen)) for name, size in plan.others]
+
+
+def others_question(plan: ExportPlan, chosen=()) -> str:
+    """The question above them; after a choice that is not enough, it begins with how much was chosen."""
+    from translations import tr
+
+    size = sum(size for name, size in plan.others if name in set(chosen))
+    text = tr("export.others_question", target=str(plan.target), missing=_megabytes(plan.missing))
+    return tr("export.others_too_few", chosen=_megabytes(size)) + "\n\n" + text if chosen else text
+
+
+def others_suffice(plan: ExportPlan, chosen) -> bool:
+    return sum(size for name, size in plan.others if name in set(chosen)) >= plan.missing
 
 
 def _emulator_path(target: Path, path: Path) -> bool:

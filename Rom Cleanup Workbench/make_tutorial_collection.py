@@ -16,6 +16,8 @@
 
     python make_tutorial_collection.py [folder] [--language de] [--replace]
 
+The program makes it itself with --tutorial, also from the Windows and Linux packages (start_tutorial).
+
 The folder (default: RCW-Tutorial in your home folder) gets:
     Game-Repository/       the game repository of the practice collection:
         Originals/         the collection: nes, famicom, snes, megadrive (only ever read)
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import shutil
 import sys
@@ -184,6 +187,57 @@ def _default_language() -> str:
     return value if value in LANGUAGES else "en"
 
 
+def create(target: Path, language: str) -> Path:
+    """Makes the practice collection in target and its game repository, whose folder it returns."""
+    from workbench_db import create_repository
+
+    build(target, language)
+    repository = target / REPOSITORY
+    create_repository(repository, repository / ORIGINALS)
+    return repository
+
+
+def default_folder() -> Path:
+    """Where --tutorial puts it: C:\\RCW-Tutorial on Windows, as the tutorial shows it, else in the home folder."""
+    if sys.platform == "win32":
+        return Path(os.environ.get("SystemDrive", "C:") + "\\") / "RCW-Tutorial"
+    return Path.home() / "RCW-Tutorial"
+
+
+def system_language() -> str:
+    """The language of the operating system if the program speaks it, else English."""
+    import locale
+
+    name = ""
+    if sys.platform == "win32":
+        import ctypes
+
+        name = locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage(), "")
+    else:
+        for variable in ("LC_ALL", "LC_MESSAGES", "LANG"):
+            name = name or os.environ.get(variable, "")
+    return name[:2].lower() if name[:2].lower() in LANGUAGES else "en"
+
+
+def start_tutorial(folder: Path | None, language: str | None) -> tuple[Path, Path]:
+    """--tutorial: makes the practice collection unless it is there already (then the tutorial goes on where it
+    was left). Returns its game repository and its settings. ValueError with the folder if that holds
+    something else: nothing is changed then."""
+    target = (folder or default_folder()).expanduser().resolve()
+    for attempt in (target, Path.home() / "RCW-Tutorial"):
+        if not (attempt / MARKER).is_file():
+            if attempt.exists() and (not attempt.is_dir() or any(attempt.iterdir())):
+                raise ValueError(str(attempt))
+            try:
+                create(attempt, language or system_language())
+            except PermissionError:  # no new folder allowed on C:\\, say: then in the home folder
+                if folder is not None or attempt != target or attempt.exists():
+                    raise
+                continue
+        return attempt / REPOSITORY, attempt / "tutorial_config.json"
+    raise ValueError(str(target))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Create the practice collection of the tutorial.")
     parser.add_argument("folder", type=Path, nargs="?", default=Path.home() / "RCW-Tutorial",
@@ -202,11 +256,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{target} already holds a practice collection. Use --replace to start again.", file=sys.stderr)
             return 1
         shutil.rmtree(target)
-    build(target, args.language or _default_language())
-    from workbench_db import create_repository
-
-    repository = target / REPOSITORY
-    create_repository(repository, repository / ORIGINALS)
+    repository = create(target, args.language or _default_language())
     print(f"Practice collection created in {target}")
     print("Start the tutorial with:")
     print(f'  python rom_cleanup_workbench.py "{repository}" --config "{target / "tutorial_config.json"}"')

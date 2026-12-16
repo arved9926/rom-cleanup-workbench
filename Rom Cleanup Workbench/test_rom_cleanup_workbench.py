@@ -10438,6 +10438,45 @@ class ExportTerminalTests(OverviewTerminalBase):
                              ["Empty the folders...", "Cancel"])
         self.assertTrue((card / "nes" / "Other (USA).nes").is_file())
 
+    async def test_the_terminal_lets_choose_the_folders_of_other_platforms(self):
+        """Merkliste 129."""
+        import workbench_db
+        import workbench_golden
+        import workbench_profiles
+
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        card = self.roms.parent / "card"
+        for folder, size in (("gba", 900), ("saturn", 900_000)):
+            (card / folder).mkdir(parents=True)
+            (card / folder / "Other (USA).x").write_bytes(b"o" * size)
+        profile = workbench_profiles.Profile("Card", "batocera", games_dir=str(card))
+
+        def text():
+            return " ".join(str(app.screen.query_one("#question-text").render()).split())
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await self.settle(app, pilot)
+            with mock.patch("workbench_golden._free_space", side_effect=[0, 10 ** 9]):
+                app.export_to("batocera", asked=True, profile=profile)
+                await self.settle(app, pilot)
+                self.assertIn("folders of other platforms", text())
+                app.screen.query_one("#answer-0").press()
+                await self.settle(app, pilot)
+                self.assertEqual(app.screen.ticked(), [False, False])  # saturn, gba
+                app.screen.query_one("#choice-0").value = True
+                app.screen.query_one("#answer-0").press()
+                await self.settle(app, pilot)
+                self.assertIn("saturn", text())
+                self.assertNotIn("gba", text())
+                app.screen.query_one("#answer-0").press()
+                await self.settle(app, pilot)
+                await self.settle(app, pilot)
+        self.assertFalse((card / "saturn" / "Other (USA).x").exists())
+        self.assertTrue((card / "gba" / "Other (USA).x").is_file())
+        self.assertTrue((card / "nes" / "Title (USA).nes").is_file())
+
 
 SUMMARY_GAMELIST = """<?xml version="1.0"?>
 <gameList>
@@ -10627,6 +10666,48 @@ class TutorialCollectionTests(unittest.TestCase):
         roms = self.target / "Game-Repository" / "Originals"
         results = workbench_db.open_platform(roms, roms / platform, config)
         return {result.title: sorted(entry.path.name for entry in result.marked) for result in results}, results
+
+    def test_the_program_makes_it_itself_and_goes_on_with_it_later(self):
+        """Merkliste 135: the packages have no Python and no source code for the script."""
+        import make_tutorial_collection as tutorial
+
+        repository, config = tutorial.start_tutorial(self.target, "de")
+        self.assertEqual((repository, config), (self.target.resolve() / "Game-Repository",
+                                                self.target.resolve() / "tutorial_config.json"))
+        self.assertTrue((repository / "Originals" / "nes").is_dir())
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["language"], "de")
+        (repository / "mine.txt").write_text("kept", encoding="utf-8")
+        self.assertEqual(tutorial.start_tutorial(self.target, "fr"), (repository, config))
+        self.assertTrue((repository / "mine.txt").is_file())
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["language"], "de")
+        with tempfile.TemporaryDirectory() as other:
+            (Path(other) / "mine.txt").write_text("mine", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                tutorial.start_tutorial(Path(other), "de")
+            self.assertEqual([path.name for path in Path(other).iterdir()], ["mine.txt"])
+        self.assertIn(tutorial.system_language(), tutorial.LANGUAGES)
+
+    def test_where_no_folder_is_allowed_it_goes_into_the_home_folder(self):
+        import make_tutorial_collection as tutorial
+
+        real, home = tutorial.create, self.target.parent / "home"
+
+        def create(target, language):
+            if "home" not in target.parts:
+                raise PermissionError("no")
+            return real(target, language)
+
+        with mock.patch.object(tutorial, "create", create), mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.object(tutorial, "default_folder", return_value=self.target):
+            self.assertEqual(tutorial.start_tutorial(None, "en")[0], home / "RCW-Tutorial" / "Game-Repository")
+
+    def test_the_option_opens_its_game_repository_with_its_settings(self):
+        opened = []
+        with contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(rf, "_scan_all_in_terminal", lambda args, _parser: opened.append(args) or 0):
+            self.assertEqual(rf.main(["--tutorial", str(self.target), "--scan-all"]), 0)
+        self.assertEqual(opened[0].directory.name, "Game-Repository")
+        self.assertEqual(opened[0].config.name, "tutorial_config.json")
 
     def test_the_lessons_find_what_the_tutorial_describes(self):
         import workbench_db
@@ -14656,6 +14737,88 @@ class ExportFolderTests(TargetProfileTests):
         self.assertEqual(workbench_export.run_export(plan).copied, 0)
         self.assertTrue(self.card("roms", "nes", "Other (USA).nes").is_file())
 
+    def full_card(self):
+        """Merkliste 129: what fills the card lies in folders of platforms the profile does not take."""
+        for folder, size in (("nes", 20), ("gba", 900), ("Saturn", 50_000), ("ports", 70_000), ("holiday pictures", 90_000)):
+            self.card("roms", folder).mkdir(parents=True)
+            self.card("roms", folder, "Other (USA).x").write_bytes(b"o" * size)
+        self.card("DCIM").mkdir()
+        self.card("DCIM", "picture.jpg").write_bytes(b"p")
+
+    def test_a_card_filled_by_other_platforms_offers_them_one_by_one(self):
+        import workbench_export
+
+        self.full_card()
+        plan = self.plan_with_room(10)
+        self.assertIsNone(plan.problem)
+        self.assertTrue(plan.clear_others)
+        self.assertFalse(plan.clear_only)
+        # only platform folders beside the games, the largest first: no pictures, no ports, nothing outside
+        self.assertEqual(plan.others, [("Saturn", 50_000), ("gba", 900)])
+        self.assertEqual(plan.missing, plan.cleared_needed - plan.cleared_free)
+        self.assertEqual([key for key, _value in workbench_export.foreign_choices(plan)],
+                         ["export.choose_others", "settings.cancel"])
+        self.assertIn("folders of other platforms", plan.message())
+        self.assertEqual([ticked for _text, _possible, ticked in workbench_export.other_choices(plan)], [False, False])
+        self.assertFalse(workbench_export.others_suffice(plan, []))
+        self.assertTrue(workbench_export.others_suffice(plan, ["Saturn"]))
+        self.assertIn("not enough", workbench_export.others_question(plan, ["gba"]))
+        text = workbench_export.foreign_text(plan, ["Saturn"])
+        self.assertIn("nes: 1", text)
+        self.assertIn("Saturn: ", text)
+        self.assertNotIn("gba", text)
+        fresh, outcome = workbench_export.clear_and_export(plan, self.roms, self.config, self.profile(),
+                                                           others=["Saturn", "holiday pictures", "ports"])
+        self.assertEqual(outcome.errors, [])
+        self.assertFalse(any(self.card("roms", "Saturn").iterdir()))
+        self.assertFalse(self.card("roms", "nes", "Other (USA).x").exists())
+        self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
+        for kept in (("roms", "gba", "Other (USA).x"), ("roms", "ports", "Other (USA).x"),
+                     ("roms", "holiday pictures", "Other (USA).x"), ("DCIM", "picture.jpg")):
+            self.assertTrue(self.card(*kept).is_file(), kept)
+
+    def test_without_games_of_others_in_its_own_folders_only_the_chosen_ones_are_emptied(self):
+        import workbench_export
+
+        self.export(self.profile())
+        self.card("roms", "nes", "Contra (USA).srm").write_bytes(b"save")
+        self.card("roms", "nes", "Contra (USA).nes").unlink()  # to be copied again
+        self.card("roms", "gba").mkdir()
+        self.card("roms", "gba", "Other (USA).gba").write_bytes(b"o" * 50_000)
+        plan = self.plan_with_room(10)
+        self.assertEqual((plan.foreign, plan.clear_others), ([], True))
+        self.assertNotIn("nes", workbench_export.foreign_text(plan, ["gba"]))
+        fresh, outcome = workbench_export.clear_and_export(plan, self.roms, self.config, self.profile(), others=["gba"])
+        self.assertEqual(outcome.errors, [])
+        self.assertTrue(self.card("roms", "nes", "Contra (USA).srm").is_file())
+        self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
+        self.assertFalse(self.card("roms", "gba", "Other (USA).gba").exists())
+
+    def test_a_card_too_small_says_what_fills_it(self):
+        import workbench_export
+
+        self.card("roms", "gba").mkdir(parents=True)
+        self.card("roms", "gba", "Other (USA).gba").write_bytes(b"o" * 20)
+        with mock.patch.object(workbench_export, "_used_space", return_value=50 * 1024 ** 3):
+            plan = self.plan_with_room(10)
+        self.assertFalse(plan.clear_others)
+        self.assertIn("are missing", plan.problem)
+        self.assertIn("gba: 0 KB", plan.problem)
+        self.assertIn("Another 51,200 MB", plan.problem)
+        self.assertIn("size at most", plan.problem)
+
+    def test_the_question_names_every_folder_that_is_emptied(self):
+        import workbench_export
+
+        self.export(self.profile())
+        self.card("roms", "nes", "Other (USA).nes").write_bytes(b"o")
+        plan = workbench_export.export_plan(self.roms, "batocera", self.config, profile=self.profile())
+        self.assertEqual(plan.foreign, [("nes", 1)])
+        lines = workbench_export.foreign_text(plan).split("\n")
+        targets = {platform.target for platform in plan.platforms}
+        self.assertGreater(len(targets), 1)
+        self.assertEqual(len(lines), len(targets))
+
     def test_the_exports_own_files_count_again_after_emptying(self):
         self.export(self.profile())
         self.card("roms", "nes", "Other (USA).nes").write_bytes(b"o" * 20)
@@ -14672,6 +14835,40 @@ class ExportFolderTests(TargetProfileTests):
         self.assertEqual((plan.size, plan.needed), (1000, 1))
         self.assertIsNone(plan.problem)
         self.assertIn("not enough space on the target", self.plan_with_room(0).problem.casefold())
+
+    def test_the_window_lets_choose_the_other_folders_until_they_suffice(self):
+        """Merkliste 129."""
+        self.full_card()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        answers = ["others", (True, [False, True]), (True, [True, False]), True]
+        with mock.patch.object(window, "ask", side_effect=answers) as ask, \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo"), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showwarning"), \
+                mock.patch("workbench_golden._free_space", side_effect=[10, 10 ** 9]):
+            window.export_to("batocera", asked=True, profile=self.profile())
+            self.finish(window)
+            self.finish(window)
+        self.assertEqual(ask.call_count, 4)
+        self.assertEqual([ticked for *_rest, ticked in ask.call_args_list[1].kwargs["choices"]], [False, False])
+        self.assertIn("not enough", ask.call_args_list[2].args[2])  # gba alone (900 bytes) was too little
+        self.assertIn("Saturn", ask.call_args_list[3].args[2])
+        self.assertNotIn("gba", ask.call_args_list[3].args[2])
+        self.assertFalse(self.card("roms", "Saturn", "Other (USA).x").exists())
+        self.assertTrue(self.card("roms", "gba", "Other (USA).x").is_file())
+        self.assertTrue(self.card("roms", "nes", "Contra (USA).nes").is_file())
+
+    def test_the_window_deletes_nothing_when_the_choice_is_cancelled(self):
+        self.full_card()
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        with mock.patch.object(window, "ask", side_effect=["others", (False, [True, True])]) as ask, \
+                mock.patch("workbench_golden._free_space", return_value=10):
+            window.export_to("batocera", asked=True, profile=self.profile())
+            self.finish(window)
+        self.assertEqual(ask.call_count, 2)
+        for folder in ("nes", "gba", "Saturn"):
+            self.assertTrue(self.card("roms", folder, "Other (USA).x").is_file())
 
     def test_the_window_asks_on_a_full_card_and_exports_after_emptying(self):
         self.card("roms", "nes").mkdir(parents=True)
@@ -15179,7 +15376,11 @@ class IncludedCollectionsTests(CollectionDatabaseBase):
             return found + [Path(folder) / "MAME", Path(folder) / "mame"] if Path(folder) == self.other else found
 
         with mock.patch.object(workbench_db, "_platform_children", children), self.open() as collection:
-            folders = collection.platform_folders()
+            with mock.patch.object(sys, "platform", "linux"):  # kept apart there: both come in (Merkliste 134)
+                self.assertTrue({self.other / "MAME", self.other / "mame"} <= set(collection.platform_folders()))
+                self.assertIsNone(workbench_db.case_hint([], self.roms))
+            with mock.patch.object(sys, "platform", "win32"):
+                folders = collection.platform_folders()
         self.assertNotIn(self.other / "MAME", folders)
         self.assertNotIn(self.other / "mame", folders)
         self.assertIn(self.other / "gb", folders)

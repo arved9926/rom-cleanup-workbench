@@ -21,7 +21,7 @@ fi
 
 mkdir -p "$(dirname "$entry")" "$(dirname "$icon")" "$bin"
 cp "$here/$name.png" "$icon"
-sed "s|^Exec=.*|Exec=\"$here/$name\" %F|" "$here/$name.desktop" > "$entry"
+sed "s|^Exec=$name|Exec=\"$here/$name\"|" "$here/$name.desktop" > "$entry"
 ln -sf "$here/$name" "$bin/$name"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" || true
 echo "Rom Cleanup Workbench is in the menu now; in a terminal start it with: $name"
