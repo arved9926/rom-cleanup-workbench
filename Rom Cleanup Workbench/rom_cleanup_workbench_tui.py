@@ -4577,7 +4577,7 @@ class WorkbenchApp(App):
         if info is not None and info.get("kind") == "no_game":
             self._set_status(tr("game.no_game"))
             return
-        self._edit_folder = highlighted[1].path.parent  # in a planned merge not always the opened folder
+        self._edit_path = highlighted[1].path  # in a planned merge not always in the opened folder
         self.push_screen(EditScreen(highlighted[1].path.name, info), self._edit_closed)
 
     def _edit_closed(self, changed) -> None:
@@ -4591,7 +4591,7 @@ class WorkbenchApp(App):
         from workbench_db import edit_game, load_game_info
 
         try:
-            changed = edit_game(getattr(self, "_edit_folder", None) or self.directory, screen.file_name,
+            changed = edit_game(self.directory, getattr(self, "_edit_path", None) or screen.file_name,
                                 screen.values())
         except (OSError, ValueError) as error:
             self.show_message("error", tr("game.edit.error_title"), str(error))
