@@ -575,8 +575,8 @@ class ChoiceScreen(QuestionScreen):
             with _QuestionScroll(id="question-scroll", classes="with-many" if many else ""):
                 yield Static(self.message, id="question-text", markup=False)
             boxes = []
-            for index, (text, possible) in enumerate(self.choices):
-                box = DotSwitch(text, possible, id=f"choice-{index}", classes="question-choice", compact=True,
+            for index, (text, possible, *ticked) in enumerate(self.choices):
+                box = DotSwitch(text, ticked[0] if ticked else possible, id=f"choice-{index}", classes="question-choice", compact=True,
                                 disabled=not possible)
                 boxes.append(_plain_radio(box) if ascii_mode else box)
             if many:
@@ -1910,7 +1910,7 @@ class GoldenOverviewScreen(Screen):
             # oldest console first.
             numbers = [by_folder.get(folder.name, (0, 0, 0)) if selection is not None else (0, 0, folder.size)
                        for folder in members]
-            heading = {"folder": _padded(label, style=f"bold {yellow}"),
+            heading = {"folder": _padded(label, style=f"bold {_green(self.app)}"),  # yellow means outdated
                        "taken": _padded(tr("profile.taken_value", taken=sum(n[0] for n in numbers),
                                            total=sum(n[1] for n in numbers)) if selection is not None else "",
                                         justify="right", style="bold"),
@@ -3843,7 +3843,7 @@ class WorkbenchApp(App):
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
         from workbench_export import (ExportOutcome, clear_and_export, export_plan, foreign_choices, foreign_text,
-                                      run_export)
+                                      other_choices, others_question, others_suffice, run_export)
         from workbench_golden import golden_plan, run_golden
 
         screen = self.screen
@@ -3885,6 +3885,8 @@ class WorkbenchApp(App):
                 self.show_message("info", title, tr("export.nothing") + "\n\n" + plan.message())
                 return
 
+            others: list[str] = []
+
             def answered(go) -> None:
                 if not go or self.deleting:
                     screen.show_status(tr("export.cancelled"))
@@ -3896,7 +3898,8 @@ class WorkbenchApp(App):
                         else:
                             self._export_finished(screen, *result)
 
-                    self._in_background(screen, lambda report: clear_and_export(plan, root, config, profile, report),
+                    self._in_background(screen, lambda report: clear_and_export(plan, root, config, profile, report,
+                                                                                         others),
                                         finished, banner=tr("export.patience"))
                     return
                 self._in_background(screen, lambda report: run_export(plan, report),
@@ -3904,11 +3907,25 @@ class WorkbenchApp(App):
                                         screen, plan, outcome if error is None else ExportOutcome(errors=[error])),
                                     banner=tr("export.patience"))
 
-            if plan.foreign:  # games no export of the profile put there (Merkliste 35)
+            if plan.foreign or plan.clear_others:  # games no export of the profile put there (Merkliste 35)
+                def picked(answer) -> None:
+                    go, ticked = answer
+                    others[:] = [name for (name, _size), tick in zip(plan.others, ticked) if tick]
+                    if not go:
+                        answered(None)
+                    elif others_suffice(plan, others):
+                        chosen("clear")
+                    else:
+                        chosen("others")
+
                 def chosen(answer) -> None:
-                    if answer == "clear":
+                    if answer == "others":  # which folders of other platforms are emptied (Merkliste 129)
+                        self.push_screen(ChoiceScreen("warning", title, others_question(plan, others),
+                                                      (("export.others_next", True), ("settings.cancel", False)), True,
+                                                      other_choices(plan, others)), picked)
+                    elif answer == "clear":
                         self.ask("warning", title, tr("export.clear_confirm", target=str(plan.target),
-                                                      folders=foreign_text(plan)),
+                                                      folders=foreign_text(plan, others)),
                                  (("export.clear_go", "clear"), ("settings.cancel", None)), None, then=answered)
                     else:
                         answered(answer)

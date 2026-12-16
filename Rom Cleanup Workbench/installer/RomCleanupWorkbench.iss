@@ -1,4 +1,4 @@
-; Inno Setup: Setup for RomCleanupWorkbench.exe (Merkliste 114). Built by build_windows.ps1, which gives
+﻿; Inno Setup: Setup for RomCleanupWorkbench.exe (Merkliste 114). Built by build_windows.ps1, which gives
 ; /DAppVersion=... and has built the folder dist\RomCleanupWorkbench with PyInstaller before.
 ; Installs for the user alone, without administrator rights, to %LOCALAPPDATA%\Programs.
 
@@ -37,6 +37,14 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 
+[CustomMessages]
+en.Tutorial=Rom Cleanup Workbench - Tutorial
+de.Tutorial=Rom Cleanup Workbench - Tutorial
+it.Tutorial=Rom Cleanup Workbench - Tutorial
+es.Tutorial=Rom Cleanup Workbench - Tutorial
+fr.Tutorial=Rom Cleanup Workbench - Tutoriel
+ja.Tutorial=Rom Cleanup Workbench - チュートリアル
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -45,6 +53,8 @@ Source: "dist\RomCleanupWorkbench\*"; DestDir: "{app}"; Flags: ignoreversion rec
 
 [Icons]
 Name: "{group}\Rom Cleanup Workbench"; Filename: "{app}\RomCleanupWorkbench.exe"
+; the practice collection of the tutorial, made on the first start (Merkliste 135)
+Name: "{group}\{cm:Tutorial}"; Filename: "{app}\RomCleanupWorkbench.exe"; Parameters: "--tutorial"
 Name: "{group}\{cm:UninstallProgram,Rom Cleanup Workbench}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Rom Cleanup Workbench"; Filename: "{app}\RomCleanupWorkbench.exe"; Tasks: desktopicon
 

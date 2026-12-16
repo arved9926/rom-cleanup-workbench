@@ -32,7 +32,7 @@ import zlib
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
-from translations import DEFAULT_LANGUAGE, LANGUAGES, NO_REGION_WORDS, set_language, tr
+from translations import DEFAULT_LANGUAGE, LANGUAGES, NO_REGION_WORDS, current_language, set_language, tr
 from workbench_state import config_folder
 
 NO_REGION = "none"
@@ -1572,6 +1572,9 @@ def build_parser() -> argparse.ArgumentParser:
                "running the program on a copy of your own ROM collection.",
     )
     parser.add_argument("directory", type=Path, nargs="?", help="directory to check (otherwise chosen in the window)")
+    parser.add_argument("--tutorial", type=Path, nargs="?", const=Path(), metavar="FOLDER",
+                        help="open the practice collection of the tutorial, made on the first start (default: "
+                             "C:\\RCW-Tutorial on Windows, else ~/RCW-Tutorial)")
     parser.add_argument("--config", type=Path, help="JSON configuration (default: redundanz_config.json)")
     parser.add_argument(
         "--priority", nargs="+", metavar="REGION",
@@ -1734,12 +1737,50 @@ def _apply_language(args: argparse.Namespace) -> None:
         set_language(DEFAULT_LANGUAGE)
 
 
+def _open_tutorial(args: argparse.Namespace) -> str | None:
+    """--tutorial: the practice collection and its settings instead of a folder and --config (Merkliste 135).
+    Returns the error; None if all went well."""
+    from make_tutorial_collection import start_tutorial
+
+    language = None
+    if _config_path(args) is not None:  # without settings of one's own yet: the system's language
+        _apply_language(args)
+        language = current_language()
+    folder = None if args.tutorial == Path() else args.tutorial
+    try:
+        args.directory, args.config = start_tutorial(folder, language)
+    except ValueError as error:
+        return tr("tutorial.not_empty", folder=error)
+    except OSError as error:
+        return str(error)
+    return None
+
+
+def _show_start_error(text: str) -> None:
+    """The packaged Windows program has no terminal: there the message gets a window."""
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        import tkinter
+        from tkinter import messagebox
+
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showerror("Rom Cleanup Workbench", text, parent=root)
+        root.destroy()
+    else:
+        print(text, file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.tutorial is not None:
+        error = _open_tutorial(args)
+        if error is not None:
+            _show_start_error(error)
+            return 1
     _apply_language(args)
 
     def load_config() -> Config:

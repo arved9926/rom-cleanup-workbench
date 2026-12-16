@@ -45,7 +45,14 @@ Comment=Clean up ROM collections and build a golden copy
 Exec=$name %F
 Icon=$name
 Terminal=false
-Categories=Utility;Game;"
+Categories=Utility;Game;
+Actions=Tutorial;
+
+[Desktop Action Tutorial]
+Name=Tutorial
+Name[fr]=Tutoriel
+Name[ja]=チュートリアル
+Exec=$name --tutorial"
 
 # .tar.gz: the program folder, the icon, the menu entry and install.sh
 package="$work/$name"
