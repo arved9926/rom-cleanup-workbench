@@ -1034,6 +1034,27 @@ class GoldenGamesPanel:
         self.window.status.set(tr("filename.planned", old=game.file, new=new.strip()) if new.strip()
                                else tr("filename.taken_back", old=game.file))
 
+    def number(self) -> None:
+        """#: the list number in front of the name stays or goes, for this game or all of its folder in the
+        collection (Merkliste 146). Only planned; the next F12 does it."""
+        from workbench_numbers import apply_choice, choice_question, number_choice
+
+        game = self.selected()
+        if game is None:
+            return
+        root = self.window.collection_root
+        choice = number_choice(root, game, self.window.config_loader())
+        if choice is None:
+            self.window.status.set(tr("number.none", name=game.file))
+            return
+        text, buttons = choice_question(game, choice)
+        answer = self.window.ask("question", tr("number.title"), text, buttons, "game")
+        if answer is None:
+            self.window.status.set(tr("number.cancelled"))
+            return
+        self.window.status.set(apply_choice(root, game, choice, answer))
+        self.tree.focus_set()
+
     def _double_click(self, event) -> str | None:
         if self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
             self.open()
@@ -2781,6 +2802,7 @@ class ReviewWindow:
             self.root.bind(key, lambda _event: self.new_profile())
         self.root.bind("<Delete>", lambda _event: self.delete_profile())
         self.root.bind("<F2>", lambda _event: None if self._overview_key_waits() else self._rename_key())
+        self.root.bind("<numbersign>", lambda _event: self.info_panel.number() if self._golden_games_page() else None)
         self.root.bind("<slash>", lambda _event: self.focus_search())
         self.root.bind("<KP_Divide>", lambda _event: self.focus_search())
         self.root.bind("<F5>", lambda _event: self.reanalyze())
