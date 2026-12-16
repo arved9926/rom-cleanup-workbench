@@ -38,7 +38,7 @@ from workbench_state import (  # noqa: F401  (SETTINGS_PATH and the scope names 
     DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SETTINGS_PATH,
     format_kb, load_confirmed_saves, load_hide_empty, load_last_collection, load_list_sort, load_overview_sort,
     load_scope, save_hide_empty, save_last_collection, save_list_sort, save_overview_sort, save_scope,
-    load_compact, save_compact, load_font_size, save_font_size, folder_line,
+    load_compact, save_compact, load_font_size, save_font_size, folder_line, scan_share,
 )
 from workbench_state import SCOPES as _SCOPES
 from workbench_state import drives as _drives
@@ -1963,9 +1963,7 @@ class ReviewWindow:
         self._clear()
         self.status.set(tr("window.analyzing"))
         self._progress = None
-        self.progress_bar.configure(value=0, maximum=1)
-        self.progress_bar.place(in_=self.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
-        self.progress_bar.lift()
+        self._place_bar(counting=True)
         # If garbage collection cleans up Tk objects in the background thread, Tcl crashes.
         gc.disable()
         answer = queue.Queue()
@@ -1998,10 +1996,10 @@ class ReviewWindow:
             if self._progress:
                 done, total = self._progress
                 self.status.set(tr("window.analyzing_progress", done=done, total=total))
-                self.progress_bar.configure(value=done, maximum=max(total, 1))
+                self.bottom_progress.configure(value=done, maximum=max(total, 1))
             self.root.after(100, self._poll_analysis, answer)
             return
-        self.progress_bar.place_forget()
+        self.bottom_progress.place_forget()
         self._analysis = None
         self._enable_gc_when_idle()
         self._finish_analysis(review, error)
@@ -2212,15 +2210,12 @@ class ReviewWindow:
             else None
         self._analysis = None  # a running analysis no longer counts
         self._merge_source = None
-        self.progress_bar.place_forget()
+        self.bottom_progress.place_forget()
         self._clear()
         self.directory = self.collection_root
         self._show_directory()
         note = self._show_banner(tr("overview.loading"), "#1f6feb")  # it takes seconds on a NAS
-        bar = self.bottom_progress
-        bar.configure(mode="indeterminate", value=0, maximum=100)
-        bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
-        bar.start(15)
+        bar = self._place_bar()
         try:
             config = self.config_loader()
             root = self.collection_root
@@ -2306,9 +2301,7 @@ class ReviewWindow:
 
         panel.set_scanning(True)
         self._refresh_locks()
-        self.progress_bar.configure(value=0, maximum=1)
-        self.progress_bar.place(in_=panel.tree, relx=0.5, rely=0.5, relwidth=0.6, anchor="center")
-        self.progress_bar.lift()
+        self._place_bar(counting=True)
         gc.disable()  # as for the analysis: Tk objects must not be collected in the worker thread
         worker = threading.Thread(target=work, daemon=True)
         self._workers.append(worker)
@@ -2333,13 +2326,14 @@ class ReviewWindow:
                 platform, number, count, done, total = state["now"]
                 self.status.set(tr("overview.scanning", platform=platform, done=done, total=total,
                                    number=number, count=count))
-                self.progress_bar.configure(value=done, maximum=max(total, 1))
+                value, maximum = scan_share(number, count, done, total)
+                self.bottom_progress.configure(value=value, maximum=maximum)
             self.root.after(100, self._poll_scan_all, answer, state)
             return
         self._batch = None
         if state.get("banner") is not None:
             state["banner"].destroy()
-        self.progress_bar.place_forget()
+        self.bottom_progress.place_forget()
         self._refresh_locks()
         self._enable_gc_when_idle()
         self.show_overview()
@@ -2706,8 +2700,7 @@ class ReviewWindow:
         self.nothing_font = self.bold_font.copy()
         self.nothing_font.configure(size=self.font_size * _NOTHING_TO_DO_SCALE)
         self.nothing_label = ttk.Label(middle, text=tr("window.nothing_to_do"), font=self.nothing_font)
-        self.progress_bar = ttk.Progressbar(middle, orient="horizontal", mode="determinate")
-        # Merge, enrich and F12 for all platforms: the progress at the bottom, in the green row.
+        # All long work shows its progress at the bottom, in the green row (Merkliste 137).
         self.bottom_progress = ttk.Progressbar(self.root, orient="horizontal", mode="determinate")
         # _wait_for: takes the keyboard and the mouse while a short job runs; it has no bindings at all.
         self._shield = tk.Frame(self.root, width=1, height=1, background=_BLACK)
@@ -3850,11 +3843,7 @@ class ReviewWindow:
         golden = self.golden_panel
         if golden is not None:
             golden.set_busy(True)
-        bar = self.bottom_progress
-        bar.configure(mode="indeterminate", value=0, maximum=100)
-        bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
-        bar.lift()
-        bar.start(15)
+        bar = self._place_bar()
         self.root.update_idletasks()
         shown = {"text": text}
 
@@ -3899,6 +3888,17 @@ class ReviewWindow:
             self.root.after(4000, self._wait_note.destroy)
         return True
 
+    def _place_bar(self, counting: bool = False) -> ttk.Progressbar:
+        """Shows the bar at the bottom, in the green row: empty for work that counts from the start, else moving."""
+        bar = self.bottom_progress
+        bar.stop()
+        bar.configure(mode="determinate" if counting else "indeterminate", value=0, maximum=1 if counting else 100)
+        bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
+        bar.lift()
+        if not counting:
+            bar.start(15)
+        return bar
+
     def _in_background(self, work, finished, writing: bool = False, banner: str | None = None) -> None:
         """Runs work(report) in a thread, so that the window keeps answering and redrawing.
 
@@ -3920,11 +3920,7 @@ class ReviewWindow:
         if golden is not None:
             golden.set_busy(True)
         self._refresh_locks()  # Folder... too
-        bar = self.bottom_progress
-        bar.configure(mode="indeterminate", value=0, maximum=100)
-        bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
-        bar.lift()
-        bar.start(15)  # moves until the first figures arrive
+        bar = self._place_bar()  # moves until the first figures arrive
 
         def report(text: str, done: int, total: int) -> None:
             state["now"] = (text, done, total)
@@ -4019,7 +4015,7 @@ class ReviewWindow:
 
         def scanning(platform, number, count, done, total, report) -> None:
             report(tr("overview.scanning", platform=platform, done=done, total=total, number=number, count=count),
-                   done, total)
+                   *scan_share(number, count, done, total))
 
         self._in_background(lambda report: golden_plan(root, config, lambda platform, number, count: report(
             tr("golden.planning", platform=platform, number=number, count=count), number, count), scan=True,

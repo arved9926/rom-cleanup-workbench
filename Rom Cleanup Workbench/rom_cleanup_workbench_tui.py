@@ -52,7 +52,7 @@ from workbench_state import (
     SCOPES, SETTINGS_PATH, drives, format_kb, load_confirmed_saves, load_hide_empty,
     load_last_collection, load_list_sort, load_overview_sort, load_scope, save_hide_empty, save_last_collection,
     save_list_sort, save_overview_sort, save_scope, load_compact, save_compact,
-    scope_flags, subfolders, folder_line,
+    scope_flags, subfolders, folder_line, scan_share,
 )
 
 APP_NAME = "Rom Cleanup Workbench"
@@ -1338,8 +1338,8 @@ class OverviewScreen(Screen):
             row.styles.grid_size_columns = columns
             row.styles.height = lines
 
-    def show_progress(self, text: str, done: int, total: int) -> None:
-        """Merge, enrich and F12 for all platforms: the step in the status line, the bar below it."""
+    def show_progress(self, text: str, done: float, total: int) -> None:
+        """Scan, merge, enrich and F12 for all platforms: the step in the status line, the bar below it."""
         self.show_status(text)
         bar = self.query_one("#overview-progress", ProgressBar)
         bar.display = True
@@ -3735,8 +3735,9 @@ class WorkbenchApp(App):
         def report(platform, number, count, done, total):
             if cancel.is_set():
                 raise ScanCancelled
-            self.call_from_thread(screen.show_status, tr("overview.scanning", platform=platform, done=done,
-                                                         total=total, number=number, count=count))
+            self.call_from_thread(screen.show_progress, tr("overview.scanning", platform=platform, done=done,
+                                                           total=total, number=number, count=count),
+                                  *scan_share(number, count, done, total))
 
         def work() -> None:
             try:
@@ -3830,7 +3831,7 @@ class WorkbenchApp(App):
 
         def scanning(platform, number, count, done, total, report) -> None:
             report(tr("overview.scanning", platform=platform, done=done, total=total, number=number, count=count),
-                   done, total)
+                   *scan_share(number, count, done, total))
 
         self._in_background(screen, lambda report: golden_plan(
             self.collection_root, config, lambda platform, number, count: report(

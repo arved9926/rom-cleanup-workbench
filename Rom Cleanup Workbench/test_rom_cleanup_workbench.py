@@ -2280,6 +2280,7 @@ class ScanAllTests(OverviewWindowBase):
         window.open_folder(self.roms)
         window.scan_all()
         self.assertTrue(window.overview_panel.cancel_button.winfo_manager())
+        self.assertEqual(window.bottom_progress.place_info()["in"], window.status_label)  # not over the list
         deadline = time.monotonic() + 10
         while window._batch is not None and time.monotonic() < deadline:
             window.root.update()
@@ -4894,24 +4895,24 @@ class ReviewWindowTests(RedundanzTestCase):
             time.sleep(0.01)
         release.set()
         self.assertEqual(window.status.get(), "Analyzing: 3 of 10 files")
-        self.assertEqual(window.progress_bar.place_info()["relx"], "0.5")
-        self.assertEqual(float(window.progress_bar.cget("value")), 3)
-        self.assertEqual(float(window.progress_bar.cget("maximum")), 10)
+        self.assertEqual(window.bottom_progress.place_info()["in"], window.status_label)  # in the green row (Merkliste 137)
+        self.assertEqual(float(window.bottom_progress.cget("value")), 3)
+        self.assertEqual(float(window.bottom_progress.cget("maximum")), 10)
         self.wait_for_analysis(window)
         self.assertEqual(window.status.get(), "Analysis finished: Nothing to do")
-        self.assertEqual(window.progress_bar.place_info(), {})
+        self.assertEqual(window.bottom_progress.place_info(), {})
 
     def test_progress_bar_is_hidden_without_analysis(self):
         self.write("Title (USA).bin")
         self.write("Title (Japan).bin")
         window = self.open_window()
-        self.assertEqual(window.progress_bar.place_info(), {})
+        self.assertEqual(window.bottom_progress.place_info(), {})
 
     def test_progress_bar_starts_empty_on_every_analysis(self):
         window = self.open_window()
-        window.progress_bar.configure(value=5, maximum=5)
+        window.bottom_progress.configure(value=5, maximum=5)
         window.start_analysis()
-        self.assertEqual(float(window.progress_bar.cget("value")), 0)
+        self.assertEqual(float(window.bottom_progress.cget("value")), 0)
         self.wait_for_analysis(window)
 
     def test_progress_bar_disappears_after_error(self):
@@ -4919,9 +4920,9 @@ class ReviewWindowTests(RedundanzTestCase):
         window.analyze = mock.Mock(side_effect=ValueError("broken"))
         with mock.patch("rom_cleanup_workbench_window.messagebox.showerror"):
             window.start_analysis()
-            self.assertNotEqual(window.progress_bar.place_info(), {})
+            self.assertNotEqual(window.bottom_progress.place_info(), {})
             self.wait_for_analysis(window)
-        self.assertEqual(window.progress_bar.place_info(), {})
+        self.assertEqual(window.bottom_progress.place_info(), {})
 
     def test_title_and_status_rows_are_green(self):
         window = self.open_window()
@@ -12227,7 +12228,7 @@ class GoldenCopyTests(OverviewWindowBase):
         plan = self.plan()
         self.assertEqual(self.files() if self.golden.exists() else [], [])  # the dry run writes nothing
         self.assertIn("Update the golden copy in", plan.message())
-        self.assertIn("genesis → megadrive", plan.message())
+        self.assertIn("megadrive (2)", plan.message())  # where something changes (Merkliste 140)
         outcome = self.build()[1]
         self.assertEqual(outcome.errors, [])
         self.assertEqual(self.files(), [
@@ -13190,6 +13191,98 @@ class ScraperTakeBackTests(GoldenViewTests):
         self.assertEqual((plan.taken_back.folders, plan.jobs), ([], []))
         self.assertTrue((golden / "downloaded_images" / "Unknown Game-image.png").is_file())  # never deleted
         assert_collection_unchanged(self, before)
+
+
+class ScraperIncludedCollectionTests(OverviewWindowBase):
+    """Merkliste 139: what a scraper added to games of an included collection is taken over as well; the database
+    keeps their golden files with the whole path of the source."""
+
+    def setUp(self):
+        super().setUp()
+        import workbench_db
+        import workbench_golden
+
+        self.write("nes", "Title (USA).nes", b"usa")
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        self.other = Path(other.name) / "Handheld"
+        (self.other / "PORTS" / "Cave_Story").mkdir(parents=True)
+        (self.other / "PORTS" / "Quake.sh").write_bytes(b"quake")
+        (self.other / "PORTS" / "Cave_Story" / "Doukutsu.exe").write_bytes(b"cave")
+        workbench_db.overview(self.roms, self.config)
+        with workbench_db.Collection(self.roms) as collection:
+            collection.add_source("Handheld", self.other)
+        self.golden = self.repository.folder / "Golden Copy"
+        workbench_golden.run_golden(self.plan())
+
+    def plan(self):
+        import workbench_golden
+
+        return workbench_golden.golden_plan(self.roms, self.config, scan=True)
+
+    def scrape(self):
+        ports = self.golden / "ports"
+        self.assertTrue((ports / "Cave_Story" / "Doukutsu.exe").is_file())
+        for path in ("downloaded_images/Quake-image.png", "manuals/Quake.pdf"):
+            (ports / path).parent.mkdir(exist_ok=True)
+            (ports / path).write_bytes(path.encode())
+        (ports / "gamelist.xml").write_text(
+            "<gameList><game><path>./Quake.sh</path><name>Quake</name><desc>Found online.</desc>"
+            "<image>./downloaded_images/Quake-image.png</image></game>"
+            "<game><path>./Cave_Story/Doukutsu.exe</path><name>Cave Story</name><desc>A cave.</desc></game>"
+            "</gameList>", encoding="utf-8")
+
+    def test_f12_takes_back_what_a_scraper_added_to_an_included_collection(self):
+        import workbench_golden
+
+        other_before = CollectionSnapshot(self.other)
+        self.scrape()
+        plan = self.plan()
+        back = plan.taken_back
+        self.assertEqual((back.folders, back.games, back.media, back.errors), (["ports"], 2, 2, []))
+        self.assertEqual(workbench_golden.run_golden(plan).errors, [])
+        written = (self.golden / "ports" / "gamelist.xml").read_text(encoding="utf-8")
+        for text in ("Found online.", "A cave.", "Cave Story", "Quake-image", "Quake.pdf"):
+            self.assertIn(text, written)
+        self.assertEqual(self.plan().jobs, [])
+        assert_collection_unchanged(self, other_before)
+
+    def test_the_golden_page_knows_the_games_of_an_included_collection(self):
+        import workbench_golden
+
+        self.scrape()
+        workbench_golden.run_golden(self.plan())
+        page = workbench_golden.golden_page(self.roms, next(
+            row.platform for row in workbench_golden.golden_overview(self.roms) if row.name == "ports"))
+        games = {game.file: game for game in page.games}
+        game = games["Cave_Story/Doukutsu.exe"]
+        self.assertEqual(game.source_rom, "Cave_Story/Doukutsu.exe")
+        self.assertEqual(workbench_golden.golden_game_info(self.roms, game)["name"], "Cave Story")
+
+    def test_the_question_names_only_platforms_with_changes(self):
+        """Merkliste 140 and 138."""
+        import workbench_golden
+
+        self.scrape()
+        plan = self.plan()
+        self.assertIn("Platforms with changes (files): ports (3)", plan.message())  # gamelist.xml and two media
+        self.assertIn("Platforms already up to date: 1", plan.message())
+        self.assertNotIn("→", plan.message())
+        message = workbench_golden.run_golden(plan).message(plan)
+        self.assertIn("Your original ROM folders were only read", message)
+
+
+class ScanShareTests(unittest.TestCase):
+    """Merkliste 137: the bar of scan all counts the platforms and moves on within one."""
+
+    def test_the_bar_runs_through_once(self):
+        from workbench_state import scan_share
+
+        self.assertEqual(scan_share(1, 4, 0, 10), (0, 4))
+        self.assertEqual(scan_share(2, 4, 5, 10), (1.5, 4))
+        self.assertEqual(scan_share(4, 4, 10, 10), (4, 4))
+        self.assertEqual(scan_share(3, 4, 0, 0), (2, 4))  # an empty folder
+        self.assertEqual(scan_share(1, 1, 3, 10), (3, 10))  # one platform: its files
 
 
 class ProfilePageTests(GoldenViewTests):
