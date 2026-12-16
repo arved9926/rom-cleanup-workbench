@@ -1143,6 +1143,10 @@ def rom_files_with_stat(directory: Path) -> list[tuple[Path, os.stat_result]]:
                 found += _listing(Path(directory) / name)[0]
             except OSError:
                 continue
+    from workbench_ports import PORTS_NAMES, is_start_file
+
+    if Path(directory).name.casefold() in PORTS_NAMES:  # only the start files are games (Merkliste 144)
+        found = [item for item in found if is_start_file(item[0].name)] or found
     found.sort(key=lambda item: rom_name(directory, item[0]).casefold())
     return found
 

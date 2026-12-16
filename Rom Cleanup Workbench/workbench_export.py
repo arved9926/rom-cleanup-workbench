@@ -244,15 +244,17 @@ def _game_files(directory: Path, skip=()) -> list[str]:
     saves) and the subfolders in skip (collection subfolders: they go in on their own, if at all)."""
     from workbench_db import EMULATOR_FOLDERS, PLATFORM_SIDE_EXTENSIONS
     from workbench_gamelist import category_of, is_launcher
+    from workbench_ports import ports_folder
 
+    ports = ports_folder(directory)  # every folder of it may hold what a start file needs
     found = []
     for current, folders, names in os.walk(directory):
         here = Path(current)
         top = here == directory
         folders[:] = sorted(name for name in folders if not name.startswith(".") and not (
             top and (category_of(name) or name.casefold() in _MEDIA_FOLDERS or name in skip
-                     or name.casefold() in EMULATOR_FOLDERS or name.casefold().startswith("logs")
-                     or not _holds_games(here / name))))
+                     or not ports and (name.casefold() in EMULATOR_FOLDERS or name.casefold().startswith("logs")
+                                       or not _holds_games(here / name)))))
         for name in sorted(names):
             if name.startswith(".") or (top and (name.casefold().startswith("gamelist")
                                                  or Path(name).suffix.casefold() in PLATFORM_SIDE_EXTENSIONS)):
@@ -427,6 +429,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         return plan
     planned: dict[str, dict[str, str]] = {}  # target folder -> {relative path casefolded: source folder}
     from workbench_extensions import ES_DE_ANDROID, unsupported
+    from workbench_ports import is_start_file, ports_folder
 
     extensions = ES_DE_ANDROID if backend == ANBERNIC_ANDROID else None  # what the frontend starts per system
     # The folder of the standard name first: its files keep their names where two share a target folder.
@@ -457,8 +460,16 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         games = ({item["rom"].removeprefix("./") for item in entries if item["kind"] == "game"}
                  if extensions and name.casefold() in extensions else set())
         named, foreign = _named_files(source_dir, entries), foreign_subfolders(source_dir)
+        ports = ports_folder(source_dir)
+        starts = ports and any(  # without one of its start files the data of ports are of no use there
+            is_start_file(relative) and (chosen is None or relative in chosen[folder])
+            and relative not in locked.get(folder, ()) and not unsupported(extensions, name, relative)
+            for relative in game_files)
         for relative in game_files:
             if _left_out(relative):
+                continue
+            port_data = ports and not is_start_file(relative)
+            if port_data and not starts:
                 continue
             if "/" in relative and relative.split("/", 1)[0] in foreign and not named(relative):
                 # a collection of games in a subfolder (nes/HACKS) that no entry names: the target has no such
@@ -471,7 +482,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             if relative in games and unsupported(extensions, name, relative):
                 plan.unsupported.append((folder, relative))  # the frontend would skip it (Merkliste 47)
                 continue
-            if emulator_file(relative):
+            if emulator_file(relative) and not (port_data and "/" in relative):
                 continue  # save games, save states and settings stay out (Merkliste 82); the device's own stay
             if relative in locked.get(folder, ()):
                 if listings.is_file(target / name / relative):
@@ -753,6 +764,7 @@ def _foreign(plan: ExportPlan, progress=None) -> list:
     copied = {plan.target / platform.target / destination for platform in plan.platforms
               for _relative, destination in platform.copies}
     from translations import tr
+    from workbench_ports import is_start_file, ports_folder
 
     own = {os.path.normcase(os.path.normpath(path)) for path in plan.own}
     found = []
@@ -764,8 +776,11 @@ def _foreign(plan: ExportPlan, progress=None) -> list:
         if not folder.is_dir():
             continue
         count = 0
+        ports = ports_folder(folder)
         for relative in _game_files(folder):
             path = folder / relative
+            if ports and not is_start_file(relative):
+                continue  # the data of a port are no game of their own
             if _left_out(relative) or emulator_file(relative) or relative.casefold().startswith("imgs/"):
                 continue
             if os.path.normcase(os.path.normpath(path)) in own:
