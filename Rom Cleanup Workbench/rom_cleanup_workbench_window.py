@@ -148,7 +148,7 @@ class FolderPanel:
         self.on_chosen, self.on_close = on_chosen, on_close
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(2, weight=1)
+        frame.rowconfigure(3, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
         ttk.Button(heading, text=tr("settings.cancel"), command=self.close).pack(side="right")
@@ -162,16 +162,16 @@ class FolderPanel:
         self.entry.bind("<Return>", lambda _event: self.choose())
 
         self.tree = ttk.Treeview(frame, show="tree", selectmode="browse")
-        self.tree.grid(row=2, column=0, columnspan=2, sticky="nsew")
+        self.tree.grid(row=3, column=0, columnspan=2, sticky="nsew")
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
-        scrollbar.grid(row=2, column=2, sticky="ns")
+        scrollbar.grid(row=3, column=2, sticky="ns")
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.bind("<<TreeviewOpen>>", lambda _event: self._load(self.tree.focus()))
         self.tree.bind("<<TreeviewSelect>>", lambda _event: self._show_selection())
         self.tree.bind("<Return>", lambda _event: self.choose())
         self.tree.bind("<Double-Button-1>", self._choose_clicked)
         hint = ttk.Label(frame, text=tr("folder.hint"))
-        hint.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        hint.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 8))  # above the list, where one begins
         hint.bind("<Configure>", lambda event: hint.configure(wraplength=max(event.width, 1)))
 
         # Where text is typed, the window's keys must not fire: An "x" in a path marks nothing.
@@ -1956,9 +1956,11 @@ def _when(moment: str | None) -> str:
 class ReviewWindow:
     def __init__(
         self, analyze, directory: Path | None, scope: str | None = None, settings_path: Path = SETTINGS_PATH,
-        config_file=None, config_loader=None,
+        config_file=None, config_loader=None, practice: Path | None = None,
     ):
         self.settings_path = settings_path
+        # --tutorial: the practice folder, Path() while the program has to ask for its place; None without it.
+        self.practice = practice
         # The ConfigFile from rom_cleanup_workbench.py; without one, the settings are not offered.
         self.config_file = config_file
         self.settings_panel = None
@@ -2197,9 +2199,60 @@ class ReviewWindow:
             self.close_overview()
         elif self._list_locked() or not self._may_discard_changes(tr("window.discard_folder")):
             return
-        panel = self.folder_panel = FolderPanel(self, self.directory)
+        panel = self.folder_panel = FolderPanel(self, self.directory or self.practice)
         self._show_panel(panel.frame)
         panel.tree.focus_set()
+
+    def ask_practice_place(self) -> None:
+        """The first start of the tutorial: where to put the practice collection (Merkliste 159)."""
+        from make_tutorial_collection import place_below
+
+        place = place_below(Path.home())
+        answer = self.ask("question", tr("tutorial.title"), tr("tutorial.question", folder=place),
+                          (("tutorial.here", "here"), ("tutorial.elsewhere", "elsewhere"), ("settings.cancel", None)),
+                          "here")
+        if answer == "here":
+            self.make_practice(place)
+        elif answer == "elsewhere":
+            self._show_folder_panel(Path.home(), lambda folder: self.make_practice(place_below(folder)),
+                                    self.ask_practice_place)
+            self.status.set(tr("tutorial.choose"))
+        else:
+            self.root.destroy()
+
+    def _show_folder_panel(self, start: Path, on_chosen=None, on_close=None) -> None:
+        """The folder choice in place of the list; with on_chosen the folder goes there."""
+        def then(action):
+            def run(*values):
+                self.close_folder_panel()
+                self.root.after_idle(action, *values)
+            return run
+
+        panel = self.folder_panel = FolderPanel(self, start, then(on_chosen) if on_chosen else None,
+                                                then(on_close) if on_close else None)
+        self._show_panel(panel.frame)
+        panel.tree.focus_set()
+
+    def make_practice(self, place: Path) -> None:
+        from make_tutorial_collection import open_practice
+        from rom_cleanup_workbench import tutorial_language
+        from workbench_state import save_practice
+
+        try:
+            self.practice = open_practice(place, tutorial_language(self.config_file.own if self.config_file else None))
+            save_practice(self.settings_path, self.practice)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("tutorial.title"), str(error), parent=self.root)
+            self.root.after_idle(self.ask_practice_place)
+            return
+        self.begin_practice()
+
+    def begin_practice(self) -> None:
+        """Lesson 1: no game repository yet, so the folder choice opens in the practice folder."""
+        if self.config_file is not None:
+            self.config_file.follow(self.practice)
+        self._show_folder_panel(self.practice)
+        self.status.set(tr("tutorial.begin", folder=self.practice))
 
     def folder_chosen(self, folder: Path) -> None:
         source, repository_for = self._choosing_source, self._choosing_repository
@@ -2244,6 +2297,8 @@ class ReviewWindow:
                 self.directory = None
                 self.status.set(tr("window.choose_folder_status"))
                 return
+            if self.config_file is not None:
+                self.config_file.follow(folder)  # the tutorial's settings, or one's own (Merkliste 157)
             # a platform of a collection: the game repository, for the overview
             save_last_collection(self.settings_path, start_folder(folder))
         if self.config_loader is not None and is_collection(folder):
@@ -4849,6 +4904,11 @@ class ReviewWindow:
 
     def run(self) -> int:
         directory = self.directory
+        if directory is None and self.practice is not None:
+            self.status.set(tr("window.choose_folder_status"))
+            self.root.after(100, self.ask_practice_place if self.practice == Path() else self.begin_practice)
+            self.root.mainloop()
+            return 1 if self.had_errors else 0
         if directory is None and self.config_loader is not None:
             from workbench_db import start_folder
 
@@ -4863,6 +4923,7 @@ class ReviewWindow:
 
 
 def run_window(analyze, directory: Path | None, scope: str | None = None, config_file=None,
-               config_loader=None) -> int:
+               config_loader=None, practice: Path | None = None) -> int:
     """Shows the window and returns the program's exit code."""
-    return ReviewWindow(analyze, directory, scope, config_file=config_file, config_loader=config_loader).run()
+    return ReviewWindow(analyze, directory, scope, config_file=config_file, config_loader=config_loader,
+                        practice=practice).run()

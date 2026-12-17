@@ -5451,7 +5451,7 @@ class MainTests(RedundanzTestCase):
         self.window_calls = []
         self.kept = None
 
-        def run(analyze, directory, scope, config_file=None, _config_loader=None):
+        def run(analyze, directory, scope, config_file=None, _config_loader=None, practice=None):
             self.window_calls.append((directory, scope))
             self.config_file = config_file
             if directory is None:
@@ -5508,7 +5508,7 @@ class MainTests(RedundanzTestCase):
     def test_missing_directory_reaches_the_window_as_error(self):
         captured = []
 
-        def run(analyze, directory, _only_problems, _config_file=None, _config_loader=None):
+        def run(analyze, directory, _only_problems, _config_file=None, _config_loader=None, practice=None):
             with self.assertRaisesRegex(ValueError, "not found"):
                 analyze(directory)
             captured.append(directory)
@@ -5523,7 +5523,7 @@ class MainTests(RedundanzTestCase):
         path = self.write_config("{not json")
         captured = []
 
-        def run(analyze, directory, _only_problems, _config_file=None, _config_loader=None):
+        def run(analyze, directory, _only_problems, _config_file=None, _config_loader=None, practice=None):
             with self.assertRaisesRegex(ValueError, "Configuration unreadable"):
                 analyze(directory)
             captured.append(directory)
@@ -5539,7 +5539,7 @@ class MainTests(RedundanzTestCase):
         path = self.write_config('{"region_priority": ["Japan", "USA"]}')
         priorities = []
 
-        def run(analyze, directory, _only_problems, _config_file=None, _config_loader=None):
+        def run(analyze, directory, _only_problems, _config_file=None, _config_loader=None, practice=None):
             priorities.append(analyze(directory).config.region_priority)
             path.write_text('{"region_priority": ["USA", "Japan"]}', encoding="utf-8")
             priorities.append(analyze(directory).config.region_priority)
@@ -10812,7 +10812,10 @@ class TutorialCollectionTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.target = Path(temp.name) / "RCW-Tutorial"
+        self.home = Path(temp.name).resolve()
+        self.target = self.home / "RCW-Tutorial"
+        self.settings = self.home / "settings.json"
+        self.roms = self.target / "my_roms"
 
     def make(self, *args):
         import make_tutorial_collection
@@ -10829,51 +10832,131 @@ class TutorialCollectionTests(unittest.TestCase):
     def marked(self, platform, config):
         import workbench_db
 
-        roms = self.target / "Game-Repository" / "Originals"
-        results = workbench_db.open_platform(roms, roms / platform, config)
+        results = workbench_db.open_platform(self.roms, self.roms / platform, config)
         return {result.title: sorted(entry.path.name for entry in result.marked) for result in results}, results
+
+    def repository(self, folder=None, roms=None, name="Practice"):
+        import workbench_db
+
+        return workbench_db.create_repository(folder or self.target / "Game-Repository", roms or self.roms, name)[0]
+
+    def own_repository(self):
+        """A collection of one's own beside the practice, with its game repository."""
+        roms = self.home / "own" / "roms"
+        (roms / "nes").mkdir(parents=True)
+        (roms / "nes" / "Mine (USA).nes").write_bytes(b"mine")
+        return self.repository(self.home / "own" / "Repo", roms, "Mine").folder
 
     def test_the_program_makes_it_itself_and_goes_on_with_it_later(self):
         """Merkliste 135: the packages have no Python and no source code for the script."""
         import make_tutorial_collection as tutorial
 
-        repository, config = tutorial.start_tutorial(self.target, "de")
-        self.assertEqual((repository, config), (self.target.resolve() / "Game-Repository",
-                                                self.target.resolve() / "tutorial_config.json"))
-        self.assertTrue((repository / "Originals" / "nes").is_dir())
+        self.assertEqual(tutorial.open_practice(self.target, "de"), self.target)
+        self.assertIsNone(tutorial.practice_repository(self.target))  # making it is the first lesson
+        config = self.target / "tutorial_config.json"
         self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["language"], "de")
-        (repository / "mine.txt").write_text("kept", encoding="utf-8")
-        self.assertEqual(tutorial.start_tutorial(self.target, "fr"), (repository, config))
-        self.assertTrue((repository / "mine.txt").is_file())
+        (self.target / "mine.txt").write_text("kept", encoding="utf-8")
+        self.assertEqual(tutorial.open_practice(self.target, "fr"), self.target)
+        self.assertTrue((self.target / "mine.txt").is_file())
         self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["language"], "de")
+        repository = self.repository()
+        self.assertEqual(tutorial.practice_repository(self.target), repository.folder)
         with tempfile.TemporaryDirectory() as other:
             (Path(other) / "mine.txt").write_text("mine", encoding="utf-8")
             with self.assertRaises(ValueError):
-                tutorial.start_tutorial(Path(other), "de")
+                tutorial.open_practice(Path(other), "de")
             self.assertEqual([path.name for path in Path(other).iterdir()], ["mine.txt"])
         self.assertIn(tutorial.system_language(), tutorial.LANGUAGES)
 
-    def test_where_no_folder_is_allowed_it_goes_into_the_home_folder(self):
+    def test_the_home_folder_is_proposed_and_an_older_practice_stays(self):
+        """Merkliste 159: no longer C:\; what lies there under the same name is left alone."""
+        import make_tutorial_collection as tutorial
+        import workbench_state
+
+        with mock.patch.object(Path, "home", return_value=self.home):
+            self.assertIsNone(tutorial.find_practice(self.settings))
+            self.assertEqual(tutorial.place_below(self.home), self.target)
+            (self.target / "Game-Repository").mkdir(parents=True)  # as 0.43 made it
+            (self.target / tutorial.MARKER).write_text("old", encoding="utf-8")
+            self.assertIsNone(tutorial.find_practice(self.settings))
+            place = tutorial.place_below(self.home)
+            self.assertEqual(place, self.home / "RCW-Tutorial 2")
+            tutorial.open_practice(place, "en")
+            self.assertEqual(tutorial.place_below(self.home), place)  # go on with it
+            self.assertEqual(tutorial.place_below(place), place)
+            workbench_state.save_practice(self.settings, place)
+            self.assertEqual(tutorial.find_practice(self.settings), place)
+        empty = self.home / "x" / "RCW-Tutorial"
+        empty.mkdir(parents=True)
+        self.assertEqual(tutorial.place_below(empty), empty)
+
+    def test_the_settings_follow_the_repository(self):
+        """Merkliste 157: the practice has its own settings, and the normal start opens one's own repository."""
+        import make_tutorial_collection as tutorial
+        import workbench_state as state
+
+        tutorial.open_practice(self.target, "de")
+        practice, own = self.repository().folder, self.own_repository()
+        elsewhere = self.repository(self.home / "far" / "Repo", self.target / "old_roms", "Far").folder
+        mine = self.home / "redundanz_config.json"
+        file = rf.ConfigFile(mine, mine)
+        self.assertIsNone(file.existing())  # none yet: the defaults
+        for folder in (practice, self.roms, self.roms / "nes", elsewhere, self.target):
+            file.follow(folder)
+            self.assertEqual(file.existing(), self.target / "tutorial_config.json")
+            file.follow(own)
+            self.assertEqual(file.path, mine)
+        given = rf.ConfigFile(mine)  # --config: that file, whatever opens
+        given.follow(practice)
+        self.assertEqual(given.existing(), mine)
+
+        state.save_last_collection(self.settings, practice)
+        self.assertIsNone(state.load_last_collection(self.settings))
+        state.save_last_collection(self.settings, own)
+        state.save_last_collection(self.settings, practice)
+        self.assertEqual(state.load_last_collection(self.settings), own)
+        self.assertEqual([entry.folder for entry in state.known_repositories(self.settings)], [practice, own])
+        state._save_settings(self.settings, last_collection=str(practice))  # as 0.43 left it
+        self.assertEqual(state.load_last_collection(self.settings), own)
+
+    def run_main(self, *args, name="run_window"):
+        """main with the practice option; what the window would have got."""
+        import rom_cleanup_workbench_window
+        import workbench_state
+
+        with mock.patch.object(workbench_state, "SETTINGS_PATH", self.settings), \
+                mock.patch.object(Path, "home", return_value=self.home), \
+                mock.patch.object(rf, "_use_terminal_version", return_value=False), \
+                mock.patch.object(rf, "DEFAULT_CONFIG_PATH", self.home / "redundanz_config.json"), \
+                mock.patch.object(rom_cleanup_workbench_window, "run_window", return_value=0) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rf.main([*args]), 0)
+        return run.call_args.args if run.called else None
+
+    def test_the_option_asks_first_and_later_opens_the_repository_with_its_settings(self):
         import make_tutorial_collection as tutorial
 
-        real, home = tutorial.create, self.target.parent / "home"
+        self.addCleanup(translations.set_language, "en")
+        _analyze, directory, _scope, config, _load, practice = self.run_main("--tutorial")
+        self.assertEqual((directory, practice), (None, Path()))
+        self.assertFalse(self.target.exists())  # not before the answer
+        tutorial.open_practice(self.target, "de")
+        _analyze, directory, _scope, config, load, practice = self.run_main("--tutorial")
+        self.assertEqual((directory, practice), (None, self.target))
+        self.assertEqual(config.path, self.target / "tutorial_config.json")
+        repository = self.repository().folder
+        _analyze, directory, _scope, config, load, _practice = self.run_main("--tutorial")
+        self.assertEqual(directory, repository)
+        self.assertNotIn("Germany", load().region_priority)  # the tutorial's priorities
+        config.follow(self.own_repository())
+        self.assertEqual(load().region_priority, rf.Config.load(None).region_priority)
 
-        def create(target, language):
-            if "home" not in target.parts:
-                raise PermissionError("no")
-            return real(target, language)
-
-        with mock.patch.object(tutorial, "create", create), mock.patch.object(Path, "home", return_value=home), \
-                mock.patch.object(tutorial, "default_folder", return_value=self.target):
-            self.assertEqual(tutorial.start_tutorial(None, "en")[0], home / "RCW-Tutorial" / "Game-Repository")
-
-    def test_the_option_opens_its_game_repository_with_its_settings(self):
+    def test_without_a_window_the_option_asks_nothing(self):
         opened = []
-        with contextlib.redirect_stdout(io.StringIO()), \
-                mock.patch.object(rf, "_scan_all_in_terminal", lambda args, _parser: opened.append(args) or 0):
-            self.assertEqual(rf.main(["--tutorial", str(self.target), "--scan-all"]), 0)
-        self.assertEqual(opened[0].directory.name, "Game-Repository")
-        self.assertEqual(opened[0].config.name, "tutorial_config.json")
+        with mock.patch.object(rf, "_scan_all_in_terminal", lambda args, _parser: opened.append(args) or 0):
+            self.run_main("--tutorial", "--scan-all")
+        self.assertEqual(opened[0].tutorial, self.target)
+        self.assertTrue((self.roms / "nes").is_dir())
 
     def test_the_lessons_find_what_the_tutorial_describes(self):
         import workbench_db
@@ -10881,60 +10964,71 @@ class TutorialCollectionTests(unittest.TestCase):
         import workbench_golden
 
         self.assertEqual(self.make(), 0)
-        roms = self.target / "Game-Repository" / "Originals"
-        # other_roms lies next to the game repository: an included collection may not lie in it (Merkliste 96)
         self.assertEqual(sorted(path.name for path in self.target.iterdir() if not path.name.startswith(".")),
-                         ["Game-Repository", "other_roms", "tutorial_config.json"])
-        self.assertEqual(sorted(path.name for path in (self.target / "Game-Repository").iterdir()),
-                         ["Database", "Originals"])
+                         ["handheld_roms", "my_roms", "old_roms", "tutorial_config.json"])
         config = self.config()
-        self.assertEqual(json.loads((self.target / "tutorial_config.json").read_text(encoding="utf-8"))["language"], "de")
-        workbench_db.scan_all(roms, config=config)
+        roms = self.roms
+        self.repository()  # chapter 1
+        with workbench_db.Collection(roms) as collection:  # chapter 2: Collections... > Add, whole
+            collection.add_source("handheld_roms", self.target / "handheld_roms")
+        workbench_db.scan_all(roms, config=config)  # chapter 3
         rows = {row.folder: row for row in workbench_db.overview(roms, config)}
-        # lesson 1: famicom joins nes by itself (one system); nes counts both folders
-        self.assertEqual({folder: row.marked for folder, row in rows.items()},
-                         {"famicom": None, "megadrive": 1, "nes": 7, "snes": 3})
-        self.assertEqual(rows["famicom"].merged_into, "nes")
-        self.assertTrue((roms / "famicom" / "Gradius (Japan).nes").is_file())  # lesson 2: nothing moves
+        self.assertEqual({folder: (row.files, row.games, row.marked, row.merged_into) for folder, row in rows.items()}, {
+            "famicom": (4, None, None, "nes"), "megadrive": (4, 3, 1, None), "nes": (21, 11, 9, None),
+            "snes": (8, 4, 4, None), "+handheld_roms|FC": (3, None, None, "nes"),
+            "+handheld_roms|GB": (2, 2, 0, None), "+handheld_roms|SFC": (2, None, None, "snes")})
 
-        marked, results = self.marked("nes", config)  # lesson 3
-        problems = {result.title: result.problems for result in results if result.problems}
-        self.assertEqual(set(problems), {"Gradius", "Pac-Man"})
-        self.assertEqual(marked["Gradius"], ["Gradius (Japan).nes"])
-        gradius = next(result for result in results if result.title == "Gradius")
-        self.assertEqual([entry.path.parent.name for entry in gradius.marked], ["famicom"])
-        # 5 of nes, Gradius of famicom, and famicom's copy of Contra (Japan) that 0.24 deleted when merging
-        self.assertEqual(sum(len(names) for names in marked.values()), 7)
-
+        marked, results = self.marked("nes", config)  # chapter 4
+        self.assertEqual({result.title for result in results if result.problems}, {"Comet Goose", "Snack-Rat"})
+        self.assertEqual([entry.path.parent.name for result in results if result.title == "Comet Goose"
+                          for entry in result.marked], ["famicom"])
+        self.assertEqual(marked["Lantern Quest"], ["Lantern Quest (Europe).nes", "Lantern Quest (Germany).nes"])
         config = self.config(region_priority=["Germany", "USA", "Europe", "none", "Japan", "Beta"],
-                             delete_tags=["Hack", "Japan"])  # lesson 4
+                             delete_tags=["Hack", "Japan"])
         marked, results = self.marked("nes", config)
-        self.assertEqual(marked["Zelda"], ["Zelda (USA).nes"])
-        removed = {result.title for result in results if not result.keep}
-        self.assertEqual(removed, {"Ganbare Goemon", "Gradius", "Super Mario Bros. 3"})  # lesson 5
-
+        self.assertEqual(marked["Lantern Quest"], ["Lantern Quest (Europe).nes", "Lantern Quest (USA).nes"])
+        self.assertEqual({result.title for result in results if not result.keep},
+                         {"Comet Goose", "Noodle Ninja Nori", "Pogo Pelican 3"})
         config = self.config(delete_tags=["Hack"])
-        marked, _results = self.marked("nes", config)
-        self.assertEqual(sum(len(names) for names in marked.values()), 7)  # lesson 7 (6 + famicom's Contra copy)
-        snes, _results = self.marked("snes", config)
-        self.assertEqual(snes["Street Fighter II"], ["Street Fighter II (USA) (Hack).sfc"])
+        snes, results = self.marked("snes", config)
+        self.assertEqual(snes["Dojo Badgers II"], ["Dojo Badgers II (USA) (Hack).sfc"])
+        self.assertFalse([result.title for result in results if result.problems])
 
         translations.set_language("de")  # the numbers as the German tutorial quotes them
         self.addCleanup(translations.set_language, "en")
-        plan = workbench_golden.golden_plan(roms, config)  # lesson 7
-        self.assertIn("23 Datei(en) zu schreiben", plan.message())
+        _marked, results = self.marked("nes", config)  # chapter 5: one game kept by hand, one discarded
+        review = rf.Review(results, config, collection_root=roms, directory=roms / "nes")
+        for result in results:
+            for entry in [*result.keep, *result.marked]:
+                if entry.path == roms / "nes" / "Jungle Lynx (Japan).nes":
+                    review.promote(result, entry)
+                elif entry.path.name == "Pogo Pelican 3 (Japan).nes":
+                    review.demote(result, entry)
+        plan = workbench_golden.golden_plan(roms, config)  # chapter 6
+        self.assertIn("33 Datei(en) zu schreiben", plan.message())
         self.assertFalse(workbench_golden.run_golden(plan).errors)
-        with workbench_db.Collection(roms) as collection:  # lesson 8: Collections... > Add, information and media
-            collection.add_source("other_roms", self.target / "other_roms", workbench_db.METADATA)
-        plan = workbench_golden.golden_plan(roms, config, scan=True)  # lesson 9: F12 fills in from other_roms
+        self.assertTrue((self.target / "Game-Repository" / "Golden Copy" / "nes" / "Harbor Hound (USA).nes").is_file())
+        with workbench_db.Collection(roms) as collection:  # chapter 7: information and media only
+            collection.add_source("old_roms", self.target / "old_roms", workbench_db.METADATA)
+        plan = workbench_golden.golden_plan(roms, config, scan=True)
         message = plan.message()
-        self.assertIn("4 Datei(en) zu schreiben (1 KB), 22 schon aktuell", message)
-        self.assertIn("Ergänzt aus other_roms: 4 Spiel(e)", message)
-        self.assertIn("Danach werden 3 Medien", message)
+        self.assertIn("6 Datei(en) zu schreiben", message)
+        self.assertIn("31 schon aktuell", message)
+        self.assertIn("Ergänzt aus old_roms: 5 Spiel(e)", message)
+        self.assertIn("Danach werden 5 Medien", message)
         self.assertFalse(workbench_golden.run_golden(plan).errors)
         export = workbench_export.export_plan(roms, workbench_export.BATOCERA, config).message()
-        self.assertIn("16 Datei(en)", export)
-        self.assertIn("6 Medien zu kopieren, 0 schon da; 3 gamelist.xml", export)
+        self.assertIn("20 Datei(en)", export)
+        self.assertIn("12 Medien zu kopieren, 0 schon da; 4 gamelist.xml", export)
+
+    def test_every_game_gets_a_picture_that_is_one(self):
+        import make_tutorial_collection as tutorial
+
+        picture = tutorial.cover("Jungle Lynx", 24, 32)
+        self.assertEqual(picture[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual((int.from_bytes(picture[16:20], "big"), int.from_bytes(picture[20:24], "big")), (24, 32))
+        self.assertEqual(picture, tutorial.cover("Jungle Lynx", 24, 32))
+        self.assertNotEqual(picture, tutorial.cover("Kite Courier", 24, 32))
 
     def test_an_existing_folder_is_only_replaced_when_it_is_a_practice_collection(self):
         self.target.mkdir()
@@ -10945,9 +11039,90 @@ class TutorialCollectionTests(unittest.TestCase):
         (self.target / "mine.txt").unlink()
         self.assertEqual(self.make(), 0)
         self.assertEqual(self.make(), 1)  # already there: only with --replace
-        (self.target / "Game-Repository" / "Originals" / "nes" / "Contra (USA).nes").unlink()
+        (self.roms / "nes" / "Brick Bakery (USA).nes").unlink()
         self.assertEqual(self.make("--replace"), 0)
-        self.assertTrue((self.target / "Game-Repository" / "Originals" / "nes" / "Contra (USA).nes").is_file())
+        self.assertTrue((self.roms / "nes" / "Brick Bakery (USA).nes").is_file())
+
+
+class TutorialStartWindowTests(OverviewWindowBase):
+    """The first start of the tutorial: the place, then the folder choice of chapter 1."""
+
+    def practice_window(self, practice):
+        window = self.make_window(None, self.roms.parent / "settings.json")
+        window.practice = practice
+        window.config_file = rf.ConfigFile(self.roms.parent / "own.json", self.roms.parent / "own.json")
+        return window
+
+    def test_it_asks_for_the_place_and_starts_in_the_folder_choice(self):
+        import workbench_state
+
+        home = self.roms.parent / "home"
+        home.mkdir()
+        window = self.practice_window(Path())
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.object(window, "ask", return_value="here") as ask:
+            window.ask_practice_place()
+        self.assertIn(str(home / "RCW-Tutorial"), ask.call_args.args[2])
+        practice = home.resolve() / "RCW-Tutorial"
+        self.assertEqual(workbench_state.load_practice(window.settings_path), practice)
+        self.assertEqual(window.config_file.path, practice / "tutorial_config.json")
+        self.assertEqual(Path(window.folder_panel.path.get()), practice)
+        self.assertIn("my_roms", window.status.get())
+        names = [window.folder_panel.tree.item(child, "text")
+                 for child in window.folder_panel.tree.get_children(window.folder_panel._key(practice))]
+        self.assertEqual(names, ["handheld_roms", "my_roms", "old_roms"])
+
+    def test_another_folder_and_cancel(self):
+        home = self.roms.parent / "home"
+        (home / "Games").mkdir(parents=True)
+        window = self.practice_window(Path())
+        with mock.patch.object(Path, "home", return_value=home):
+            with mock.patch.object(window, "ask", return_value="elsewhere") as ask:
+                window.ask_practice_place()
+                window.folder_panel.close()  # Cancel: the question again
+                window.root.update()
+                self.assertEqual(ask.call_count, 2)
+                window.folder_panel.path.set(str(home / "Games"))
+                window.folder_panel.choose()
+                window.root.update()
+            self.assertTrue((home / "Games" / "RCW-Tutorial" / "my_roms").is_dir())
+            self.assertFalse((home / "RCW-Tutorial").exists())
+            window = self.practice_window(Path())
+            with mock.patch.object(window, "ask", return_value=None), \
+                    mock.patch.object(window.root, "destroy") as destroy:
+                window.ask_practice_place()
+            destroy.assert_called_once()
+
+
+class TutorialStartTerminalTests(unittest.IsolatedAsyncioTestCase):
+    """The same in the terminal version."""
+
+    async def test_it_asks_for_the_place_and_starts_in_the_folder_choice(self):
+        try:
+            import rom_cleanup_workbench_tui as tui
+        except ImportError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            own = home / "own.json"
+            config = rf.ConfigFile(own, own)
+            with mock.patch.object(Path, "home", return_value=home):
+                app = tui.WorkbenchApp(lambda *_a: None, None, None, config, home / "settings.json",
+                                       config_loader=lambda: rf.Config.load(config.existing()), practice=Path())
+                async with app.run_test(size=(120, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.pause()
+                    self.assertTrue(app.question_open())
+                    self.assertIn("RCW-Tutorial", app.screen.message)
+                    await pilot.press("enter")
+                    for _ in range(50):
+                        await pilot.pause(0.05)
+                        if app.folder_open():
+                            break
+                    self.assertTrue(app.folder_open())
+                    self.assertEqual(app.screen.start, home / "RCW-Tutorial")
+            self.assertTrue((home / "RCW-Tutorial" / "my_roms" / "nes").is_dir())
+            self.assertEqual(config.path, home / "RCW-Tutorial" / "tutorial_config.json")
 
 
 class CollectionUnchangedHelperTests(unittest.TestCase):

@@ -530,6 +530,19 @@ class ConfigFile:
     """The configuration file as the settings dialog reads and changes it."""
 
     path: Path
+    own: Path | None = None  # one's own settings; None with --config: then the file never changes
+
+    def follow(self, folder: Path) -> None:
+        """The settings that belong to the folder: the tutorial's for its practice collection, else one's own
+        (Merkliste 157)."""
+        from workbench_state import practice_settings_of
+
+        if self.own is not None:
+            self.path = practice_settings_of(folder) or self.own
+
+    def existing(self) -> Path | None:
+        """The file to load; None (the defaults) while one's own settings do not exist yet."""
+        return None if self.path == self.own and not self.path.exists() else self.path
 
     def _load_raw(self) -> dict:
         if not self.path.exists():
@@ -1642,8 +1655,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("directory", type=Path, nargs="?", help="directory to check (otherwise chosen in the window)")
     parser.add_argument("--tutorial", type=Path, nargs="?", const=Path(), metavar="FOLDER",
-                        help="open the practice collection of the tutorial, made on the first start (default: "
-                             "C:\\RCW-Tutorial on Windows, else ~/RCW-Tutorial)")
+                        help="open the practice collection of the tutorial; the first time the program asks where to "
+                             "put it (proposed: RCW-Tutorial in your home folder) and makes it")
     parser.add_argument("--config", type=Path, help="JSON configuration (default: redundanz_config.json)")
     parser.add_argument(
         "--priority", nargs="+", metavar="REGION",
@@ -1807,22 +1820,32 @@ def _apply_language(args: argparse.Namespace) -> None:
 
 
 def _open_tutorial(args: argparse.Namespace) -> str | None:
-    """--tutorial: the practice collection and its settings instead of a folder and --config (Merkliste 135).
-    Returns the error; None if all went well."""
-    from make_tutorial_collection import start_tutorial
+    """--tutorial: the practice collection (Merkliste 135, 159). args.tutorial becomes its folder, or stays Path()
+    where the program still has to ask for the place. Returns the error; None if all went well."""
+    from make_tutorial_collection import default_folder, find_practice, open_practice, practice_repository
+    from workbench_state import SETTINGS_PATH, known_repositories, save_practice
 
-    language = None
-    if _config_path(args) is not None:  # without settings of one's own yet: the system's language
-        _apply_language(args)
-        language = current_language()
-    folder = None if args.tutorial == Path() else args.tutorial
+    if args.tutorial == Path():
+        found = find_practice(SETTINGS_PATH)
+        if found is None and (args.scan_all or args.yes or args.report_only):
+            found = default_folder()  # without a window nothing asks
+        if found is None:
+            return None
+        args.tutorial = found
     try:
-        args.directory, args.config = start_tutorial(folder, language)
+        args.tutorial = open_practice(args.tutorial, tutorial_language(_config_path(args)))
+        save_practice(SETTINGS_PATH, args.tutorial)
     except ValueError as error:
         return tr("tutorial.not_empty", folder=error)
     except OSError as error:
         return str(error)
+    args.directory = practice_repository(args.tutorial, known_repositories(SETTINGS_PATH))
     return None
+
+
+def tutorial_language(own: Path | None) -> str | None:
+    """The language of a new practice collection: that of one's own settings; None (the system's) without them."""
+    return current_language() if own is not None and own.exists() else None
 
 
 def _show_start_error(text: str) -> None:
@@ -1845,17 +1868,28 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    _apply_language(args)
     if args.tutorial is not None:
+        if _config_path(args) is None:  # no settings of one's own yet: the tutorial speaks the system's language
+            from make_tutorial_collection import system_language
+
+            set_language(system_language())
         error = _open_tutorial(args)
         if error is not None:
             _show_start_error(error)
             return 1
-    _apply_language(args)
+    # The settings change the file the analysis reads; without one they create redundanz_config.json.
+    config_file = ConfigFile(args.config) if args.config is not None else ConfigFile(DEFAULT_CONFIG_PATH,
+                                                                                    DEFAULT_CONFIG_PATH)
+    if args.directory is not None:
+        config_file.follow(args.directory)
+    elif args.tutorial is not None and args.tutorial != Path():
+        config_file.follow(args.tutorial)
 
     def load_config() -> Config:
         """The configuration as the analysis uses it, also for the numbers of the overview."""
         try:
-            config = Config.load(_config_path(args))
+            config = Config.load(config_file.existing())
         except (OSError, ValueError, TypeError) as error:
             raise ValueError(tr("config.unreadable", error=error)) from error
         if args.priority:
@@ -1872,7 +1906,7 @@ def main(argv: list[str] | None = None) -> int:
         """
         if not directory.is_dir():
             raise ValueError(tr("error.directory_not_found", directory=directory))
-        config_path = _config_path(args)
+        config_path = config_file.existing()
         try:
             config = Config.load(config_path)
         except (OSError, ValueError, TypeError) as error:
@@ -1899,8 +1933,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.report_only:
         return _run_in_terminal(args, parser, analyze)
 
-    # The settings change the file the analysis reads; without one they create redundanz_config.json.
-    config_file = ConfigFile(_config_path(args) or DEFAULT_CONFIG_PATH)
     scope = _REVIEW_SCOPES.get(args.review)
     if _use_terminal_version(args):
         # Loaded only here: The window does not need Textual, the terminal version not tkinter.
@@ -1912,13 +1944,13 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         # None: the terminal version finds out itself whether it may draw more than ASCII.
         return run_tui(analyze, args.directory, scope, config_file, True if args.ascii else None,
-                       config_loader=load_config)
+                       config_loader=load_config, practice=args.tutorial)
 
     # Loaded only here: Without the window the program also runs without tkinter.
     try:
         from rom_cleanup_workbench_window import run_window
 
-        return run_window(analyze, args.directory, scope, config_file, load_config)
+        return run_window(analyze, args.directory, scope, config_file, load_config, args.tutorial)
     except (ImportError, RuntimeError) as error:
         print(tr("terminal.no_window", error=error), file=sys.stderr)
         print(tr("terminal.nothing_deleted"))
