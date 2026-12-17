@@ -18,15 +18,20 @@
 The golden copy drops them ("003.Aero Blasters (U).pce" -> "Aero Blasters (U).pce"). On request they stay, for one
 game or for all of a folder of the collection. The number belongs to the game, not to the file: the rules compare
 without it and keep one version as ever, and that one gets the number, whichever folder it comes from. So no game
-is there twice. Stored in the stamps: "numbers|<folder>" and "number|<folder>|<numbered file>" (keep or drop)."""
+is there twice. Stored in the stamps: "numbers|<folder>" and "number|<folder>|<numbered file>" (keep or drop).
+
+The same key offers a folder of its own for such a list (Merkliste 147): the games of pcengine/Featured Games lie in
+"Featured Games" below the golden copy's pcengine then, and only there, in the version the rules keep. Stored as
+"subfolder|<folder>"."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 FOLDER_STAMP = "numbers|"
 GAME_STAMP = "number|"
+OWN_STAMP = "subfolder|"  # + the folder of the collection that is one of its own in the golden copy too (147)
 KEEP, DROP = "keep", "drop"
 
 
@@ -52,6 +57,7 @@ class NumberChoice:
     kept: bool  # its number stays
     folder_kept: bool  # the numbers of that file's folder stay
     count: int  # the games of that folder with a number
+    lists: list = field(default_factory=list)  # [(subfolder of the collection the game lies in, own folder or not)]
 
     @property
     def folder(self) -> str:
@@ -77,8 +83,64 @@ def _decisions(collection) -> tuple[set, dict]:
 def key_rows(collection, folder: str) -> list:
     """What the golden copy of a folder depends on here; empty as long as nothing was chosen."""
     prefix = f"{GAME_STAMP}{folder}|"
-    return collection._db.execute("SELECT name, stamp FROM stamps WHERE name = ? OR substr(name, 1, ?) = ? "
-                                  "ORDER BY name", (FOLDER_STAMP + folder, len(prefix), prefix)).fetchall()
+    return collection._db.execute("SELECT name, stamp FROM stamps WHERE name IN (?, ?) OR substr(name, 1, ?) = ? "
+                                  "ORDER BY name", (FOLDER_STAMP + folder, OWN_STAMP + folder, len(prefix),
+                                                    prefix)).fetchall()
+
+
+def own_subfolders(collection) -> list[str]:
+    """The folders of the collection that are folders of their own in the golden copy too, the first one first: a
+    game in two of them goes into that one. Those of the own collection come before the included ones'."""
+    folders = [name[len(OWN_STAMP):] for (name,) in collection._db.execute(
+        "SELECT name FROM stamps WHERE name LIKE 'subfolder|%'")]
+    return sorted(folders, key=lambda folder: (folder.startswith("+"), folder.casefold()))
+
+
+def subfolder_name(folder: str) -> str:
+    """pcengine/Featured Games -> Featured Games."""
+    return folder.rsplit("/", 1)[1]
+
+
+def _lies_in(place: str, folder: str) -> bool:
+    return place == folder or place.startswith(folder + "/")  # in a folder of letters of the list
+
+
+def kept_subfolders(root: Path, results) -> dict[Path, str]:
+    """kept file -> the folder of its own below the platform's it goes to in the golden copy (Merkliste 147): that of
+    the first list any file of its game lies in, also one that is marked."""
+    from workbench_db import Collection, folder_key
+
+    with Collection(root) as collection:
+        own = own_subfolders(collection)
+    if not own:
+        return {}
+    keys: dict[Path, str] = {}
+
+    def place(entry) -> str:
+        parent = entry.path.parent
+        if parent not in keys:
+            keys[parent] = folder_key(root, parent)
+        return keys[parent]
+
+    given = {}
+    for result in results:
+        places = {place(entry) for entry in result.keep + result.marked}
+        folder = next((folder for folder in own if any(_lies_in(where, folder) for where in places)), None)
+        if folder is not None:
+            given.update((entry.path, subfolder_name(folder)) for entry in result.keep)
+    return given
+
+
+def keep_own_subfolder(root: Path, folder: str, keep: bool) -> None:
+    """The folder of the collection is one of its own in the golden copy too, or no longer; the next F12 does it."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        if keep:
+            collection.set_stamp(OWN_STAMP + folder, KEEP)
+        else:
+            with collection._db:
+                collection._db.execute("DELETE FROM stamps WHERE name = ?", (OWN_STAMP + folder,))
 
 
 def numbered_games(root: Path, results) -> list[tuple[object, list[Numbered]]]:
@@ -165,24 +227,37 @@ def numbered_title(title: str | None, prefix: str) -> str | None:
 
 
 def number_choice(root: Path, game, config) -> NumberChoice | None:
-    """What # can do for a game of the golden copy; None if no file of it has a list number."""
-    from workbench_db import Collection, folder_path, open_platform, with_own_settings
+    """What # can do for a game of the golden copy; None if no file of it has a list number or lies in a subfolder
+    of the collection."""
+    from workbench_db import Collection, folder_key, folder_path, open_platform, with_own_settings
+    from workbench_enrich import is_arcade_folder
+    from workbench_ports import ports_folder
 
     directory = folder_path(root, game.source_folder)
     with Collection(root) as collection:
         folders, games = _decisions(collection)
-        config = with_own_settings(config, collection.own_config(collection.members(game.source_folder)[0]))
-    found = numbered_games(root, open_platform(root, directory, config))
+        members = collection.members(game.source_folder)
+        config = with_own_settings(config, collection.own_config(members[0]))
+        own = own_subfolders(collection)
+    results = open_platform(root, directory, config)
+    found = numbered_games(root, results)
     path = directory / game.source_rom
     numbered = next((numbered for result, numbered in found if any(entry.path == path for entry in result.keep)), None)
+    lists = []
+    if not is_arcade_folder(game.folder) and not ports_folder(directory):  # a clone needs its parent set beside it
+        result = next((result for result in results if any(entry.path == path for entry in result.keep)), None)
+        places = {folder_key(root, entry.path.parent) for entry in result.keep + result.marked} if result else set()
+        lists = [(folder, folder in own) for folder in sorted(members, key=lambda name: (name.startswith("+"),
+                                                                                         name.casefold()))
+                 if "/" in folder and any(_lies_in(place, folder) for place in places)]
     if numbered is None:
-        return None
+        return NumberChoice([], False, False, 0, lists) if lists else None
     active = _active(numbered, folders, games)
     if active:
         numbered = active + [item for item in numbered if item not in active]
     folder = numbered[0].folder
     count = sum(any(item.folder == folder for item in items) for _result, items in found)
-    return NumberChoice(numbered, bool(active), folder in folders, count)
+    return NumberChoice(numbered, bool(active), folder in folders, count, lists)
 
 
 def keep_game_number(root: Path, choice: NumberChoice, keep: bool) -> None:
@@ -220,11 +295,18 @@ def choice_question(game, choice: NumberChoice) -> tuple[str, list]:
     from translations import tr
     from workbench_db import shown_key
 
-    folder = shown_key(choice.folder)
-    text = tr("number.prompt", name=game.file, number=choice.prefix.strip(" ._-"), folder=folder, count=choice.count)
-    return text, [("number.drop_game" if choice.kept else "number.keep_game", "game"),
-                  ("number.drop_folder" if choice.folder_kept else "number.keep_folder", "folder"),
-                  ("settings.cancel", None)]
+    texts, buttons = [], []
+    if choice.numbered:
+        texts.append(tr("number.prompt", name=game.file, number=choice.prefix.strip(" ._-"),
+                        folder=shown_key(choice.folder), count=choice.count))
+        buttons += [("number.drop_game" if choice.kept else "number.keep_game", "game"),
+                    ("number.drop_folder" if choice.folder_kept else "number.keep_folder", "folder")]
+    if choice.lists:
+        texts.append(tr("number.own_prompt", name=game.file,
+                        folders=", ".join(shown_key(folder) for folder, _own in choice.lists)))
+        buttons += [(tr("number.drop_own" if own else "number.keep_own", folder=subfolder_name(folder)),
+                     f"{OWN_STAMP}{folder}") for folder, own in choice.lists]
+    return "\n\n".join(texts), [*buttons, ("settings.cancel", None)]
 
 
 def apply_choice(root: Path, game, choice: NumberChoice, answer: str) -> str:
@@ -232,6 +314,11 @@ def apply_choice(root: Path, game, choice: NumberChoice, answer: str) -> str:
     from translations import tr
     from workbench_db import shown_key
 
+    if answer.startswith(OWN_STAMP):
+        folder = answer[len(OWN_STAMP):]
+        own = dict(choice.lists)[folder]
+        keep_own_subfolder(root, folder, not own)
+        return tr("number.own_dropped" if own else "number.own_kept", folder=shown_key(folder))
     if answer == "game":
         keep_game_number(root, choice, not choice.kept)
         return tr("number.game_dropped" if choice.kept else "number.game_kept", name=game.file)

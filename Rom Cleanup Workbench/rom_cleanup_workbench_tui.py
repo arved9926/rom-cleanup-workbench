@@ -1652,7 +1652,8 @@ class GoldenScreen(Screen):
             yield Static(tr("golden.view.close_hint"), id="keys-hint", markup=False)
         yield Static(Text(self.summary_text(), style=self._yellow()), id="golden-games-summary")
         yield DataTable(id="golden-games", cursor_type="row", zebra_stripes=False)
-        yield Static(tr("golden.games.hint"), id="golden-games-hint", markup=False)
+        yield Static(tr("golden.games.hint" if self.page.selection is None else "golden.games.hint_profile"),
+                     id="golden-games-hint", markup=False)
 
     def on_mount(self) -> None:
         self.fill()
@@ -1850,16 +1851,18 @@ class GoldenScreen(Screen):
         self._lock(False)
 
     def _lock(self, locked: bool) -> None:
-        """x locks the highlighted game (Merkliste 29), k frees it; light grey while it is locked."""
-        from workbench_golden import lock_game
+        """x locks the highlighted game (Merkliste 29), k frees it; light grey while it is locked. With a profile
+        chosen x leaves it out of the profile and k brings it in (Merkliste 153)."""
+        from workbench_golden import take_game
 
         game = self.selected()
         if game is None or self.root_folder is None:
             return
-        if lock_game(self.root_folder, game, locked):
+        changed, text = take_game(self.root_folder, self.page, game, not locked)
+        if changed:
             self.changed = True
             self.fill()
-        self.app.notify(tr("golden.locked" if locked else "golden.unlocked", name=game.name), timeout=3)
+        self.app.notify(text, timeout=3)
 
     def action_show_keys(self) -> None:
         self.app.push_screen(KeysScreen("game", True))
@@ -1903,7 +1906,8 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
     BINDINGS = [Binding("escape,q,Q,g,G", "close", show=False), Binding("enter", "open", show=False, priority=True),
                 Binding("o,O", "open_folder", show=False), Binding("p,P", "next_profile", show=False),
                 Binding("plus,insert", "new_profile", show=False), Binding("e,E", "edit_profile", show=False),
-                Binding("delete", "delete_profile", show=False), Binding("b,B", "export", show=False)]
+                Binding("delete", "delete_profile", show=False), Binding("b,B", "export", show=False),
+                Binding("x,X", "take(False)", show=False), Binding("k,K", "take(True)", show=False)]
     COLUMNS = ("folder", "sources", "taken", "games", "size", "media", "complete", "gamelist", "state")
     FILTER_STORE, FILTER_TABLE = "_golden_pattern", "#golden-table"
 
@@ -2053,15 +2057,14 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
         from workbench_golden import complete_of, megabytes
 
         total_size, taken = sum(folder.size for folder in rows), ""
-        if selection is not None:
-            total_size, taken = selection.size(), len(selection.taken())
-            if len(rows) < len(self.rows):  # filtered: the sums of what is shown
-                by_folder = selection.by_folder()
-                numbers = [by_folder.get(folder.name, (0, 0, 0)) for folder in rows]
-                total_size, taken = sum(number[2] for number in numbers), sum(number[0] for number in numbers)
+        if selection is not None:  # with a filter the sums of what is shown
+            by_folder = selection.by_folder()
+            numbers = [by_folder.get(folder.name, (0, 0, 0)) for folder in rows]
+            total_size = sum(number[2] for number in numbers)
+            taken = tr("profile.taken_value", taken=sum(number[0] for number in numbers),
+                       total=sum(number[1] for number in numbers))
         totals = {"folder": _padded(tr("overview.total"), style="bold"),
-                  "taken": _padded(str(taken), justify="right",
-                                   style="bold"),
+                  "taken": _padded(taken, justify="right", style="bold"),
                   "games": _padded(str(sum(folder.games for folder in rows)), justify="right", style="bold"),
                   "size": _padded(megabytes(total_size), justify="right", style="bold"),
                   "media": _padded(str(sum(folder.media for folder in rows)), justify="right", style="bold"),
@@ -2071,6 +2074,7 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
     def _summary(self, selection) -> None:
         from workbench_export import backend_label
         from workbench_golden import megabytes
+        from workbench_profiles import by_hand_text
 
         yellow = self._yellow()
         summary = ""
@@ -2079,6 +2083,7 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
             limit = tr("profile.limit", max=megabytes(profile.max_bytes)) if profile.max_bytes else ""
             summary = tr("profile.summary", name=profile.name, device=backend_label(profile.backend),
                          games=len(selection.taken()), size=megabytes(selection.size()), limit=limit)
+            summary += by_hand_text(selection)
         self.query_one("#golden-summary", Static).update(Text(summary, style=f"bold {yellow}"))
 
     def selected(self):
@@ -2183,6 +2188,30 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
         if name is not None:
             self._reload(name)
             self.app.notify(tr("profile.saved", name=name), timeout=4)
+
+    def action_take(self, take: bool) -> None:
+        """x and k on a folder (Merkliste 153): all its games out of the chosen profile or into it, after a question."""
+        from workbench_golden import platform_question, take_platform
+
+        row = self.selected()
+        if self.busy or row is None:
+            return
+        if self.selection is None:
+            self.app.notify(tr("profile.hand_choose"), timeout=4)
+            return
+        question = platform_question(self.selection, row.name, take)
+        if question is None:
+            self.app.notify(tr("profile.hand_same_in" if take else "profile.hand_same_out", name=row.name,
+                               profile=self.selection.profile.name), timeout=4)
+            return
+
+        def answered(answer) -> None:
+            if answer is not None:
+                self.app.notify(take_platform(self.root_folder, self.selection, row.name, answer, take), timeout=4)
+                self.choose_profile(self.profiles.index(self.profile))
+
+        text, buttons = question
+        self.app.ask("question", tr("profile.hand_title"), text, buttons, buttons[0][1], answered)
 
     def action_delete_profile(self) -> None:
         if self.busy:  # a profile's games are being chosen (Merkliste 37)
@@ -2289,6 +2318,7 @@ class ProfileScreen(Screen):
         labels = {key: split_hint(tr(key, default=default)) for key, default in (
             ("profile.field.name", ""), ("profile.field.backend", ""), ("profile.field.years", ""),
             ("profile.field.size", ""), ("profile.field.stars", ""), ("profile.field.metadata", ""),
+            ("profile.field.doubles", ""),
             ("profile.field.games_dir", "Targets/…/ROMs"), ("profile.field.esde_dir", "Targets/…/ES-DE"))}
         from rich.cells import cell_len
 
@@ -2344,6 +2374,13 @@ class ProfileScreen(Screen):
                                        profile is not None and name in profile.metadata,
                                        id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
                 yield hint("profile.field.metadata")
+            with Horizontal(classes="edit-row"):  # a game there several times: all, the larger, the smaller (155)
+                from workbench_profiles import DOUBLES
+
+                yield label("profile.field.doubles")
+                yield Select([(tr(f"profile.doubles.{name}"), name) for name in ("both", *DOUBLES)],
+                             value=(profile.doubles if profile is not None else None) or "both", allow_blank=False,
+                             id="profile-doubles", compact=True)
             # Where the export goes (Merkliste 35): empty for Targets; typed, or chosen with the program's own folder
             # choice behind the field (Merkliste 112)
             for number, (key, ident, value) in enumerate((
@@ -2377,7 +2414,20 @@ class ProfileScreen(Screen):
 
     def on_mount(self) -> None:
         self.query_one("#profile-name", Input).focus()
+        self.saved = self.state()  # as the profile is stored: Esc and Cancel ask if it was changed (Merkliste 151)
         self.call_after_refresh(self._align_lists)
+
+    def state(self) -> tuple:
+        """All fields as they stand."""
+        from textual.widgets import SelectionList
+        from workbench_profiles import PROFILE_METADATA
+
+        fields = ("name", "year-from", "year-to", "size", "stars", "games-dir", "esde-dir")
+        return (*(self.query_one(f"#profile-{name}", Input).value for name in fields),
+                self.query_one("#profile-backend", Select).value, self.query_one("#profile-doubles", Select).value,
+                *(self.query_one(f"#profile-metadata-{name}").value for name in PROFILE_METADATA),
+                *(frozenset(self.query_one(f"#profile-{name}", SelectionList).selected)
+                  for name in ("platforms", "genres")))
 
     def on_resize(self) -> None:
         self.call_after_refresh(self._align_lists)
@@ -2436,7 +2486,7 @@ class ProfileScreen(Screen):
                 self.query_one("#profile-size", Input).value, self.query_one("#profile-genres", SelectionList).selected,
                 [name for name in PROFILE_METADATA if self.query_one(f"#profile-metadata-{name}").value],
                 self.query_one("#profile-stars", Input).value, self.query_one("#profile-games-dir", Input).value,
-                self.query_one("#profile-esde-dir", Input).value)
+                self.query_one("#profile-esde-dir", Input).value, self.query_one("#profile-doubles", Select).value)
             save_profile(self.root_folder, profile, old_name=self.profile.name if self.profile is not None else None)
         except (OSError, ValueError) as error:
             self.app.show_message("error", tr("profile.label").rstrip(": "), str(error))
@@ -2444,7 +2494,19 @@ class ProfileScreen(Screen):
         self.dismiss(profile.name)
 
     def action_cancel(self) -> None:
-        self.dismiss(None)
+        if self.state() == self.saved:
+            self.dismiss(None)
+            return
+
+        def answered(answer) -> None:
+            if answer == "save":
+                self.action_save()
+            elif answer == "discard":
+                self.dismiss(None)
+
+        self.app.ask("question", tr("profile.unsaved_title"), tr("profile.unsaved"),
+                     [("profile.save", "save"), ("profile.discard", "discard"), ("profile.keep_editing", None)],
+                     "save", answered)
 
 
 class EditScreen(Screen):

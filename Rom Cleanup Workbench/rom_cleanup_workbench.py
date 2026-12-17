@@ -60,7 +60,8 @@ DEFAULT_CONFIG = {
 # Brackets with extra information: (USA), [!] and {Hack}.
 _TAG_RE = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]|\{([^{}]*)\}")
 _EXT_RE = re.compile(r"\.[A-Za-z0-9]+$")
-_SEPARATOR_RE = re.compile(r"[-_]")
+# A colon only in a name of the gamelist.xml: "SimAnt : The Electronic Ant Colony" (Merkliste 154).
+_SEPARATOR_RE = re.compile("[-_:\uff1a]")
 _AND_RE = re.compile(r"\b(?:und|and)\b")
 # Apostrophes do not count: Sullivan's = Sullivan`s = Sullivan´s = Sullivan’s = Sullivans.
 _APOSTROPHE_RE = re.compile("['`\u00b4\u2019]")
@@ -130,7 +131,7 @@ def normalize(text: str) -> str:
 def game_key(game: str) -> str:
     """Comparison key: "&" = "&&" = "und" = "and", "vs" = "vs." = "versus", "Sullivan's" = "Sullivans",
     "The X" = "X The" = "X, The" = "X", "057 X" = "X", "X VII" = "X 7" (I to IX) and
-    "Pac-Man" = "Pac Man" = "Pac_Man" = "PacMan".
+    "Pac-Man" = "Pac Man" = "Pac_Man" = "PacMan"; "Ultima : Exodus" = "Ultima - Exodus".
 
     "und" becomes "&" so that "H & M" does not turn into "Hund M" once the spaces are removed.
     """

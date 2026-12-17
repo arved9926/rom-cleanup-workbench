@@ -1999,7 +1999,7 @@ def originals_of(folder: Path) -> Path | None:
 #    ports only the start files are games (2026-12-16).
 # 9: a list number with a point goes without a space as well: "003.Title" (2026-12-16).
 # 10: files in folders of letters hand over their media and information in the golden copy (2026-12-16).
-RULES_VERSION = 10
+RULES_VERSION = 11
 
 
 def config_key(config: Config) -> str:
