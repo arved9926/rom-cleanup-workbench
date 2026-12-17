@@ -2831,7 +2831,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
 
 
 class ManualMovesTests(PlatformFromDatabaseBase):
-    """Step 7: k and x stay in the database until Proceed or a new scan; a changed file forgets them."""
+    """Step 7: k and x stay in the database, also over scans and F12; a changed file forgets them."""
 
     def review(self):
         directory = self.roms / "nes"
@@ -2874,6 +2874,67 @@ class ManualMovesTests(PlatformFromDatabaseBase):
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000_000))
         self.open().save_facts("nes", rf.scan_facts(self.roms / "nes"))  # facts with the new time
         self.assertEqual(self.moved(self.review()), {})
+
+    def swap(self):
+        """x on the kept USA file, k on the Japanese one."""
+        review = self.review()
+        result = review.results[0]
+        usa, japan = result.keep[0], result.marked[0]
+        review.demote(result, usa)
+        review.promote(result, japan)
+        return review, result
+
+    def test_k_and_x_survive_every_scan(self):
+        import workbench_db
+
+        swapped = {"Title (Japan).nes": True, "Title (USA).nes": False}
+        self.two_files()
+        self.swap()
+        self.open_platform(rescan=True)
+        self.assertEqual(self.moved(self.review()), swapped)
+        workbench_db.open_platform(self.roms, self.roms / "nes", self.config, rescan=True, full=True)
+        self.assertEqual(self.moved(self.review()), swapped)
+        self.write("nes", "Other (USA).nes", b"other")
+        workbench_db.scan_all(self.roms, config=self.config, outdated=True)
+        self.assertEqual(self.moved(self.review()), swapped)
+
+    def test_the_scan_of_f12_keeps_k_and_x(self):
+        import workbench_golden
+
+        self.two_files()
+        self.swap()
+        self.write("nes", "Other (USA).nes", b"other")  # the folder changed: F12 scans it first
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        golden = [path.name for path in self.roms.parent.rglob("Golden Copy/nes/*.nes")]
+        self.assertEqual(sorted(golden), ["Other (USA).nes", "Title (Japan).nes"])
+
+    def test_a_scan_forgets_k_and_x_of_changed_and_missing_files(self):
+        self.two_files()
+        self.swap()
+        self.write("nes", "Title (Japan).nes", b"another content")
+        (self.roms / "nes" / "Title (USA).nes").unlink()
+        self.open_platform(rescan=True)
+        self.assertEqual(self.open().moves("nes"), {})
+
+    def test_a_swapped_game_is_not_shown_as_not_included(self):
+        self.two_files()
+        review, result = self.swap()
+        self.assertFalse(review.is_visible(result, False, "", True))
+        self.assertTrue(review.is_visible(result))
+        review.demote(result, result.keep[0])  # now nothing remains
+        self.assertTrue(review.is_visible(result, False, "", True))
+
+    def test_k_on_a_game_not_included_keeps_its_row_there(self):
+        import dataclasses
+
+        self.write("nes", "Title (USA) (Beta).nes", b"beta")
+        self.config = dataclasses.replace(self.config, delete_tags=["Beta"])
+        review = self.review()
+        result = review.results[0]
+        self.assertEqual(result.keep, [])
+        self.assertTrue(review.is_visible(result, False, "", True))
+        review.promote(result, result.marked[0])
+        self.assertTrue(review.is_visible(result, False, "", True))
 
 
 class OwnPlatformSettingsTests(OverviewWindowBase):
