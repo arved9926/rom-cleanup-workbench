@@ -15,6 +15,7 @@ Vorschlag vom 2026-12-15 (Merkliste 122). Alle neun sind geliefert (1344 × 756 
 
 | Nr. | Datei | Abschnitt | Aussage | Beschreibung für das Bildwerkzeug |
 |---|---|---|---|---|
+| 0 | `00-unsortiert` | Tutorial, Seite 1 | Zwei Sammlungen, die sortiert werden wollen | Zwei Tische mit unsortierten Spielmodulen und Disketten, dahinter leere Regale; davor der Sammler, der sich nachdenklich am Kopf kratzt. |
 | 1 | `01-sammlung-und-repository` | 2.1 Was ein Repository ist | Die Sammlung wird nur gelesen, geschrieben wird daneben | Links ein volles Regal mit alten Spielmodulen hinter einer Glasscheibe mit Vorhängeschloss. Rechts daneben eine Werkbank mit drei offenen Schubladen: in der ersten Karteikarten, in der zweiten sauber sortierte Module, in der dritten kleine Handheld-Konsolen. Der Sammler schaut durch die Scheibe und schreibt auf eine Karteikarte. |
 | 2 | `02-sammlungen-einbinden` | 2.3 Mehrere Sammlungen zusammenführen | Aus mehreren Sammlungen wird ein Bestand, ohne zu kopieren | Drei verschiedene Kisten mit Spielmodulen: Holzkiste, Pappkarton, Koffer. Von jeder läuft eine Schnur zu einem großen Karteikasten in der Mitte, an dem der Sammler sitzt. Die Module bleiben in ihren Kisten. |
 | 3 | `03-ordner-zusammenfuehren` | 2.5 Ordner und Plattformen zusammenführen | Verschiedene Ordnernamen, dasselbe System | Drei Aktenordner in verschiedenen Farben mit demselben Konsolen-Symbol auf dem Rücken, Pfeile führen in einen einzigen großen Ordner mit diesem Symbol. |
