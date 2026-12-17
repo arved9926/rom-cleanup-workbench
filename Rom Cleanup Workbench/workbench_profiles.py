@@ -85,11 +85,19 @@ class Profile:
     # and, for Android, ES-DE's folder; None: Targets/<device>/<profile>/<ROMs> and .../ES-DE.
     games_dir: str | None = None
     esde_dir: str | None = None
+    doubles: str | None = None  # the same game several times in a folder: None all, else of DOUBLES (Merkliste 155)
+    # x and k on the golden copy's page (Merkliste 153): "nes/Contra.nes" -> brought in (True) or left out (False)
+    # whatever the rules say. None: not asked for (a form does not know them), saving keeps the stored ones.
+    by_hand: dict | None = None
 
     def rules(self) -> dict:
         return {"platforms": self.platforms, "year_from": self.year_from, "year_to": self.year_to,
                 "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata,
-                "min_stars": self.min_stars, "games_dir": self.games_dir, "esde_dir": self.esde_dir}
+                "min_stars": self.min_stars, "games_dir": self.games_dir, "esde_dir": self.esde_dir,
+                "doubles": self.doubles, "by_hand": self.by_hand or {}}
+
+
+DOUBLES = ("larger", "smaller")  # of a game that is there several times only the larger or the smaller one
 
 
 # The metadata a profile can ask for, in the order of the form (names of workbench_db.METADATA_WEIGHTS).
@@ -109,7 +117,8 @@ def name_problem(name: str) -> str | None:
 
 
 def profile_from_form(name: str, backend: str, platforms, year_from: str, year_to: str, size_gb: str,
-                      genres, metadata=(), stars: str = "", games_dir: str = "", esde_dir: str = "") -> Profile:
+                      genres, metadata=(), stars: str = "", games_dir: str = "", esde_dir: str = "",
+                      doubles: str | None = None) -> Profile:
     """The profile as a form (window or terminal) has it filled in: years and size as typed. ValueError with a
     message for the user if a value is wrong."""
     from translations import tr
@@ -145,7 +154,8 @@ def profile_from_form(name: str, backend: str, platforms, year_from: str, year_t
                    year_to=years[1], genres=sorted(int(number) for number in genres),
                    max_bytes=int(size * 1024 ** 3) if size else None,
                    metadata=[name for name in PROFILE_METADATA if name in set(metadata)], min_stars=min_stars,
-                   games_dir=folders[0], esde_dir=folders[1] if backend in ("anbernic_android", "muos") else None)
+                   games_dir=folders[0], esde_dir=folders[1] if backend in ("anbernic_android", "muos") else None,
+                   doubles=doubles if doubles in DOUBLES else None)
 
 
 def genre_items() -> list[tuple[int, int | None]]:
@@ -168,12 +178,12 @@ def load_profiles(root: Path) -> list[Profile]:
     profiles = []
     for name, backend, rules in rows:
         values = json.loads(rules or "{}")
-        profiles.append(Profile(name, backend, **{key: values.get(key) or ([] if key in ("platforms", "genres",
+        profiles.append(Profile(name, backend, by_hand=values.get("by_hand") or {}, **{key: values.get(key) or ([] if key in ("platforms", "genres",
                                                                                          "metadata")
                                                                           else None)
                                                   for key in ("platforms", "year_from", "year_to", "genres",
                                                               "max_bytes", "metadata", "min_stars", "games_dir",
-                                                              "esde_dir")}))
+                                                              "esde_dir", "doubles")}))
     return sorted(profiles, key=lambda profile: profile.name.casefold())
 
 
@@ -193,6 +203,9 @@ def save_profile(root: Path, profile: Profile, old_name: str | None = None) -> N
 
             raise ValueError(tr("profile.name_taken", name=profile.name))
         if old_name is not None:
+            if profile.by_hand is None:  # the games chosen by hand stay with the profile, also under a new name
+                stored = collection._db.execute("SELECT rules_json FROM profiles WHERE name = ?", (old_name,)).fetchone()
+                profile.by_hand = json.loads(stored[0] or "{}").get("by_hand") if stored else None
             collection._db.execute("DELETE FROM profiles WHERE name = ?", (old_name,))
         collection._db.execute("INSERT OR REPLACE INTO profiles (name, backend, rules_json) VALUES (?, ?, ?)",
                                (profile.name, profile.backend, json.dumps(profile.rules())))
@@ -203,6 +216,46 @@ def delete_profile(root: Path, name: str) -> None:
 
     with Collection(root) as collection, collection._db:
         collection._db.execute("DELETE FROM profiles WHERE name = ?", (name,))
+
+
+def by_hand_text(selection: "Selection") -> str:
+    """" · by hand: 3 in, 1 out" behind the profile's line, or nothing."""
+    from translations import tr
+
+    brought, left_out = selection.hand_counts()
+    return tr("profile.by_hand", brought=brought, left_out=left_out) if brought or left_out else ""
+
+
+def choose_by_hand(root: Path, selection: "Selection", choices, take: bool | None) -> int:
+    """x (take False) and k (True) with a profile chosen (Merkliste 153): these games are left out of it or brought
+    into it, for this profile only; None: as its rules say again. A choice that only says what the rules say is not
+    kept, so that x after k brings the rules back. A game locked for every export stays out. Returns how many games
+    changed; their place in the size limit and beside the other versions of a game shows when the profile's games
+    are chosen again."""
+    profile = selection.profile
+    by_hand, changed = dict(profile.by_hand or {}), 0
+    for choice in choices:
+        if choice.reason == "locked":
+            continue
+        path, before = f"{choice.folder}/{choice.rom}", (choice.by_hand, choice.reason)
+        if take is None:
+            by_hand.pop(path, None)
+            choice.by_hand, choice.reason = None, choice.rule
+        elif take != (choice.reason is None) or (choice.by_hand is not None and choice.by_hand != take):
+            # the rules alone take it, and neither the size nor another version of the game keeps it out
+            ruled = choice.rule is None and not profile.max_bytes and not profile.doubles if take \
+                else choice.rule is not None and not choice.parent_of
+            if ruled:
+                by_hand.pop(path, None)
+            else:
+                by_hand[path] = take
+            choice.by_hand = by_hand.get(path)
+            choice.reason = None if take else choice.rule if ruled else "hand"
+        changed += (choice.by_hand, choice.reason) != before
+    if changed:
+        profile.by_hand = by_hand
+        save_profile(root, profile, old_name=profile.name)
+    return changed
 
 
 # Genres -----------------------------------------------------------------------------------------------
@@ -284,8 +337,12 @@ class Choice:
     size: int
     rating: float | None
     genre: int | None
-    reason: str | None = None  # None: taken; locked, platform, year, genre, metadata, rating or size: left out
+    # None: taken; left out: locked, platform, year, genre, metadata, rating, hand, double or size
+    reason: str | None = None
     parent_of: str | None = None  # an arcade parent set taken only because this clone of it is (Merkliste 43)
+    rule: str | None = None  # what the profile's rules alone say, without the choices by hand
+    by_hand: bool | None = None  # brought in (True) or left out (False) by hand, for this profile (Merkliste 153)
+    game_size: int = 0  # its files without its media
 
 
 @dataclass
@@ -301,6 +358,11 @@ class Selection:
     def parents(self) -> list:
         """The parent sets taken only for a clone of theirs."""
         return [choice for choice in self.taken() if choice.parent_of]
+
+    def hand_counts(self) -> tuple[int, int]:
+        """(games brought in, games left out) by hand."""
+        chosen = [choice.by_hand for choice in self.choices if choice.by_hand is not None]
+        return sum(chosen), len(chosen) - sum(chosen)
 
     def files(self) -> dict[str, set]:
         """folder -> the relative paths the profile takes there: its games' files and, for a folder with at
@@ -469,7 +531,7 @@ def _take_parents(golden: Path, choices: list) -> list[tuple[str, str]]:
         parent = next((sets[(choice.folder, name)] for name in candidates if (choice.folder, name) in sets), None)
         if parent is None:
             orphans.append((choice.folder, choice.rom))
-        elif parent.reason not in (None, "locked"):
+        elif parent.reason not in (None, "locked", "hand"):
             parent.reason = None
             parent.parent_of = choice.rom
     return orphans
@@ -511,10 +573,13 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
     # a folder that went into another of its system (arcade into mame, Merkliste 44) is chosen with that one
     platforms |= {standard.casefold() for name in profile.platforms
                   if (standard := _standard_folder(name)) is not None}
+    by_hand = profile.by_hand or {}
+    wanted_folders = platforms | {path.split("/", 1)[0].casefold() for path, take in by_hand.items() if take}
     chosen_genres = set(profile.genres)
+    titles: dict[tuple[str, str], str] = {}
     choices, extra, extra_size = [], {}, {}
     names = [name for name in sorted(sizes, key=str.casefold)
-             if not (only_taken and platforms and name.casefold() not in platforms)]
+             if not (only_taken and platforms and name.casefold() not in wanted_folders)]
     for number, name in enumerate(names, 1):
         if progress:
             progress(tr("profile.counting", platform=name, done=number, total=len(names)), number, len(names))
@@ -554,6 +619,8 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
             choice = Choice(name, rom, game_files, sorted(set(media)),
                             sum(own[relative] for relative in game_files) + sum(own[path] for path in exported),
                             rating or None, genre_number(item))
+            choice.game_size = sum(own[relative] for relative in game_files)
+            titles[name, rom] = item.get("name") or ""
             if f"{name}/{rom}" in locked:
                 choice.reason = "locked"
             elif platforms and name.casefold() not in platforms:
@@ -569,6 +636,10 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
                 choice.reason = "metadata"
             elif profile.min_stars and (choice.rating or 0) * 5 < profile.min_stars - 1e-6:
                 choice.reason = "rating"
+            choice.rule = choice.reason
+            if choice.reason != "locked" and f"{name}/{rom}" in by_hand:
+                choice.by_hand = by_hand[f"{name}/{rom}"]
+                choice.reason = None if choice.by_hand else "hand"
             choices.append(choice)
         # Files no entry names go along as helper files (a BIOS) or game folders (DOS), but a collection of games in
         # a subfolder (nes/HACKS) never does: the target has no such folder (Merkliste 86, 87).
@@ -580,11 +651,86 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
         extra[name] = rest
         extra_size[name] = sum(own[relative] for relative in rest)
     selection = Selection(profile, choices, extra, extra_size)
+    if profile.doubles:
+        _one_version(choices, titles, profile.doubles)
     if profile.max_bytes:
         _fill_limit(choices, extra_size, profile.max_bytes)
     if golden is not None:
         selection.orphans = _take_parents(golden, choices)
     return selection
+
+
+_VMU_SAVE = re.compile(r"\.[A-D][12]\.bin$", re.IGNORECASE)  # Redream's save games: Crazy Taxi.A1.bin
+
+
+def _one_version(choices: list, titles: dict, size: str) -> None:
+    """Of a game a folder of the golden copy holds several times (Power Stone 2 as .cdi and as .chd: the rules rank
+    them alike) only the larger or the smaller version is taken, the others are left out ("double", Merkliste 155).
+    One game: the same file name without brackets, or the same whole name in the gamelist.xml with the same numbers in the
+    file names, as the rules compare names. The discs of a version count together, and a version whose discs the
+    chosen one does not have stays. Not in arcade folders (a clone is a game of its own there), ports and folders
+    of no known system. A version brought in by hand stays and is the one taken."""
+    from itertools import count
+
+    from rom_cleanup_workbench import _INDEX_SUFFIXES, game_key, parse_filename, sequel_numbers
+    from workbench_enrich import is_arcade_folder
+    from workbench_platforms import system_of
+
+    part = re.compile(r"^(?:disc|disk|cd|side|seite|part|teil|track)\s*\w+(?:\s*of\s*\w+)?$", re.IGNORECASE)
+    by_key: dict[tuple, int] = {}  # (folder, what names the game) -> its group
+    groups: dict[int, list] = {}
+    numbers = count()
+    plain: dict[str, bool] = {}
+    for choice in choices:
+        if choice.reason is not None:
+            continue
+        folder, name = choice.folder, PurePosixPath(choice.rom).name
+        if folder not in plain:
+            plain[folder] = system_of(folder) not in (None, "ports") and not is_arcade_folder(folder)
+        if not plain[folder] or _VMU_SAVE.search(name):
+            continue
+        if PurePosixPath(name).suffix.casefold() in _INDEX_SUFFIXES and len(choice.files) == 1:
+            continue  # a .cue whose .bin is an entry of its own: no second version of it
+        game, tags = parse_filename(name)
+        parts = frozenset(" ".join(tag.casefold().split()) for tag in tags if part.match(tag.strip())) or {""}
+        version = (PurePosixPath(name).suffix.casefold(), game,
+                   tuple(tag for tag in tags if not part.match(tag.strip())))
+        keys = [(folder, "file", game_key(game))]
+        title = titles.get((folder, choice.rom))
+        if title:
+            keys.append((folder, "title", game_key(title), sequel_numbers(game)))
+        known = sorted({by_key[key] for key in keys if key in by_key})
+        group = known[0] if known else next(numbers)
+        members = groups.setdefault(group, [])
+        for other in known[1:]:  # its names join two groups into one game
+            members += groups.pop(other)
+            for key, number in by_key.items():
+                if number == other:
+                    by_key[key] = group
+        for key in keys:
+            by_key[key] = group
+        members.append((choice, version, parts))
+    for members in groups.values():
+        versions: dict[tuple, list] = {}
+        for choice, version, parts in members:
+            versions.setdefault(version, []).append((choice, parts))
+        if len(versions) < 2:
+            continue
+
+        def rank(version) -> tuple:
+            own = versions[version]
+            total = sum(choice.game_size for choice, _parts in own)
+            return (not any(choice.by_hand for choice, _parts in own), -len({p for _c, parts in own for p in parts}),
+                    -total if size == "larger" else total, str(version))
+
+        best = min(versions, key=rank)
+        has = {name for _choice, parts in versions[best] for name in parts}
+        for version, own in versions.items():
+            if version == best or not {name for _choice, parts in own for name in parts} <= has:
+                continue
+            for choice, _parts in own:
+                if not choice.by_hand:
+                    choice.reason = "double"
 
 
 def _fill_limit(choices: list, extra_size: dict, limit: int) -> None:
@@ -593,10 +739,13 @@ def _fill_limit(choices: list, extra_size: dict, limit: int) -> None:
     its folder goes on with its next one. A folder's files that belong to no game count once, with its first
     game."""
     queues: dict[str, list] = {}
-    for choice in sorted((choice for choice in choices if choice.reason is None),
+    brought = [choice for choice in choices if choice.reason is None and choice.by_hand]
+    for choice in sorted((choice for choice in choices if choice.reason is None and not choice.by_hand),
                          key=lambda choice: (-(choice.rating or 0), choice.rating is None, choice.rom.casefold())):
         queues.setdefault(choice.folder, []).append(choice)
-    used, opened = 0, set()
+    # Games brought in by hand come first and stay, whatever the size: the user chose each of them (Merkliste 153).
+    opened = {choice.folder for choice in brought}
+    used = sum(choice.size for choice in brought) + sum(extra_size.get(folder, 0) for folder in opened)
     order = sorted(queues, key=str.casefold)
     while order:
         for folder in list(order):

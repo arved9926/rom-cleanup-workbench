@@ -422,6 +422,9 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     if golden is None:
         plan.problem = tr("repository.missing", roms=root)
         return plan
+    # The folders of their own of lists (Merkliste 147): Anbernic's Linux and Onion show a platform's games in one
+    # list, with the pictures beside it; there these games go into the platform folder.
+    lists = _list_folders(root)
     platforms, plan.outdated = golden_platforms(root, config)
     platforms = [(name, system) for name, system in platforms if (golden / name).is_dir()]
     if not platforms:
@@ -460,6 +463,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         games = ({item["rom"].removeprefix("./") for item in entries if item["kind"] == "game"}
                  if extensions and name.casefold() in extensions else set())
         named, foreign = _named_files(source_dir, entries), foreign_subfolders(source_dir)
+        flat = lists.get(folder, set()) if base_backend(backend) == ANBERNIC_LINUX else ()
         ports = ports_folder(source_dir)
         starts = ports and any(  # without one of its start files the data of ports are of no use there
             is_start_file(relative) and (chosen is None or relative in chosen[folder])
@@ -474,6 +478,8 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             if "/" in relative and relative.split("/", 1)[0] in foreign and not named(relative):
                 # a collection of games in a subfolder (nes/HACKS) that no entry names: the target has no such
                 # folder; a game that is a folder (DOS: Game.pc) goes along (Merkliste 87)
+                if emulator_file(relative):
+                    continue  # a save game in a list's folder of its own (147): it stays out as everywhere
                 key = f"{folder}/{relative.split('/', 1)[0]}"
                 plan.foreign_subfolders[key] = plan.foreign_subfolders.get(key, 0) + 1
                 continue
@@ -489,11 +495,13 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
                     plan.deletions.append(target / name / relative)  # an earlier export put it there
                 continue
             destination = relative
-            owner = taken.get(relative.casefold())
-            if owner is not None and owner != folder:
-                if _same_content(source_dir / relative, golden / owner / relative):
+            if "/" in relative and relative.split("/", 1)[0] in flat:
+                destination = relative.split("/", 1)[1]
+            owner = taken.get(destination.casefold())
+            if owner is not None and (owner != folder or destination != relative):
+                if owner != folder and _same_content(source_dir / relative, golden / owner / relative):
                     continue  # the other platform brings the very same file
-                path = PurePosixPath(relative)
+                path = PurePosixPath(destination)
                 destination = str(path.with_name(f"{path.stem} [{PurePosixPath(folder).name}]{path.suffix}"))
                 platform.renamed.append((relative, destination))
             taken[destination.casefold()] = folder
@@ -888,6 +896,21 @@ def _exported_before(folder: Path) -> list[Path]:
     return [folder / name for name in names if isinstance(name, str) and ".." not in Path(name).parts]
 
 
+def _list_folders(root: Path) -> dict[str, set]:
+    """golden folder -> its subfolders that are lists of the collection (Merkliste 147), as the golden copy was built."""
+    from workbench_db import Collection, split_key
+    from workbench_numbers import subfolder_name
+
+    found: dict[str, set] = {}
+    with Collection(root) as collection:
+        lists = {subfolder_name(folder) for folder in (split_key(key)[1] for key in collection.merges()) if "/" in folder}
+        for path, (_folder, source, _size, _mtime) in collection.golden_files().items():
+            parts = path.split("/")
+            if len(parts) > 2 and parts[1] in lists:
+                found.setdefault(parts[0], set()).add(parts[1])
+    return found
+
+
 def foreign_subfolders(directory: Path) -> set[str]:
     """The subfolders of a golden platform folder that hold a collection of games (nes/HACKS), not one game
     (DOS: Game.pc): the target has no such folder (Merkliste 86, 87)."""
@@ -1159,7 +1182,8 @@ def _esde_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dic
     for folder, path in esde_media(media):
         source = _source_of(plan.root, platform.folder, path)
         stem = PurePosixPath(rom).stem
-        _add_medium(platform, source, base / folder / (stem + source.suffix.casefold()), used, listings)
+        # a game in a subfolder of the system: ES-DE looks for its media in the same subfolder (Merkliste 147)
+        _add_medium(platform, source, base / folder / PurePosixPath(rom).parent / (stem + source.suffix.casefold()), used, listings)
 
 
 @dataclass

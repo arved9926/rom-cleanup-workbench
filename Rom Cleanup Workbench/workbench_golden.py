@@ -375,11 +375,12 @@ def numbered_renames(files, titles: dict) -> dict[str, str]:
 
 
 def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, jobs: dict,
-                   titles: dict | None = None, numbers: dict | None = None) -> dict:
+                   titles: dict | None = None, numbers: dict | None = None, places: dict | None = None) -> dict:
     """The kept game files of one folder under name, with the planned renames. results may be those of a
     planned merge (several folders): only folder's own files are taken here. titles: rom -> its name in the
     gamelist.xml, for files named only with a number (Merkliste 60). numbers: file -> the list number its name
-    keeps or gets (workbench_numbers.kept_numbers)."""
+    keeps or gets (workbench_numbers.kept_numbers). places: file -> the folder of its own below name it goes to
+    (workbench_numbers.kept_subfolders, Merkliste 147)."""
     from rom_cleanup_workbench import marked_paths, rename_plan
     from workbench_db import _same_content, folder_path
     from workbench_gamelist import is_side_file
@@ -420,6 +421,7 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
     numbered = {} if is_arcade_folder(name) or ports or not titles else numbered_renames(files, titles)
     for relative, renamed in numbered.items():
         renames.setdefault(_key(directory / relative), renamed)
+    placed = {} if is_arcade_folder(name) or ports or not places else _placed_files(directory, files, results, places)
     names = {}
     for relative in files:
         if _key(directory / relative) in marked:
@@ -429,6 +431,8 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
             destination = PurePosixPath(relative).name  # megaman/Mega Man.nes: into nes itself (Merkliste 68)
         if _key(directory / relative) in renames:
             destination = str(PurePosixPath(destination).with_name(renames[_key(directory / relative)]))
+        if relative in placed:
+            destination = f"{placed[relative]}/{destination}"
         owner = taken.get(f"{name}/{destination}".casefold())
         if owner is not None:
             if _same_content(directory / relative, owner[1]):
@@ -472,8 +476,46 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
         if path.suffix.casefold() in _REFERENCING and jobs.get(f"{name}/{destination}") is not None:
             text = _renamed_references(directory / relative, moved)
             if text is not None:
-                jobs[f"{name}/{destination}"] = Job(f"{name}/{destination}", folder, text=text)
+                jobs[f"{name}/{destination}"] = Job(f"{name}/{destination}", folder, directory / relative, text)
     return names
+
+
+def _placed_files(directory: Path, files, results, places: dict) -> dict[str, str]:
+    """The files of a folder that go into a folder of their own (Merkliste 147): the kept files of places with what
+    belongs to them, the files a .cue or .m3u names, the others of a game folder, save games and settings."""
+    from workbench_profiles import _referenced
+
+    given = {_key(path): folder for path, folder in places.items()}
+    games = {_key(entry.path) for result in results for entry in result.keep + result.marked}
+    placed = {relative: given[_key(directory / relative)] for relative in files if _key(directory / relative) in given}
+    if not placed:
+        return {}
+    known = {relative.casefold(): relative for relative in files}
+    beside: dict[tuple[str, str], str] = {}  # (folder, stem) -> its folder
+    inside: dict[str, str] = {}  # a game's folder -> its folder
+    for relative, folder in list(placed.items()):
+        for other in _referenced(directory, relative):
+            if other.casefold() in known:
+                placed[known[other.casefold()]] = folder
+        path = PurePosixPath(_without_initial(relative))
+        beside[str(PurePosixPath(relative).parent).casefold(), PurePosixPath(relative).stem.casefold()] = folder
+        if len(path.parts) > 1:
+            inside[str(PurePosixPath(relative).parent).casefold() + "/"] = folder
+    for relative in files:
+        if relative in placed or _key(directory / relative) in games:
+            continue
+        path = PurePosixPath(relative)
+        parent, file = str(path.parent).casefold(), path.name.casefold()
+        while "." in file:  # Title.state.auto, Title.srm
+            file = file.rsplit(".", 1)[0]
+            if (parent, file) in beside:
+                placed[relative] = beside[parent, file]
+                break
+        else:
+            folder = next((folder for start, folder in inside.items() if relative.casefold().startswith(start)), None)
+            if folder is not None:
+                placed[relative] = folder
+    return placed
 
 
 def _renamed_references(path: Path, renamed: dict[str, str]) -> str | None:
@@ -1113,7 +1155,7 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
         CHANGED, NO_GAMES, NOT_SCANNED, OMITTED, Collection, daphne_folder, folder_path, golden_target,
         open_platform, with_own_settings,
     )
-    from workbench_numbers import kept_numbers
+    from workbench_numbers import kept_numbers, kept_subfolders
 
     for number, row in enumerate(rows, 1):
         if progress:
@@ -1144,11 +1186,11 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
             effective = with_own_settings(config, collection.own_config(row.folder))
         results = open_platform(root, folder_path(root, row.folder), effective)
         heirs = _heirs(root, results, members)
-        numbers = kept_numbers(root, results)
+        numbers, places = kept_numbers(root, results), kept_subfolders(root, results)
         for folder in members:
             with Collection(root) as collection:
                 titles = collection.game_names(folder)
-            names = _platform_jobs(root, folder, results, name, taken, jobs, titles, numbers)
+            names = _platform_jobs(root, folder, results, name, taken, jobs, titles, numbers, places)
             with Collection(root) as collection:
                 _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs, plan.missing, stamps,
                                   numbers)
@@ -1377,6 +1419,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
     left = TimeLeft(plan.needed)
     plan.golden.mkdir(parents=True, exist_ok=True)
     with Collection(plan.root) as collection:
+        moved = _moved_games(plan, collection)
         for path in plan.deletions:
             done += 1
             if progress:
@@ -1404,7 +1447,8 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
                     temporary.write_bytes(job.text.encode("utf-8"))
                     os.replace(temporary, target)
                     outcome.written += 1
-                    source = GAMELIST
+                    # a .cue whose names changed stays a game's file; only the gamelist.xml has no source
+                    source = GAMELIST if job.source is None else _source_key(plan.root, job.source)
                 else:
                     shutil.copy2(job.source, target)
                     outcome.copied += 1
@@ -1417,6 +1461,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
         for job in plan.adopted:
             size, mtime = _stamp(plan.golden / job.path) or (None, None)
             collection.set_golden_file(job.path, job.folder, _source_key(plan.root, job.source), size, mtime)
+        _carry_choices(collection, moved)
         _keep_donor_media(plan, collection, outcome, progress)
         if not outcome.errors:
             built = datetime.now().isoformat(timespec="seconds")
@@ -1424,6 +1469,36 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
                 collection.save_golden_key(folder, key, built)
         _save_folder_times(plan.golden, collection)
     return outcome
+
+
+def _moved_games(plan: GoldenPlan, collection) -> dict[str, str]:
+    """path -> new path of the games' files this build puts under another name or into another folder."""
+    files, gone = collection.golden_files(), {}
+    for path in plan.deletions:
+        folder, source = files.get(path, ("", GAMELIST))[:2]
+        if source != GAMELIST and f"/{MEDIA_FOLDER}/" not in path:
+            gone[folder, source] = path
+    moved = {}
+    for job in plan.jobs if gone else ():
+        if job.source is not None and (job.folder, _source_key(plan.root, job.source)) in gone:
+            moved[gone[job.folder, _source_key(plan.root, job.source)]] = job.path
+    return moved
+
+
+def _carry_choices(collection, moved: dict[str, str]) -> None:
+    """A lock (x) and what a profile takes or leaves out by hand follow the game to its new place."""
+    if not moved:
+        return
+    for path in collection.locked_games() & moved.keys():
+        collection.set_locked(path, False)
+        collection.set_locked(moved[path], True)
+    with collection._db:
+        for name, rules in collection._db.execute("SELECT name, rules_json FROM profiles").fetchall():
+            values = json.loads(rules or "{}")
+            by_hand = values.get("by_hand") or {}
+            if by_hand.keys() & moved.keys():
+                values["by_hand"] = {moved.get(path, path): take for path, take in by_hand.items()}
+                collection._db.execute("UPDATE profiles SET rules_json = ? WHERE name = ?", (json.dumps(values), name))
 
 
 def kept_path(repository_folder: Path, path: str) -> Path:
@@ -1505,6 +1580,7 @@ class GoldenGame:
     locked: bool = False  # locked by hand: no export takes it (Merkliste 29)
     edited: set = field(default_factory=set)  # its fields changed by hand (e), marked ✎ (Merkliste 32)
     rom: str | None = None  # its name in the source folder, where source is a whole path (included collection)
+    choice: object = None  # workbench_profiles.Choice: what the chosen profile decides about it, x and k change it
 
     @property
     def source_rom(self) -> str:
@@ -1590,6 +1666,7 @@ class GoldenPage:
     blocks: list  # the fields of each folder (workbench_view blocks), or the note that it holds nothing
     folder: Path | None  # its (first) folder in the golden copy, for o; None if there is none
     games: list = field(default_factory=list)  # GoldenGame, by name
+    selection: object = None  # of the chosen profile; None: the whole golden copy
 
 
 def _read_entries(gamelist: Path) -> dict | None:
@@ -1644,11 +1721,10 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
     source_roms = _SourceRoms(root)
     blocks: list = []
     games: list = []
-    left_out = {}  # (golden folder, file) -> why the profile does not take it
+    decided = {}  # (golden folder, file) -> what the profile decides about its game
     for choice in (selection.choices if selection is not None else []):
-        if choice.reason:
-            for relative in choice.files:
-                left_out[(choice.folder, relative)] = choice.reason
+        for relative in (choice.rom, *choice.files):
+            decided.setdefault((choice.folder, relative), choice)
     for name in names:
         folder = golden / name
         own = {path: values for path, values in files.items() if path.split("/", 1)[0] == name}
@@ -1689,13 +1765,15 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
         for path, (source_folder, source, file_size, _mtime) in found.items():
             relative = path.split("/", 1)[1]
             info, game_media = (entries or {}).get(relative, ({}, {}))
+            choice = decided.get((name, relative))
             game = GoldenGame(name, relative, source_folder, source, file_size or 0, info, game_media,
-                              left_out.get((name, relative)), path in locked)
+                              choice.reason if choice is not None else None, path in locked)
+            game.choice = choice
             game.rom = source_roms.rom(source_folder, source)
             game.edited = set(edited.get(source_folder, {}).get(game.source_rom, set()))
             games.append(game)
     subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)
-    return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"))
+    return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"), selection)
 
 
 def lock_game(root: Path, game: GoldenGame, locked: bool) -> bool:
@@ -1714,6 +1792,63 @@ def lock_game(root: Path, game: GoldenGame, locked: bool) -> bool:
     elif not locked and game.reason == "locked":
         game.reason = None  # what the profile says about it shows when the page is opened again
     return True
+
+
+def take_game(root: Path, page: GoldenPage, game: GoldenGame, take: bool) -> tuple[bool, str]:
+    """x (take False) and k (True) on a game of the golden copy's page: without a profile the lock for every export
+    (Merkliste 29), with one the game is left out of it or brought into it, whatever its rules say (153).
+    Returns whether anything changed, and the line for the status."""
+    from translations import tr
+    from workbench_profiles import choose_by_hand
+
+    if page.selection is None:
+        if take and not game.locked:
+            return False, tr("golden.not_locked", name=game.name)
+        return lock_game(root, game, not take), tr("golden.unlocked" if take else "golden.locked", name=game.name)
+    profile, choice = page.selection.profile.name, game.choice
+    if game.locked:
+        return False, tr("profile.hand_locked", name=game.name)
+    if choice is None:
+        return False, tr("profile.hand_none", name=game.name)
+    if take == (choice.reason is None):
+        return False, tr("profile.hand_same_in" if take else "profile.hand_same_out", name=game.name, profile=profile)
+    choose_by_hand(root, page.selection, [choice], take)
+    for other in page.games:
+        if other.choice is choice:
+            other.reason = choice.reason
+    return True, tr("profile.hand_in" if take else "profile.hand_out", name=game.name, profile=profile)
+
+
+def platform_question(selection, folder: str, take: bool) -> tuple[str, list] | None:
+    """(text, buttons) of the question behind x and k on a folder of the golden copy with a profile chosen
+    (Merkliste 153): all of its games; the answer True does it, "rules" takes the choices by hand there back.
+    None: nothing to choose there."""
+    from translations import tr
+
+    own = [choice for choice in selection.choices if choice.folder == folder and choice.reason != "locked"]
+    taken = sum(choice.reason is None for choice in own)
+    by_hand = sum(choice.by_hand is not None for choice in own)
+    buttons = []
+    if taken < len(own) if take else taken:
+        buttons.append(("profile.hand_all_in" if take else "profile.hand_all_out", True))
+    if by_hand:
+        buttons.append(("profile.hand_rules", "rules"))
+    if not buttons:
+        return None
+    text = tr("profile.hand_platform", folder=folder, taken=taken, total=len(own), by_hand=by_hand,
+              profile=selection.profile.name)
+    return text, [*buttons, ("settings.cancel", None)]
+
+
+def take_platform(root: Path, selection, folder: str, answer, take: bool) -> str:
+    """Does what platform_question was answered; returns the line for the status."""
+    from translations import tr
+    from workbench_profiles import choose_by_hand
+
+    own = [choice for choice in selection.choices if choice.folder == folder]
+    count = choose_by_hand(root, selection, own, None if answer == "rules" else take)
+    return tr("profile.hand_platform_rules" if answer == "rules" else "profile.hand_platform_in" if take
+              else "profile.hand_platform_out", folder=folder, count=count, profile=selection.profile.name)
 
 
 FILE_NAME_STAMP = "filename|"  # + folder|rom of the collection: the file name planned by hand (Merkliste 94)
@@ -1804,6 +1939,8 @@ def golden_game_blocks(game: GoldenGame, golden: Path | None = None) -> tuple[st
         blocks.append(("note", tr(f"profile.reason.{game.reason}")))
     if game.locked and game.reason != "locked":
         blocks.append(("note", tr("golden.game.locked")))
+    if game.choice is not None and game.choice.by_hand and not game.reason:
+        blocks.append(("note", tr("profile.reason.hand_in")))
     blocks.append(("heading", tr("game.section.info")))
     shown = False
     for column, label in FIELD_LABELS:

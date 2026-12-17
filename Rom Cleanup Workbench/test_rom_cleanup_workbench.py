@@ -11426,6 +11426,13 @@ class CollectionSubfolderTests(OverviewWindowBase):
         self.assertEqual(_referenced(folder, "Game.gdi"), ["track01.bin"])
         self.assertEqual(_referenced(folder, "Image.gdi"), [])  # not text
 
+    def test_a_colon_separates_as_a_hyphen(self):
+        """Merkliste 154: gamelists write "SimAnt : The Electronic Ant Colony"."""
+        self.assertEqual(rf.game_key("Marvel vs. Capcom 2 : New Age of Heroes"),
+                         rf.game_key("Marvel vs. Capcom 2 - New Age of Heroes"))
+        self.assertEqual(rf.game_key("Castlevania: Symphony of the Night"),
+                         rf.game_key("Castlevania - Symphony of the Night"))
+
     def test_a_number_the_file_does_not_have_goes_from_the_name(self):
         """Merkliste 93: "001 Super Mario Bros" for Super Mario Bros.nes; a number the file has too stays."""
         from workbench_golden import name_without_number
@@ -11660,6 +11667,110 @@ class CollectionSubfolderTests(OverviewWindowBase):
         keep_game_number(self.roms, number_choice(self.roms, self.golden_game("Klax"), self.config), False)
         self.assertEqual(build(), plain)
         assert_collection_unchanged(self, before)
+
+    @mock.patch("workbench_golden.LIST_MINIMUM", 3)
+    def test_a_list_as_a_folder_of_its_own(self):
+        """Merkliste 147: the games of Featured Games lie only there, in the version the rules keep; taken back, all
+        is as before. A lock and a profile's choice follow the game, every export finds it."""
+        import workbench_db
+        import workbench_export
+        import workbench_golden
+        import workbench_profiles
+        from workbench_numbers import apply_choice, choice_question, keep_folder_numbers, number_choice
+
+        build = self.numbered_list()
+        self.write("pcengine", "Aero Blasters (USA).srm", b"save")
+        before = CollectionSnapshot(self.roms)
+        plain = build()
+        golden = self.repository.folder / "Golden Copy" / "pcengine"
+        contents = lambda: {path.name: path.read_bytes() for path in golden.iterdir() if path.is_file()}  # noqa: E731
+        first = contents()
+        aero = self.golden_game("Aero")
+        workbench_golden.lock_game(self.roms, self.golden_game("Klax"), True)
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("P", "batocera", by_hand={aero.path: True}))
+        choice = number_choice(self.roms, aero, self.config)
+        self.assertEqual(choice.lists, [("pcengine/Featured Games", False)])
+        text, buttons = choice_question(aero, choice)
+        self.assertIn("save games there stay in the old place", text)
+        answer = next(value for label, value in buttons if label == "Own folder “Featured Games”")
+        self.assertIn("a folder of its own", apply_choice(self.roms, aero, choice, answer))
+        row = {row.folder: row for row in workbench_db.overview(self.roms, self.config)}["pcengine"]
+        self.assertEqual(row.golden, "outdated")
+        self.assertEqual(build(), ["Zipang (Japan).pce"])
+        featured = golden / "Featured Games"
+        self.assertEqual(sorted(path.name for path in featured.iterdir()),
+                         ["Aero Blasters (USA).pce", "Aero Blasters (USA).srm", "Klax (U).pce", "Violent Soldier (J).pce"])
+        self.assertIn("<path>./Featured Games/Klax (U).pce</path>", (golden / "gamelist.xml").read_text(encoding="utf-8"))
+        games = {game.file: game for game in workbench_golden.golden_page(self.roms, "pcengine").games}
+        self.assertEqual(len(games), 4)
+        self.assertTrue(games["Featured Games/Klax (U).pce"].locked)
+        rows = {row.folder: row.games for row in workbench_golden.golden_overview(self.roms)}
+        self.assertEqual(rows["pcengine"], 4)
+        profile = workbench_profiles.load_profiles(self.roms)[0]
+        self.assertEqual(profile.by_hand, {"pcengine/Featured Games/Aero Blasters (USA).pce": True})
+
+        for backend, places in (("batocera", "Featured Games/Aero Blasters (USA).pce"),
+                                ("anbernic_android", "Featured Games/Aero Blasters (USA).pce"),
+                                ("muos", "Featured Games/Aero Blasters (USA).pce"),
+                                ("anbernic_linux", "Aero Blasters (USA).pce"), ("onion", "Aero Blasters (USA).pce")):
+            plan = workbench_export.export_plan(self.roms, backend, self.config)
+            names = next(platform.names for platform in plan.platforms if platform.folder == "pcengine")
+            self.assertEqual(names["Featured Games/Aero Blasters (USA).pce"], places, backend)
+            self.assertEqual(len(names), 3, backend)  # Klax is locked, the save game stays out
+            self.assertEqual(plan.foreign_subfolders, {}, backend)
+
+        keep_folder_numbers(self.roms, "pcengine/Featured Games", True)
+        self.assertEqual(build(), ["Zipang (Japan).pce"])
+        self.assertEqual(sorted(path.name for path in featured.glob("*.pce")),
+                         ["001.Violent Soldier (J).pce", "003.Aero Blasters (USA).pce", "004.Klax (U).pce"])
+        keep_folder_numbers(self.roms, "pcengine/Featured Games", False)
+        choice = number_choice(self.roms, self.golden_game("Aero"), self.config)
+        self.assertEqual(choice.lists, [("pcengine/Featured Games", True)])
+        apply_choice(self.roms, aero, choice, answer)
+        self.assertEqual(build(), plain)
+        self.assertFalse(featured.exists())
+        self.assertEqual(contents(), first)  # the gamelist.xml too
+        assert_collection_unchanged(self, before)
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.locked_games(), {"pcengine/Klax (U).pce"})
+
+    @mock.patch("workbench_golden.LIST_MINIMUM", 3)
+    def test_media_of_a_game_in_a_folder_of_its_own(self):
+        """Merkliste 147: ES-DE looks for the media of a subfolder in a subfolder of the same name, muOS and
+        Anbernic by the file's name alone; a disc takes its tracks along."""
+        import workbench_db
+        import workbench_export
+        import workbench_golden
+        from workbench_numbers import keep_own_subfolder
+
+        folder = self.roms / "psx" / "Best"
+        folder.mkdir(parents=True)
+        for name in ("Alpha", "Beta"):
+            self.write("psx", f"Best/{name} (USA).cue", f'FILE "{name} (USA) (Track 1).bin" BINARY\n'.encode())
+            self.write("psx", f"Best/{name} (USA) (Track 1).bin", name.encode())
+        (folder / "a.png").write_bytes(b"\x89PNG")
+        (folder / "gamelist.xml").write_text("<gameList><game><path>./Alpha (USA).cue</path><name>Alpha</name>"
+                                             "<image>./a.png</image></game></gameList>", encoding="utf-8")
+        self.write("psx", "Other (USA).cue", b'FILE "Other (USA).bin" BINARY\n')
+        self.write("psx", "Other (USA).bin", b"other")
+        workbench_db.integrate_subfolder(self.roms, "psx/Best")
+        keep_own_subfolder(self.roms, "psx/Best", True)
+        outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(outcome.errors, [])
+        golden = self.repository.folder / "Golden Copy" / "psx"
+        self.assertEqual(sorted(path.relative_to(golden).as_posix() for path in golden.rglob("*") if path.is_file()),
+                         ["Best/Alpha (USA) (Track 1).bin", "Best/Alpha (USA).cue", "Best/Beta (USA) (Track 1).bin",
+                          "Best/Beta (USA).cue", "Media/a.png", "Other (USA).bin", "Other (USA).cue", "gamelist.xml"])
+
+        def picture(backend):
+            plan = workbench_export.export_plan(self.roms, backend, self.config)
+            platform = next(platform for platform in plan.platforms if platform.folder == "psx")
+            return [target.as_posix() for _source, target, _convert in platform.media]
+
+        self.assertTrue(picture("anbernic_android")[0].endswith("/psx/covers/Best/Alpha (USA).png")
+                        or "/Best/Alpha (USA).png" in picture("anbernic_android")[0], picture("anbernic_android"))
+        self.assertTrue(picture("muos")[0].endswith("/box/Alpha (USA).png"), picture("muos"))
+        self.assertTrue(picture("anbernic_linux")[0].endswith("/Imgs/Alpha (USA).png"), picture("anbernic_linux"))
 
     @mock.patch("workbench_golden.LIST_MINIMUM", 3)
     def test_the_number_key_in_the_window(self):
@@ -14064,36 +14175,143 @@ class ProfilePageTests(GoldenViewTests):
         self.assertLessEqual(used, tree.winfo_width())
         self.assertGreater(used, tree.winfo_width() - 10)
 
+    def games_page(self, window, folder="nes"):
+        window.golden_panel.tree.selection_set(folder)
+        window.golden_panel.open()
+        return window.info_panel
+
     def test_x_locks_a_game_light_grey_and_k_frees_it(self):
-        """Merkliste 29 in the window: x and k on a folder's games of the golden copy."""
+        """Merkliste 29 in the window: x and k on a folder's games of the whole golden copy."""
         import workbench_db
         import workbench_profiles
 
         workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("All", "batocera"))
         window = self.page()
-        window.choose_profile(0)
-        self.assertEqual(window.golden_panel.tree.set("nes", "taken"), "2 of 2")
-        window.golden_panel.tree.selection_set("nes")
-        window.golden_panel.open()
-        page = window.info_panel
-        page.tree.selection_set("nes/Title (USA).nes")
+        page, item = self.games_page(window), "nes/Title (USA).nes"
+        page.tree.selection_set(item)
+        window.promote_selected()  # k on a game that is not locked
+        self.assertIn("is not locked", window.status.get())
         window.demote_selected()  # x
-        self.assertEqual(list(page.tree.item("nes/Title (USA).nes", "tags")), ["locked"])
+        self.assertEqual(list(page.tree.item(item, "tags")), ["locked"])
         with workbench_db.Collection(self.roms) as collection:
-            self.assertEqual(collection.locked_games(), {"nes/Title (USA).nes"})
+            self.assertEqual(collection.locked_games(), {item})
         self.assertIn("locked", window.status.get())
-        window.close_info()  # back to the rows: counted again
+        page.open()
+        self.assertIn("Locked: no export takes it", window.info_panel.plain_text())
+        window.close_info()
+        window.close_info()
+        window.choose_profile(0)
         self.assertEqual(window.golden_panel.tree.set("nes", "taken"), "1 of 2")
-        window.golden_panel.open()
-        page = window.info_panel
-        page.tree.selection_set("nes/Title (USA).nes")
+        page = self.games_page(window)
+        page.tree.selection_set(item)
+        window.promote_selected()  # the lock counts for every export: no profile brings it in
+        self.assertIn("locked for every export", window.status.get())
         page.open()
         self.assertIn("locked: goes into no export", window.info_panel.plain_text())
         window.close_info()
+        window.close_info()
+        window.choose_profile(None)
+        page = self.games_page(window)
+        page.tree.selection_set(item)
         window.promote_selected()  # k
-        self.assertEqual(list(page.tree.item("nes/Title (USA).nes", "tags")), [])
+        self.assertEqual(list(page.tree.item(item, "tags")), [])
         with workbench_db.Collection(self.roms) as collection:
             self.assertEqual(collection.locked_games(), set())
+
+    def test_x_and_k_with_a_profile_choose_for_it_alone(self):
+        """Merkliste 153: the games a rule leaves out were grey, and k did nothing."""
+        import workbench_db
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("Rated", "batocera",
+                                                                              metadata=["rating"], min_stars=5))
+        window = self.page()
+        window.choose_profile(0)
+        panel, item = window.golden_panel, "nes/Title (USA).nes"
+        self.assertEqual(panel.tree.set("nes", "taken"), "0 of 2")
+        page = self.games_page(window)
+        page.tree.selection_set(item)
+        self.assertEqual(list(page.tree.item(item, "tags")), ["out"])
+        window.demote_selected()
+        self.assertIn("not in the profile Rated anyway", window.status.get())
+        window.promote_selected()  # k
+        self.assertEqual(list(page.tree.item(item, "tags")), [])
+        self.assertIn("is in the profile Rated", window.status.get())
+        page.open()
+        self.assertIn("brought in by hand", window.info_panel.plain_text())
+        window.close_info()
+        window.close_info()  # counted again
+        self.assertEqual(panel.tree.set("nes", "taken"), "1 of 2")
+        self.assertEqual(panel.tree.set("*total*", "taken"), "1 of 3")  # Merkliste 150
+        self.assertIn("by hand: 1 in, 0 out", panel.summary.cget("text"))
+        self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].by_hand, {item: True})
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.locked_games(), set())
+        page = self.games_page(window)
+        page.tree.selection_set(item)
+        window.demote_selected()  # x takes it back: the rules leave it out anyway
+        self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].by_hand, {})
+        window.close_info()
+
+        panel.tree.selection_set("nes")  # k on the folder: all of it
+        with mock.patch.object(window, "ask", return_value=True) as ask:
+            window.promote_selected()
+        self.assertIn("0 of 2 games are in the profile Rated", ask.call_args.args[2])
+        self.assertEqual(panel.tree.set("nes", "taken"), "2 of 2")
+        self.assertIn("2 games brought into", window.status.get())
+        with mock.patch.object(window, "ask") as ask:
+            window.promote_selected()  # nothing left to bring in, but the rules can decide again
+        self.assertEqual([value for _text, value in ask.call_args.args[3]], ["rules", None])
+        with mock.patch.object(window, "ask", return_value="rules"):
+            window.demote_selected()
+        self.assertEqual(panel.tree.set("nes", "taken"), "0 of 2")
+        window.choose_profile(None)
+        with mock.patch.object(window, "ask") as ask:
+            window.demote_selected()
+        ask.assert_not_called()
+        self.assertIn("Choose a profile first", window.status.get())
+
+    def test_cancel_and_esc_ask_before_changes_of_a_profile_are_lost(self):
+        """Merkliste 151: ticks were set, Esc pressed, and the profile silently stayed as it was."""
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("A", "batocera",
+                                                                              by_hand={"nes/x.nes": True}))
+        window = self.page()
+        window.choose_profile(0)
+        window.edit_profile()
+        with mock.patch.object(window, "ask") as ask:
+            window._on_escape()  # nothing changed: no question
+        ask.assert_not_called()
+        self.assertIsNone(window.profile_form)
+        window.edit_profile()
+        form = window.profile_form
+        form.metadata["video"].set(True)
+        form.doubles.current(2)
+        with mock.patch.object(window, "ask", return_value=None):
+            window.leave_profile_form()  # goes on editing
+        self.assertIs(window.profile_form, form)
+        with mock.patch.object(window, "ask", return_value="discard"):
+            window.leave_profile_form()
+        self.assertIsNone(window.profile_form)
+        self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].metadata, [])
+        window.edit_profile()
+        window.profile_form.metadata["video"].set(True)
+        window.profile_form.doubles.current(2)
+        window.profile_form.name.set("B")
+        with mock.patch.object(window, "ask", return_value="save"):
+            window.leave_profile_form()
+        [profile] = workbench_profiles.load_profiles(self.roms)
+        self.assertEqual((profile.name, profile.metadata, profile.doubles), ("B", ["video"], "smaller"))
+        self.assertEqual(profile.by_hand, {"nes/x.nes": True})  # the choices by hand stay with it
+
+    def test_the_keys_of_the_page_stand_in_one_line(self):
+        """Merkliste 152."""
+        window = self.page()
+        text = window.golden_panel.hint.cget("text")
+        self.assertIn("open the folder", text)
+        self.assertIn("b export", text)
+        self.assertNotIn("\n", text)
 
 
 class GoldenViewTerminalTests(OverviewTerminalBase):
@@ -14517,6 +14735,63 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             self.assertEqual(workbench_profiles.load_profiles(self.roms), [])
             self.assertIsNone(page.profile)
 
+    async def test_x_and_k_with_a_profile_and_esc_in_its_form(self):
+        """Merkliste 150, 151, 153 and 155 in the terminal."""
+        import workbench_profiles
+        from textual.widgets import Checkbox, Select
+
+        workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("Rated", "batocera", min_stars=5))
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 45)) as pilot:
+            page = await self.golden_page(app, pilot)
+            await pilot.press("k")  # no profile chosen: nothing happens but a note
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            await pilot.press("p")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            table = page.query_one("#golden-table")
+            self.assertEqual(self.taken(page, "nes"), "0 of 1")
+            table.move_cursor(row=table.get_row_index("nes"))
+            await pilot.press("k")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
+            await pilot.press("enter")  # bring all in
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(self.taken(page, "nes"), "1 of 1")
+            self.assertEqual(self.taken(page, page.TOTAL), "1 of 2")
+            table.move_cursor(row=table.get_row_index("nes"))
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("x")  # the one game, out again
+            await pilot.pause()
+            self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].by_hand, {})
+            await pilot.press("escape")
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(self.taken(page, "nes"), "0 of 1")
+            await pilot.press("e")
+            await pilot.pause()
+            form = app.screen
+            form.query_one("#profile-metadata-video", Checkbox).value = True
+            form.query_one("#profile-doubles", Select).value = "larger"
+            await pilot.pause()
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
+            await pilot.press("escape")  # goes on editing
+            await pilot.pause()
+            self.assertIs(app.screen, form)
+            form.action_cancel()
+            await pilot.pause()
+            app.screen.query_one("#answer-0").press()  # save
+            await pilot.pause()
+            [profile] = workbench_profiles.load_profiles(self.roms)
+            self.assertEqual((profile.metadata, profile.doubles), (["video"], "larger"))
+
     async def test_the_form_ticks_the_metadata_a_game_must_have(self):
         import workbench_profiles
         from textual.widgets import Checkbox, Input
@@ -14599,10 +14874,7 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 40)) as pilot:
             workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("All", "batocera"))
-            page = await self.golden_page(app, pilot)
-            await pilot.press("p")
-            await pilot.pause()
-            self.assertEqual(self.taken(page, "nes"), "1 of 1")
+            page = await self.golden_page(app, pilot)  # the whole golden copy: the lock counts for every export
             table = page.query_one("#golden-table")
             table.move_cursor(row=table.get_row_index("nes"))
             await pilot.press("enter")
@@ -14617,15 +14889,19 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             await pilot.press("escape")
             await self.settle(app, pilot)
             self.assertIs(app.screen, page)
-            self.assertEqual(self.taken(page, "nes"), "0 of 1")
             await pilot.press("enter")
             await pilot.pause()
             await pilot.press("k")
             await pilot.pause()
             with workbench_db.Collection(self.roms) as collection:
                 self.assertEqual(collection.locked_games(), set())
+            await pilot.press("x")
+            await pilot.pause()
             await pilot.press("escape")  # back to the rows: e there edits the profile (on the games: a game)
             await self.settle(app, pilot)
+            await pilot.press("p")
+            await self.settle(app, pilot)
+            self.assertEqual(self.taken(page, "nes"), "0 of 1")
             await pilot.press("e")  # the form has the stars as well
             await pilot.pause()
             self.assertEqual(app.screen.query_one("#profile-stars", Input).value, "")
@@ -14893,6 +15169,51 @@ class TargetProfileTests(OverviewWindowBase):
             workbench_profiles.save_profile(self.roms, workbench_profiles.Profile("RETRO", "batocera"))
         workbench_profiles.delete_profile(self.roms, "Retro")
         self.assertEqual(workbench_profiles.load_profiles(self.roms), [])
+
+    def test_games_chosen_by_hand_go_before_the_rules(self):
+        """Merkliste 153: also past the size limit and the platforms; a locked game stays out."""
+        import workbench_db
+        import workbench_export
+        import workbench_profiles
+
+        names, selection = self.taken(min_stars=4.4, by_hand={"nes/Unrated (USA).nes": True, "psx/Tekken (USA).cue": False})
+        self.assertEqual(names, ["nes/Unrated (USA).nes", "nes/Zelda (USA).nes"])
+        self.assertEqual({choice.rom: choice.reason for choice in selection.choices}["Tekken (USA).cue"], "hand")
+        names, selection = self.taken(max_bytes=2600, by_hand={"nes/Contra (USA).nes": True, "nes/Unrated (USA).nes": True})
+        self.assertEqual(names, ["nes/Contra (USA).nes", "nes/Unrated (USA).nes"])  # they fill it, Zelda has no room
+        profile = workbench_profiles.Profile("Hand", "batocera", platforms=["psx"], by_hand={"nes/Contra (USA).nes": True})
+        plan = workbench_export.export_plan(self.roms, "batocera", self.config, profile=profile)
+        self.assertEqual({platform.folder: sorted(platform.names) for platform in plan.platforms},
+                         {"nes": ["Contra (USA).nes"], "psx": ["Tekken (USA).bin", "Tekken (USA).cue"]})
+        with workbench_db.Collection(self.roms) as collection:
+            collection.set_locked("nes/Contra (USA).nes", True)
+        self.assertNotIn("nes/Contra (USA).nes", self.taken(by_hand={"nes/Contra (USA).nes": True})[0])
+
+    def test_of_a_game_there_twice_the_larger_or_the_smaller(self):
+        """Merkliste 155: Power Stone 2 as .cdi and as .chd; discs count together, and none is lost."""
+        from workbench_profiles import Choice, _one_version
+
+        def left_out(size, files, folder="psx", titles=None, hand=()):
+            choices = [Choice(folder, name, [name], [], length, None, None, game_size=length,
+                              by_hand=True if name in hand else None) for name, length in files.items()]
+            _one_version(choices, {(folder, name): title for name, title in (titles or {}).items()}, size)
+            return [choice.rom for choice in choices if choice.reason == "double"]
+
+        stone = {"Power Stone 2 (USA).cdi": 776, "Power Stone 2 (USA).chd": 266, "Power Stone (USA).cdi": 5}
+        self.assertEqual(left_out("larger", stone), ["Power Stone 2 (USA).chd"])
+        self.assertEqual(left_out("smaller", stone), ["Power Stone 2 (USA).cdi"])
+        self.assertEqual(left_out("smaller", stone, hand=["Power Stone 2 (USA).cdi"]), ["Power Stone 2 (USA).chd"])
+        discs = {"Game (USA) (Disc 1).chd": 5, "Game (USA) (Disc 2).chd": 5}
+        self.assertEqual(left_out("smaller", discs), [])
+        self.assertEqual(left_out("smaller", {**discs, "Game (USA) (Disc 1).pbp": 1}), ["Game (USA) (Disc 1).pbp"])
+        self.assertEqual(left_out("larger", {**discs, "Game (USA) (Disc 3).pbp": 99}), [])
+        self.assertEqual(left_out("smaller", {"Crazy Taxi (USA).cdi": 800, "Crazy Taxi (USA).A1.bin": 1}), [])
+        marvel = {"Marvel vs. Capcom 2 (USA).cdi": 780, "Marvel vs. Capcom 2 - New Age of Heroes (USA).chd": 149}
+        names = dict(zip(marvel, ("Marvel vs. Capcom 2 : New Age of Heroes", "Marvel vs. Capcom 2 - New Age of Heroes")))
+        self.assertEqual(left_out("larger", marvel), [])
+        self.assertEqual(left_out("larger", marvel, titles=names), [list(marvel)[1]])
+        self.assertEqual(left_out("larger", {"a.zip": 1, "b.zip": 2}, "mame", {"a.zip": "Game", "b.zip": "Game"}), [])
+        self.assertEqual(self.taken(doubles="larger")[0], self.taken()[0])  # nothing twice: nothing goes
 
     def test_a_bios_goes_with_its_folder_whatever_the_profile_asks(self):
         """Merkliste 43: neogeo.zip has no description, but no Neo Geo game starts without it."""
