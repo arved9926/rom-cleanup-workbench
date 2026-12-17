@@ -22,7 +22,7 @@ Windows と Linux 用のパッケージがあるので、Python をインスト�
 
 ## インストール
 
-プログラムは Windows と Linux 用のパッケージとして用意されています。必要なものはすべて入っているので、Python などをインストールする必要はなく、GitHub アカウントもいりません。パッケージは [リリースのページ](https://github.com/arved9926/rom-cleanup-workbench/releases) の最新リリースの **Assets** にあります。ここでの `<Version>` はその番号です (たとえば `0.43`)。
+プログラムは Windows と Linux 用のパッケージとして用意されています。必要なものはすべて入っているので、Python などをインストールする必要はなく、GitHub アカウントもいりません。パッケージは [リリースのページ](https://github.com/arved9926/rom-cleanup-workbench/releases) の最新リリースの **Assets** にあります。ここでの `<Version>` はその番号です (たとえば `0.44`)。
 
 ### Windows
 
