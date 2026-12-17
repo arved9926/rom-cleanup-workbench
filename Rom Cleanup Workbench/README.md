@@ -22,7 +22,7 @@ The program speaks English, German, Italian, Spanish, French and Japanese (see [
 
 ## Installation
 
-The program is available as a ready-made package for Windows and Linux. Everything needed is in it; you do not have to install Python or other programs, and you do not need a GitHub account. The packages are on the [releases page](https://github.com/arved9926/rom-cleanup-workbench/releases), at the newest release under **Assets**. `<Version>` stands here for its number, for example `0.43`.
+The program is available as a ready-made package for Windows and Linux. Everything needed is in it; you do not have to install Python or other programs, and you do not need a GitHub account. The packages are on the [releases page](https://github.com/arved9926/rom-cleanup-workbench/releases), at the newest release under **Assets**. `<Version>` stands here for its number, for example `0.44`.
 
 ### Windows
 
