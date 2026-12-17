@@ -11,7 +11,7 @@
 
 **Benutzerhandbuch mit Bildschirmfotos:** [PDF](<docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>) · [Word](<docs/Rom Cleanup Workbench - Benutzerhandbuch.docx>)
 
-**Tutorial zum Einstieg** (elf Lektionen an einer Übungssammlung, die das Programm selbst anlegt: Startmenü-Eintrag `Rom Cleanup Workbench - Tutorial` oder `--tutorial`): [PDF](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).docx>)
+**Tutorial zum Einstieg** (elf Kapitel an drei kleinen Übungssammlungen mit erfundenen Spielen, die das Programm selbst anlegt: Startmenü-Eintrag `Rom Cleanup Workbench - Tutorial` oder `--tutorial`): [PDF](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).docx>)
 
 
 Findet doppelte ROM-Dateien in einem Verzeichnis anhand des Spielnamens und legt alles, was bleiben soll, in eine saubere Kopie, die Golden Copy. Deine Sammlung wird dabei nur gelesen.
@@ -132,7 +132,7 @@ Unter Windows stehen die Optionen hinter `RomCleanupWorkbench.exe`, unter Linux 
 | `--yes` | ohne Fenster: die Golden Copy des Game-Repositorys ohne Nachfrage aktualisieren; die Sammlung wird nur gelesen. Ein Ordner ohne Game-Repository bekommt eine Meldung |
 | `--scan-all` | ohne Fenster: alle Plattform-Ordner der Sammlung scannen und in der Datenbank ihres Game-Repositorys speichern (angegeben wird das Game-Repository oder der `roms`-Ordner); löscht nichts |
 | `--deep-scan` | mit `--scan-all`: Tiefenscan, jede Datei neu lesen statt nur neue und geänderte (früher `--full`, das weiter geht) |
-| `--tutorial` | die Übungssammlung des Tutorials öffnen, mit eigenen Einstellungen; beim ersten Mal wird sie angelegt (Windows: `C:\RCW-Tutorial`, sonst `~/RCW-Tutorial`, oder der Ordner dahinter) |
+| `--tutorial` | die Übungssammlung des Tutorials öffnen, mit eigenen Einstellungen; beim ersten Mal fragt das Programm, wo sie liegen soll (vorgeschlagen: `RCW-Tutorial` im Benutzerordner; ein Ordner dahinter legt sie ohne Frage dort an) |
 | `--all` | mit `--report-only`: auch Spiele ohne verworfene Dateien zeigen |
 | `--tui` | die Terminal-Version statt des Fensters verwenden (automatisch unter Linux ohne grafische Anzeige) |
 | `--ascii` | Terminal-Version nur mit ASCII-Zeichen (automatisch auf der Linux-Konsole); schließt `--tui` ein |
