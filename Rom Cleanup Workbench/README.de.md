@@ -11,7 +11,7 @@
 
 **Benutzerhandbuch mit Bildschirmfotos:** [PDF](<docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>) · [Word](<docs/Rom Cleanup Workbench - Benutzerhandbuch.docx>)
 
-**Tutorial zum Einstieg** (elf Kapitel an drei kleinen Übungssammlungen mit erfundenen Spielen, die das Programm selbst anlegt: Startmenü-Eintrag `Rom Cleanup Workbench - Tutorial` oder `--tutorial`): [PDF](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).docx>)
+**Tutorial zum Einstieg** (elf Abschnitte an drei kleinen Übungssammlungen mit erfundenen Spielen, die das Programm selbst anlegt: Startmenü-Eintrag `Rom Cleanup Workbench - Tutorial` oder `--tutorial`): [PDF](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).docx>)
 
 
 Findet doppelte ROM-Dateien in einem Verzeichnis anhand des Spielnamens und legt alles, was bleiben soll, in eine saubere Kopie, die Golden Copy. Deine Sammlung wird dabei nur gelesen.
