@@ -1816,8 +1816,10 @@ class OverviewPanel:
             self.tree.see(folder)
 
     def _open_clicked(self, event) -> str | None:
+        from workbench_db import own_row_folder
+
         row = self.tree.identify_row(event.y)
-        if row not in self.rows:
+        if own_row_folder(row) not in self.rows:  # a maker, the total: Tk opens or closes it
             return None
         self.tree.selection_set(row)
         self.open()

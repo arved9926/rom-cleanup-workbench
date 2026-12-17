@@ -14305,6 +14305,20 @@ class ProfilePageTests(GoldenViewTests):
         self.assertEqual((profile.name, profile.metadata, profile.doubles), ("B", ["video"], "smaller"))
         self.assertEqual(profile.by_hand, {"nes/x.nes": True})  # the choices by hand stay with it
 
+    def test_a_double_click_opens_every_row_of_a_platform(self):
+        """Merkliste 156: on the row of the own folder below its platform only Enter opened it."""
+        for item in ("nes", "famicom", "*own*nes"):
+            window = self.make_window(self.roms)
+            window.open_folder(self.roms)
+            panel = window.overview_panel
+            panel.tree.item("nes", open=True)
+            with mock.patch.object(panel.tree, "identify_row", return_value=item), \
+                    mock.patch.object(window, "open_platform") as opened:
+                self.assertEqual(panel._open_clicked(mock.Mock(y=0)), "break", item)
+            self.assertEqual(opened.call_args.args, (item.removeprefix("*own*"),), item)
+        with mock.patch.object(panel.tree, "identify_row", return_value="*total*"):
+            self.assertIsNone(panel._open_clicked(mock.Mock(y=0)))
+
     def test_the_keys_of_the_page_stand_in_one_line(self):
         """Merkliste 152."""
         window = self.page()
