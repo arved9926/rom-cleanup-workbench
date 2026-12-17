@@ -943,24 +943,6 @@ class Collection:
         return {name: (size, mtime, decision) for name, size, mtime, decision in self._db.execute(
             "SELECT name, size, mtime_ns, decision FROM manual_moves WHERE platform_id = ?", (platform_id,))}
 
-    def clear_moves(self, folder: str) -> None:
-        """Forgets the pending k and x; a file kept by hand since a cleanup ("kept") stays kept."""
-        platform_id = self._platform_id(folder, create=False)
-        if platform_id is not None:
-            with self._db:
-                self._db.execute("DELETE FROM manual_moves WHERE platform_id = ? AND decision != 'kept'",
-                                 (platform_id,))
-
-    def settle_moves(self, folder: str) -> None:
-        """After a cleanup: the files kept by hand stay kept ("kept"); the x are carried out."""
-        platform_id = self._platform_id(folder, create=False)
-        if platform_id is not None:
-            with self._db:
-                self._db.execute("UPDATE manual_moves SET decision = 'kept' WHERE platform_id = ? AND decision = 'keep'",
-                                 (platform_id,))
-                self._db.execute("DELETE FROM manual_moves WHERE platform_id = ? AND decision = 'delete'",
-                                 (platform_id,))
-
     # What the gamelist.xml says ----------------------------------------------------------------
 
     def gamelist_record(self, folder: str) -> dict | None:
@@ -2117,7 +2099,7 @@ def scan_platform(collection: "Collection", directory: Path, progress=None, full
     else:
         facts, read = quick_scan_facts(directory, old, progress)
     collection.save_facts(name, facts)
-    collection.clear_moves(name)  # a new scan starts from the rules again, except for files kept by hand
+    # k and x stay over a scan; a file that changed or is gone forgets its own (_apply_moves, Merkliste 162).
     names = [item.name for item in facts]
     import_gamelist(collection, directory, names, force=full)
     update_media(collection, directory, names)

@@ -1599,14 +1599,17 @@ class Review:
         game; only_removed shows only the games of which nothing remains: they have a view of their own and
         are not repeated under "Discarded alternatives".
 
-        Games changed by hand stay visible unless the search excludes them.
+        Games changed by hand stay visible unless the search excludes them; with only_removed only those the
+        rules leave nothing of, so that k does not take the row away. A game of which x and k only swapped the
+        kept file is not "not included" (Merkliste 161).
         """
         if not matches_search(result, pattern):
             return False
+        if only_removed:
+            return removes_whole_game(result) or (
+                all(entry.moved for entry in result.keep) and not any(entry.moved for entry in result.marked))
         if self._moved_count([result]) > 0:
             return True
-        if only_removed:
-            return removes_whole_game(result)
         if show_all:
             return True
         return (bool(result.marked) and not removes_whole_game(result)) or has_suspected_save_file(result)
