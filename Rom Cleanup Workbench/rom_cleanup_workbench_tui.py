@@ -708,6 +708,7 @@ class FolderScreen(Screen):
         with Horizontal(id="folder-path-row"):
             yield Static(tr("folder.path"), id="folder-path-label", markup=False)
             yield Input(id="folder-path")
+        yield Static(tr("folder.tui_hint"), id="folder-hint", markup=False)  # above the list, where one begins
         tree = FolderTree("", id="folder-tree")
         tree.show_root = False
         tree.auto_expand = False
@@ -715,7 +716,6 @@ class FolderScreen(Screen):
             tree.LINES = {name: ASCII_TREE_LINES for name in Tree.LINES}
             tree.ICON_NODE, tree.ICON_NODE_EXPANDED = ASCII_TREE_ICONS
         yield tree
-        yield Static(tr("folder.tui_hint"), id="folder-hint", markup=False)
 
     def on_mount(self) -> None:
         tree = self.query_one("#folder-tree", FolderTree)
@@ -2953,7 +2953,7 @@ class WorkbenchApp(App):
     #folder-path:focus { border: none; background: #333333; }
     #folder-tree { height: 1fr; background: #000000; }
     #folder-tree > .tree--cursor { background: #0a4a8a; color: #ffffff; }
-    #folder-hint { height: auto; margin-top: 1; }
+    #folder-hint { height: auto; margin-bottom: 1; }
     SettingsScreen { background: #000000; padding: 1 2; }
     SettingsScreen Button { background: #222222; color: #ffffff; min-width: 10; }
     SettingsScreen Button:focus { background: #0a4a8a; text-style: bold; }
@@ -3134,8 +3134,10 @@ class WorkbenchApp(App):
 
     def __init__(self, analyze, directory: Path | None, scope: str | None = None, config_file=None,
                  settings_path: Path = SETTINGS_PATH, ascii: bool = False, colors16: bool = False,
-                 config_loader=None):
+                 config_loader=None, practice: Path | None = None):
         super().__init__()
+        # --tutorial: the practice folder, Path() while the program has to ask for its place; None without it.
+        self.practice = practice
         self.config_loader = config_loader
         self.collection_root = None  # the roms folder of the collection; None for a folder on its own
         self._overview_rows = None  # (roms folder, rows) of the last overview: kept for the way back (Merkliste 61)
@@ -3211,6 +3213,10 @@ class WorkbenchApp(App):
         self.query_one("#compact", Checkbox).can_focus = False
         self.query_one("#games", GameTable).focus()
         directory = self.directory
+        if directory is None and self.practice is not None:
+            self._set_status(tr("window.choose_folder_status"))
+            self.call_after_refresh(self.ask_practice_place if self.practice == Path() else self.begin_practice)
+            return
         if directory is None and self.config_loader is not None:
             from workbench_db import start_folder
 
@@ -3694,12 +3700,12 @@ class WorkbenchApp(App):
             return
         known = known_repositories(self.settings_path) if self.config_loader is not None else []
         if len(known) < 2:
-            self.push_screen(FolderScreen(self.directory), self.folder_chosen)
+            self.push_screen(FolderScreen(self.directory or self.practice), self.folder_chosen)
             return
 
         def chosen(answer) -> None:
             if answer == "other":
-                self.push_screen(FolderScreen(self.directory), self.folder_chosen)
+                self.push_screen(FolderScreen(self.directory or self.practice), self.folder_chosen)
             elif answer is not None:
                 self.open_folder(Path(answer))
             elif self.review is None and self.collection_root is not None:
@@ -3708,6 +3714,46 @@ class WorkbenchApp(App):
         self.ask("question", tr("repository.switch_title"), tr("repository.switch_question"),
                  (*((repository.name, str(repository.folder)) for repository in known),
                   ("repository.other", "other"), ("settings.cancel", None)), str(known[0].folder), chosen)
+
+    def ask_practice_place(self) -> None:
+        """The first start of the tutorial: where to put the practice collection (Merkliste 159)."""
+        from make_tutorial_collection import place_below
+
+        place = place_below(Path.home())
+
+        def answered(answer) -> None:
+            if answer == "here":
+                self.make_practice(place)
+            elif answer == "elsewhere":
+                self.notify(tr("tutorial.choose"), timeout=6)
+                self.push_screen(FolderScreen(Path.home()), lambda folder: self.ask_practice_place()
+                                 if folder is None else self.make_practice(place_below(folder)))
+            else:
+                self.exit()
+
+        self.ask("question", tr("tutorial.title"), tr("tutorial.question", folder=place),
+                 (("tutorial.here", "here"), ("tutorial.elsewhere", "elsewhere"), ("settings.cancel", None)),
+                 "here", answered)
+
+    def make_practice(self, place: Path) -> None:
+        from make_tutorial_collection import open_practice
+        from rom_cleanup_workbench import tutorial_language
+        from workbench_state import save_practice
+
+        try:
+            self.practice = open_practice(place, tutorial_language(self.config_file.own if self.config_file else None))
+            save_practice(self.settings_path, self.practice)
+        except (OSError, ValueError) as error:
+            self.show_message("error", tr("tutorial.title"), str(error), then=lambda _answer: self.ask_practice_place())
+            return
+        self.begin_practice()
+
+    def begin_practice(self) -> None:
+        """Lesson 1: no game repository yet, so the folder choice opens in the practice folder."""
+        if self.config_file is not None:
+            self.config_file.follow(self.practice)
+        self._set_status(tr("tutorial.begin", folder=self.practice))
+        self.push_screen(FolderScreen(self.practice), self.folder_chosen)
 
     def folder_chosen(self, folder: Path | None) -> None:
         """The analysis starts once a folder is chosen; Cancel leaves everything as it was."""
@@ -3746,6 +3792,8 @@ class WorkbenchApp(App):
                 self.show_message("info", tr("repository.title"), tr("folder.no_collection", folder=folder),
                                   then=lambda _answer: self._open_folder_choice())
                 return
+            if self.config_file is not None:
+                self.config_file.follow(folder)  # the tutorial's settings, or one's own (Merkliste 157)
             # a platform of a collection: the game repository, for the overview
             save_last_collection(self.settings_path, start_folder(folder))
         if self.config_loader is not None and is_collection(folder):
@@ -4723,12 +4771,12 @@ class WorkbenchApp(App):
 
 
 def run_tui(analyze, directory: Path | None, scope: str | None = None, config_file=None,
-            ascii: bool | None = None, config_loader=None) -> int:
+            ascii: bool | None = None, config_loader=None, practice: Path | None = None) -> int:
     """Shows the terminal version and returns the program's exit code.
 
     ascii: True for --ascii; None finds out from the terminal and the locale (wants_ascii).
     """
-    app = WorkbenchApp(analyze, directory, scope, config_file, config_loader=config_loader)
+    app = WorkbenchApp(analyze, directory, scope, config_file, config_loader=config_loader, practice=practice)
     app.ascii = wants_ascii() if ascii is None else ascii
     # The app has already asked the terminal how many colors it has (Rich's detection).
     app.colors16 = wants_16_colors(app.console.color_system)

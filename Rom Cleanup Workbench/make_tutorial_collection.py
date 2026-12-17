@@ -12,22 +12,21 @@
 # You should have received a copy of the GNU General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
-"""Creates the practice collection of the tutorial: a small roms folder of fake ROMs to try everything on.
+"""Creates the practice collection of the tutorial: three small roms folders of fake ROMs to try everything on.
 
     python make_tutorial_collection.py [folder] [--language de] [--replace]
 
-The program makes it itself with --tutorial, also from the Windows and Linux packages (start_tutorial).
+The program makes it itself with --tutorial, also from the Windows and Linux packages.
 
 The folder (default: RCW-Tutorial in your home folder) gets:
-    Game-Repository/       the game repository of the practice collection:
-        Originals/         the collection: nes, famicom, snes, megadrive (only ever read)
-        Database/          the database of the workbench
-    other_roms/            an older scraped collection, included for information and media in lesson 8;
-                           it lies next to the game repository, for an included collection may not lie in it
+    my_roms/               the own collection: nes, famicom, snes, megadrive (only ever read)
+    handheld_roms/         the SD card of a handheld, included whole in lesson 2: FC, SFC, GB
+    old_roms/              an older scraped collection, included for information and media only in lesson 7
     tutorial_config.json   the settings of the tutorial, so that yours stay as they are
-Golden Copy/ and Targets/ appear in the game repository when the tutorial builds the golden copy and exports it.
+The game repository comes in lesson 1, when the first collection is chosen: that is part of the exercise.
 
-The ROMs are a few KB of random bytes: no emulator can start them, and nothing real is at risk.
+The ROMs are a few KB of random bytes: no emulator can start them, and nothing real is at risk. The games are
+made up, and so are their covers: simple drawings the program makes.
 """
 from __future__ import annotations
 
@@ -41,21 +40,41 @@ import zlib
 from pathlib import Path
 
 MARKER = ".rcw-tutorial"  # only a folder with this file is ever replaced
-REPOSITORY = "Game-Repository"  # the game repository inside the practice folder
-ORIGINALS = "Originals"  # the collection inside the game repository
+SETTINGS = "tutorial_config.json"
+FOLDER = "RCW-Tutorial"
+OWN, HANDHELD, OLD = "my_roms", "handheld_roms", "old_roms"
 LANGUAGES = ("en", "de", "it", "es", "fr", "ja")
 
 
-def _png() -> bytes:
-    """A real one-pixel PNG, so that the pictures open in every viewer."""
+def cover(name: str, width: int = 240, height: int = 320) -> bytes:
+    """A drawn cover as a PNG: a sky of stripes, a sun and hills, colored and placed by the game's name."""
+    dice = random.Random(name)
+    sky = dice.sample([(236, 122, 48), (245, 178, 66), (214, 84, 58), (60, 130, 140), (88, 72, 140), (44, 94, 150),
+                       (150, 60, 100), (70, 140, 90)], 4)
+    palette = [(52, 32, 24), (250, 236, 206), *sky, (250, 220, 120), (40, 60, 50)]
+    sun_x, sun_y, radius = dice.randint(70, 170), dice.randint(80, 140), dice.randint(34, 58)
+    peaks = [(dice.randint(0, width), dice.randint(170, 230), dice.uniform(0.5, 1.1)) for _ in range(4)]
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # no filter
+        for x in range(width):
+            if x < 8 or y < 8 or x >= width - 8 or y >= height - 8:
+                color = 0
+            elif x < 14 or y < 14 or x >= width - 14 or y >= height - 14:
+                color = 1
+            elif any(y > top + abs(x - middle) * slope for middle, top, slope in peaks) or y > 270:
+                color = 7 if y < 285 else 0
+            elif (x - sun_x) ** 2 + (y - sun_y) ** 2 < radius ** 2 and not (y > sun_y and (y - sun_y) % 12 < 3):
+                color = 6
+            else:
+                color = 2 + min(3, y * 4 // 280)
+            rows.append(color)
+
     def chunk(kind: bytes, data: bytes) -> bytes:
         return len(data).to_bytes(4, "big") + kind + data + (zlib.crc32(kind + data) & 0xFFFFFFFF).to_bytes(4, "big")
-    header = (1).to_bytes(4, "big") * 2 + bytes([8, 2, 0, 0, 0])
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"\x00\x20\x60\x20"))
-            + chunk(b"IEND", b""))
-
-
-PNG = _png()
+    header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 3, 0, 0, 0])
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"PLTE", bytes(sum(palette, ())))
+            + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
 
 
 def rom(name: str, size_kb: int = 32) -> bytes:
@@ -63,49 +82,97 @@ def rom(name: str, size_kb: int = 32) -> bytes:
     return random.Random(name).randbytes(size_kb * 1024)
 
 
-# The collection. Each line: file name -> the name whose bytes it has (None: its own).
-NES = {
-    "Contra (USA).nes": None,
-    "Contra (Japan).nes": None,
-    "Contra (Europe).nes": None,
-    "Zelda (USA).nes": None,
-    "Zelda (Germany).nes": None,
-    "Mega Man 2 (USA).nes": None,
-    "Mega Man 2 (USA) (Beta).nes": None,
-    "057 Robocop (USA).nes": None,
-    "Tetris (USA).nes": None,
-    "Pac-Man (USA).nes": None,
-    "PacMan (Japan).nes": None,
-    "Gradius (Japan).nes": "nes/Gradius (Japan).nes",
-    "Super Mario Bros. (World).nes": None,
+# The collections: platform folder -> {file name: the name whose bytes it has (None: its own)}.
+MY_ROMS = {
+    "nes": {
+        "Jungle Lynx (USA).nes": None,
+        "Jungle Lynx (Japan).nes": None,
+        "Jungle Lynx (Europe).nes": None,
+        "Lantern Quest (USA).nes": None,
+        "Lantern Quest (Germany).nes": None,
+        "Robo Gardener 2 (USA).nes": None,
+        "Robo Gardener 2 (USA) (Beta).nes": None,
+        "057 Harbor Hound (USA).nes": None,
+        "Brick Bakery (USA).nes": None,
+        "Snack-Rat (USA).nes": None,
+        "SnackRat (Japan).nes": None,
+        "Comet Goose (Japan).nes": None,
+        "Pogo Pelican (World).nes": None,
+    },
+    "famicom": {
+        "Jungle Lynx (Japan).nes": "nes/Jungle Lynx (Japan).nes",  # the same file as in nes
+        "Comet Goose (Japan).nes": None,  # same name, other content: gets [famicom]
+        "Noodle Ninja Nori (Japan).nes": None,
+        "Pogo Pelican 3 (Japan).nes": None,
+    },
+    "snes": {
+        "Cloud Otter World (USA).sfc": None,
+        "Cloud Otter World (Europe).sfc": None,
+        "Cloud Otter World (Japan).sfc": None,
+        "Velvet Racer (USA).sfc": None,
+        "Dojo Badgers II (USA).sfc": None,
+        "Dojo Badgers II (USA) (Hack).sfc": None,
+    },
+    "megadrive": {
+        "Marble Mole (USA, Europe).md": None,
+        "Marble Mole (Japan).md": None,
+        "Midnight Janitors (World).md": None,
+        "Iron Acorn (USA).md": None,
+    },
 }
-FAMICOM = {
-    "Contra (Japan).nes": "nes/Contra (Japan).nes",  # the same file as in nes: deleted when merging
-    "Gradius (Japan).nes": "famicom/Gradius (Japan).nes",  # same name, other content: gets [famicom]
-    "Ganbare Goemon (Japan).nes": None,
-    "Super Mario Bros. 3 (Japan).nes": None,
+HANDHELD_ROMS = {  # folder names of a handheld: FC is nes, SFC is snes
+    "FC": {
+        "Jungle Lynx (USA).nes": "nes/Jungle Lynx (USA).nes",  # there already
+        "Kite Courier (USA).nes": None,
+        "Lantern Quest (Europe).nes": None,
+    },
+    "SFC": {
+        "Velvet Racer (Europe).sfc": None,
+        "Teapot Tactics (USA).sfc": None,
+    },
+    "GB": {
+        "Pocket Beetle (World).gb": None,
+        "Brick Bakery (World).gb": None,
+    },
 }
-SNES = {
-    "Super Mario World (USA).sfc": None,
-    "Super Mario World (Europe).sfc": None,
-    "Super Mario World (Japan).sfc": None,
-    "F-Zero (USA).sfc": None,
-    "Street Fighter II (USA).sfc": None,
-    "Street Fighter II (USA) (Hack).sfc": None,
-}
-MEGADRIVE = {
-    "Sonic the Hedgehog (USA, Europe).md": None,
-    "Sonic the Hedgehog (Japan).md": None,
-    "Streets of Rage (World).md": None,
-    "Golden Axe (USA).md": None,
+# game -> (name, description, rating, year, studio, genre, players)
+INFORMATION = {
+    "Jungle Lynx": ("Two lynxes fight their way through the jungle to the base of an invader.", "0.8", 1988,
+                    "Pinecone Soft", "Shooter", "1-2"),
+    "Lantern Quest": ("A lamplighter searches eight caves for the pieces of a broken lantern.", "0.9", 1987,
+                      "Harbor Lane", "Adventure", "1"),
+    "Kite Courier": ("Deliver the mail by kite before the storm arrives.", "0.7", 1990, "Pinecone Soft", "Action", "1"),
+    "Teapot Tactics": ("Two kitchens fight over the last sugar cube, turn by turn.", "0.85", 1994, "Harbor Lane",
+                       "Strategy", "1-2"),
+    "Velvet Racer": ("Hovering sofas race through the city at night.", "0.7", 1992, "Copper Kettle", "Racing", "1-2"),
+    "Pocket Beetle": ("A beetle digs its way home below the garden.", "0.65", 1991, "Copper Kettle", "Puzzle", "1"),
+    "Brick Bakery": ("Falling loaves must be stacked without a gap.", "0.95", 1989, "Copper Kettle", "Puzzle", "1-2"),
+    "Cloud Otter World": ("An otter jumps from cloud to cloud to free the rain.", "0.95", 1991, "Harbor Lane",
+                          "Platform", "1-2"),
+    "Marble Mole": ("A mole rolls through loops and tunnels to stop a drilling machine.", "0.9", 1991, "Tin Robot",
+                    "Platform", "1"),
+    "Midnight Janitors": ("Three janitors clean up a city full of crooks in one night.", "0.8", 1992, "Tin Robot",
+                          "Beat 'em up", "1-2"),
+    "Iron Acorn": ("A squirrel, an owl and a hedgehog set out to win back the oldest oak.", None, 1989, "Tin Robot",
+                   None, "1-2"),
 }
 
 
-def _write(folder: Path, files: dict) -> None:
-    folder.mkdir(parents=True, exist_ok=True)
-    platform = folder.name
-    for name, source in files.items():
-        (folder / name).write_bytes(rom(source or f"{platform}/{name}"))
+def _write(collection: Path, platforms: dict) -> None:
+    for platform, files in platforms.items():
+        (collection / platform).mkdir(parents=True, exist_ok=True)
+        for name, source in files.items():
+            (collection / platform / name).write_bytes(rom(source or f"{platform}/{name}"))
+
+
+def _game(path: str, title: str, picture: str | None = None, extra: str = "") -> str:
+    """The game's entry of a gamelist.xml with all that INFORMATION knows about it."""
+    desc, rating, year, studio, genre, players = INFORMATION[title]
+    return (f"<game><path>./{path}</path><name>{title}</name><desc>{desc}</desc>"
+            + (f"<rating>{rating}</rating>" if rating else "") + f"<releasedate>{year}0101T000000</releasedate>"
+            f"<developer>{studio}</developer><publisher>{studio}</publisher>"
+            + (f"<genre>{genre}</genre>" if genre else "") + f"<players>{players}</players>"
+            + (f"<image>./{picture}</image>" if picture else "") + extra + "</game>\n")
 
 
 def _gamelist(folder: Path, games: list[str]) -> None:
@@ -117,64 +184,52 @@ def _media(folder: Path, names: list[str]) -> None:
     for name in names:
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(PNG)
+        path.write_bytes(cover(path.name.partition(" (")[0]))  # every picture of a game is the same cover
 
 
 def build(target: Path, language: str) -> None:
-    roms = target / REPOSITORY / ORIGINALS
-    _write(roms / "nes", NES)
-    (roms / "nes" / "Tetris (USA).srm").write_bytes(rom("nes/Tetris (USA).srm", 8))  # a save that stays
-    _media(roms / "nes", ["images/Contra (USA)-image.png", "images/Contra (Japan)-image.png",
-                          "images/Zelda (Germany)-image.png"])
-    _gamelist(roms / "nes", [
-        "<game><path>./Contra (USA).nes</path><name>Contra</name><desc>Two soldiers fight through the jungle "
-        "base of an alien invader.</desc><rating>0.8</rating><releasedate>19880201T000000</releasedate>"
-        "<developer>Konami</developer><publisher>Konami</publisher><genre>Shooter</genre><players>1-2</players>"
-        "<image>./images/Contra (USA)-image.png</image></game>\n",
-        "<game><path>./Contra (Japan).nes</path><name>Contra</name><favorite>true</favorite>"
-        "<playcount>3</playcount><image>./images/Contra (Japan)-image.png</image></game>\n",
-        "<game><path>./Zelda (Germany).nes</path><name>The Legend of Zelda</name>"
-        "<image>./images/Zelda (Germany)-image.png</image></game>\n",
+    own = target / OWN
+    _write(own, MY_ROMS)
+    (own / "nes" / "Brick Bakery (USA).srm").write_bytes(rom("nes/Brick Bakery (USA).srm", 8))  # a save that stays
+    _media(own / "nes", ["images/Jungle Lynx (USA)-image.png", "images/Jungle Lynx (Japan)-image.png",
+                         "images/Lantern Quest (Germany)-image.png"])
+    _gamelist(own / "nes", [
+        _game("Jungle Lynx (USA).nes", "Jungle Lynx", "images/Jungle Lynx (USA)-image.png"),
+        "<game><path>./Jungle Lynx (Japan).nes</path><name>Jungle Lynx</name><favorite>true</favorite>"
+        "<playcount>3</playcount><image>./images/Jungle Lynx (Japan)-image.png</image></game>\n",
+        "<game><path>./Lantern Quest (Germany).nes</path><name>Lantern Quest</name>"
+        "<image>./images/Lantern Quest (Germany)-image.png</image></game>\n",
     ])
-    _write(roms / "famicom", FAMICOM)
-    _write(roms / "snes", SNES)
     # Linked by no gamelist.xml and named a little differently: found by the rules' name comparison.
-    _media(roms / "snes", ["images/F-Zero (USA) (Nintendo)-image.png"])
-    _write(roms / "megadrive", MEGADRIVE)
+    _media(own / "snes", ["images/Velvet Racer (USA) (Copper Kettle)-image.png"])
+
+    # The second collection, with games and information of its own.
+    handheld = target / HANDHELD
+    _write(handheld, HANDHELD_ROMS)
+    for platform, files in HANDHELD_ROMS.items():
+        pictures = {name: f"images/{Path(name).stem}-image.png" for name in files}
+        _media(handheld / platform, list(pictures.values()))
+        _gamelist(handheld / platform, [_game(name, name.partition(" (")[0], picture)
+                                        for name, picture in pictures.items()])
 
     # The donor: an older scraped collection with other folder names (genesis = megadrive).
-    other = target / "other_roms"
-    genesis = other / "genesis"
-    genesis.mkdir(parents=True)
-    (genesis / "Sonic the Hedgehog (USA, Europe).md").write_bytes(rom("megadrive/Sonic the Hedgehog (USA, Europe).md"))
-    (genesis / "Streets of Rage (W) [!].md").write_bytes(rom("megadrive/Streets of Rage (World).md"))
-    _media(genesis, ["images/Sonic the Hedgehog (USA, Europe)-image.png", "images/Streets of Rage (W) [!]-image.png",
-                     "images/Golden Axe (USA) (Sega)-image.png"])
-    _gamelist(genesis, [
-        "<game><path>./Sonic the Hedgehog (USA, Europe).md</path><name>Sonic the Hedgehog</name>"
-        "<desc>A blue hedgehog races through loops to stop Dr. Robotnik.</desc><rating>0.9</rating>"
-        "<releasedate>19910623T000000</releasedate><developer>Sonic Team</developer><publisher>Sega</publisher>"
-        "<genre>Platform</genre><players>1</players><favorite>true</favorite><playtime>5400</playtime>"
-        "<image>./images/Sonic the Hedgehog (USA, Europe)-image.png</image></game>\n",
-        "<game><path>./Streets of Rage (W) [!].md</path><name>Streets of Rage</name>"
-        "<desc>Three former police officers clean up a city run by a crime syndicate.</desc>"
-        "<developer>Sega</developer><genre>Beat 'em up</genre><players>1-2</players>"
-        "<image>./images/Streets of Rage (W) [!]-image.png</image></game>\n",
-        "<game><path>./Golden Axe (USA) (Sega).md</path><name>Golden Axe</name>"
-        "<desc>A barbarian, an amazon and a dwarf set out against Death Adder.</desc><players>1-2</players></game>\n",
-    ])
-    nes = other / "nes"
-    nes.mkdir(parents=True)
-    _gamelist(nes, [
-        "<game><path>./Zelda (USA).nes</path><name>The Legend of Zelda</name><desc>Link searches the eight "
-        "pieces of the Triforce of Wisdom.</desc><developer>Nintendo</developer><genre>Adventure</genre></game>\n",
-    ])
-    (other / "nes" / "Zelda (USA).nes").write_bytes(rom("other/Zelda (USA).nes"))
+    old = target / OLD
+    for platform, names in {"genesis": ("Marble Mole (USA, Europe)", "Midnight Janitors (W) [!]", "Iron Acorn (USA) (Tin Robot)"),
+                            "snes": ("Cloud Otter World (USA)",), "nes": ("Lantern Quest (USA)",)}.items():
+        folder, extension = old / platform, {"genesis": "md", "snes": "sfc", "nes": "nes"}[platform]
+        folder.mkdir(parents=True)
+        _media(folder, [f"images/{name}-image.png" for name in names])
+        _gamelist(folder, [_game(f"{name}.{extension}", name.partition(" (")[0], f"images/{name}-image.png",
+                                 "<favorite>true</favorite><playtime>5400</playtime>" if "Mole" in name else "")
+                           for name in names])
+    (old / "genesis" / "Marble Mole (USA, Europe).md").write_bytes(rom("megadrive/Marble Mole (USA, Europe).md"))
+    (old / "genesis" / "Midnight Janitors (W) [!].md").write_bytes(rom("megadrive/Midnight Janitors (World).md"))
+    (old / "nes" / "Lantern Quest (USA).nes").write_bytes(rom("old/Lantern Quest (USA).nes"))
+    (old / "snes" / "Cloud Otter World (USA).sfc").write_bytes(rom("snes/Cloud Otter World (USA).sfc"))
 
     config = {"region_priority": ["USA", "Europe", "none", "Japan", "Beta"], "delete_tags": [],
               "prefer_zip": False, "prefer_played": False, "language": language}
-    (target / "tutorial_config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
-                                                 encoding="utf-8")
+    (target / SETTINGS).write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (target / MARKER).write_text("Practice collection of the Rom Cleanup Workbench tutorial.\n", encoding="utf-8")
 
 
@@ -187,21 +242,9 @@ def _default_language() -> str:
     return value if value in LANGUAGES else "en"
 
 
-def create(target: Path, language: str) -> Path:
-    """Makes the practice collection in target and its game repository, whose folder it returns."""
-    from workbench_db import create_repository
-
-    build(target, language)
-    repository = target / REPOSITORY
-    create_repository(repository, repository / ORIGINALS)
-    return repository
-
-
 def default_folder() -> Path:
-    """Where --tutorial puts it: C:\\RCW-Tutorial on Windows, as the tutorial shows it, else in the home folder."""
-    if sys.platform == "win32":
-        return Path(os.environ.get("SystemDrive", "C:") + "\\") / "RCW-Tutorial"
-    return Path.home() / "RCW-Tutorial"
+    """The folder --tutorial proposes: RCW-Tutorial in the user's own folder (Merkliste 159)."""
+    return Path.home() / FOLDER
 
 
 def system_language() -> str:
@@ -219,28 +262,70 @@ def system_language() -> str:
     return name[:2].lower() if name[:2].lower() in LANGUAGES else "en"
 
 
-def start_tutorial(folder: Path | None, language: str | None) -> tuple[Path, Path]:
-    """--tutorial: makes the practice collection unless it is there already (then the tutorial goes on where it
-    was left). Returns its game repository and its settings. ValueError with the folder if that holds
-    something else: nothing is changed then."""
-    target = (folder or default_folder()).expanduser().resolve()
-    for attempt in (target, Path.home() / "RCW-Tutorial"):
-        if not (attempt / MARKER).is_file():
-            if attempt.exists() and (not attempt.is_dir() or any(attempt.iterdir())):
-                raise ValueError(str(attempt))
-            try:
-                create(attempt, language or system_language())
-            except PermissionError:  # no new folder allowed on C:\\, say: then in the home folder
-                if folder is not None or attempt != target or attempt.exists():
-                    raise
-                continue
-        return attempt / REPOSITORY, attempt / "tutorial_config.json"
-    raise ValueError(str(target))
+def is_practice(folder: Path) -> bool:
+    """A practice folder of this tutorial; the one of 0.43 and older (a game repository ready made) is none."""
+    return (Path(folder) / MARKER).is_file() and (Path(folder) / OWN).is_dir()
+
+
+def practice_settings(folder: Path | None) -> Path | None:
+    """The tutorial's settings if the folder lies in a practice folder, also in one of 0.43 (Merkliste 157)."""
+    if folder is None:
+        return None
+    for parent in (Path(folder), *Path(folder).parents):
+        if (parent / MARKER).is_file():
+            return parent / SETTINGS if (parent / SETTINGS).is_file() else None
+    return None
+
+
+def place_below(folder: Path) -> Path:
+    """Where the practice collection goes in a folder: RCW-Tutorial in it, with a number where that holds something
+    else (the practice of 0.43, say); a folder chosen with that name, or a practice folder, is taken itself."""
+    folder = Path(folder)
+    if is_practice(folder) or (folder.name.casefold() == FOLDER.casefold() and not any(folder.iterdir())):
+        return folder
+    number, target = 1, folder / FOLDER
+    while target.exists() and not is_practice(target) and (not target.is_dir() or any(target.iterdir())):
+        number += 1
+        target = folder / f"{FOLDER} {number}"
+    return target
+
+
+def find_practice(settings_path: Path) -> Path | None:
+    """The practice folder to go on with: the one remembered, else one in the home folder; None: it has to be made."""
+    from workbench_state import load_practice
+
+    for folder in (load_practice(settings_path), default_folder()):
+        if folder is not None and is_practice(folder):
+            return folder
+    return None
+
+
+def open_practice(folder: Path, language: str | None) -> Path:
+    """The practice folder, made unless it is there already (then the tutorial goes on where it was left).
+    ValueError with the folder if that holds something else: nothing is changed then."""
+    target = Path(folder).expanduser().resolve()
+    if not is_practice(target):
+        if target.exists() and (not target.is_dir() or any(target.iterdir())):
+            raise ValueError(str(target))
+        build(target, language or system_language())
+    return target
+
+
+def practice_repository(practice: Path, known=()) -> Path | None:
+    """The game repository made in lesson 1, None before it: below the practice folder, or one of the known ones
+    (workbench_db.Repository) of a collection there."""
+    from workbench_db import read_repository
+
+    found = [read_repository(child) for child in sorted(practice.iterdir()) if child.is_dir()]
+    for repository in [*(entry for entry in found if entry is not None), *known]:
+        if Path(repository.originals).resolve().is_relative_to(practice):
+            return Path(repository.folder)
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Create the practice collection of the tutorial.")
-    parser.add_argument("folder", type=Path, nargs="?", default=Path.home() / "RCW-Tutorial",
+    parser.add_argument("folder", type=Path, nargs="?", default=default_folder(),
                         help="where to create it (default: RCW-Tutorial in your home folder)")
     parser.add_argument("--language", choices=LANGUAGES, help="language of the tutorial settings "
                         "(default: the language of redundanz_config.json)")
@@ -256,10 +341,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{target} already holds a practice collection. Use --replace to start again.", file=sys.stderr)
             return 1
         shutil.rmtree(target)
-    repository = create(target, args.language or _default_language())
+    build(target, args.language or _default_language())
     print(f"Practice collection created in {target}")
     print("Start the tutorial with:")
-    print(f'  python rom_cleanup_workbench.py "{repository}" --config "{target / "tutorial_config.json"}"')
+    print(f'  python rom_cleanup_workbench.py --tutorial "{target}"')
     return 0
 
 

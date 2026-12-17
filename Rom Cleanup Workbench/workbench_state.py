@@ -63,6 +63,7 @@ SETTINGS_PATH = config_folder() / "rom_cleanup_workbench_settings.json"
 _SCOPE_KEY = "scope"
 _CONFIRMED_KEY = "confirmed_save_files"
 _COLLECTION_KEY = "last_collection"
+_PRACTICE_KEY = "practice_folder"  # where the practice collection of the tutorial lies
 _REPOSITORIES_KEY = "repositories"  # every game repository opened, for the menu of f
 _HIDE_EMPTY_KEY = "hide_empty_folders"
 _LIST_SORT_KEY = "list_sort"
@@ -153,14 +154,41 @@ def folder_line(directory: Path | None, collection_root: Path | None, empty: str
 
 
 def load_last_collection(path: Path) -> Path | None:
-    """The folder opened last (a roms folder or any other); None if there is none or it is gone."""
+    """The folder opened last (a roms folder or any other); None if there is none or it is gone. Never the
+    practice collection of the tutorial: in its place the first game repository of one's own (Merkliste 157)."""
     value = _load_settings(path).get(_COLLECTION_KEY)
     folder = Path(value) if isinstance(value, str) and value else None
-    return folder if folder is not None and folder.is_dir() else None
+    if folder is None or not folder.is_dir():
+        return None
+    if practice_settings_of(folder) is None:
+        return folder
+    return next((Path(repository.folder) for repository in known_repositories(path)
+                 if practice_settings_of(repository.folder) is None), None)
+
+
+def practice_settings_of(folder: Path) -> Path | None:
+    """The settings of the tutorial where folder belongs to its practice collection, else None. The game
+    repository may lie elsewhere: then its collection tells."""
+    from make_tutorial_collection import practice_settings
+    from workbench_db import read_repository
+
+    repository = read_repository(folder)
+    return practice_settings(folder) or (practice_settings(repository.originals) if repository is not None else None)
+
+
+def load_practice(path: Path) -> Path | None:
+    value = _load_settings(path).get(_PRACTICE_KEY)
+    return Path(value) if isinstance(value, str) and value else None
+
+
+def save_practice(path: Path, folder: Path) -> None:
+    _save_settings(path, **{_PRACTICE_KEY: str(folder)})
 
 
 def save_last_collection(path: Path, folder: Path) -> None:
-    values = {_COLLECTION_KEY: str(folder)}
+    """Remembers the folder for the next start, and a game repository for the menu of f. The practice collection
+    only gets into the menu: the normal start opens one's own (Merkliste 157)."""
+    values = {_COLLECTION_KEY: str(folder)} if practice_settings_of(folder) is None else {}
     from workbench_db import is_repository
 
     if is_repository(folder):
