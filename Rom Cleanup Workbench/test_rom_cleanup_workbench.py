@@ -10968,17 +10968,17 @@ class TutorialCollectionTests(unittest.TestCase):
                          ["handheld_roms", "my_roms", "old_roms", "tutorial_config.json"])
         config = self.config()
         roms = self.roms
-        self.repository()  # chapter 1
-        with workbench_db.Collection(roms) as collection:  # chapter 2: Collections... > Add, whole
+        self.repository()  # section 1
+        with workbench_db.Collection(roms) as collection:  # section 2: Collections... > Add, whole
             collection.add_source("handheld_roms", self.target / "handheld_roms")
-        workbench_db.scan_all(roms, config=config)  # chapter 3
+        workbench_db.scan_all(roms, config=config)  # section 3
         rows = {row.folder: row for row in workbench_db.overview(roms, config)}
         self.assertEqual({folder: (row.files, row.games, row.marked, row.merged_into) for folder, row in rows.items()}, {
             "famicom": (4, None, None, "nes"), "megadrive": (4, 3, 1, None), "nes": (21, 11, 9, None),
             "snes": (8, 4, 4, None), "+handheld_roms|FC": (3, None, None, "nes"),
             "+handheld_roms|GB": (2, 2, 0, None), "+handheld_roms|SFC": (2, None, None, "snes")})
 
-        marked, results = self.marked("nes", config)  # chapter 4
+        marked, results = self.marked("nes", config)  # section 4
         self.assertEqual({result.title for result in results if result.problems}, {"Comet Goose", "Snack-Rat"})
         self.assertEqual([entry.path.parent.name for result in results if result.title == "Comet Goose"
                           for entry in result.marked], ["famicom"])
@@ -10996,7 +10996,7 @@ class TutorialCollectionTests(unittest.TestCase):
 
         translations.set_language("de")  # the numbers as the German tutorial quotes them
         self.addCleanup(translations.set_language, "en")
-        _marked, results = self.marked("nes", config)  # chapter 5: one game kept by hand, one discarded
+        _marked, results = self.marked("nes", config)  # section 5: one game kept by hand, one discarded
         review = rf.Review(results, config, collection_root=roms, directory=roms / "nes")
         for result in results:
             for entry in [*result.keep, *result.marked]:
@@ -11004,11 +11004,11 @@ class TutorialCollectionTests(unittest.TestCase):
                     review.promote(result, entry)
                 elif entry.path.name == "Pogo Pelican 3 (Japan).nes":
                     review.demote(result, entry)
-        plan = workbench_golden.golden_plan(roms, config)  # chapter 6
+        plan = workbench_golden.golden_plan(roms, config)  # section 6
         self.assertIn("33 Datei(en) zu schreiben", plan.message())
         self.assertFalse(workbench_golden.run_golden(plan).errors)
         self.assertTrue((self.target / "Game-Repository" / "Golden Copy" / "nes" / "Harbor Hound (USA).nes").is_file())
-        with workbench_db.Collection(roms) as collection:  # chapter 7: information and media only
+        with workbench_db.Collection(roms) as collection:  # section 7: information and media only
             collection.add_source("old_roms", self.target / "old_roms", workbench_db.METADATA)
         plan = workbench_golden.golden_plan(roms, config, scan=True)
         message = plan.message()
@@ -11045,7 +11045,7 @@ class TutorialCollectionTests(unittest.TestCase):
 
 
 class TutorialStartWindowTests(OverviewWindowBase):
-    """The first start of the tutorial: the place, then the folder choice of chapter 1."""
+    """The first start of the tutorial: the place, then the folder choice of section 1."""
 
     def practice_window(self, practice):
         window = self.make_window(None, self.roms.parent / "settings.json")
