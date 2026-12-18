@@ -16,7 +16,7 @@ Turns one or several unsorted or partly overlapping ROM collections into one cle
 
 - **Repositories:** You begin with your collections, for example one of your own, the card of a device and a ROM pack. They are often unsorted and hold many games several times. You include them; the program only reads them and changes nothing in them.
 - **Collections View:** Here you see all collections in one view, ordered by platform. Your rules decide which version of a game stays, for example USA before Japan, and you can change every decision by hand. Up to here everything is only a plan.
-- **Golden copy:** `F12` builds the one clean collection from the plan, as a copy of its own in the game repository: without the discarded duplicates, with uniform names, game information and media. Missing pictures and descriptions are added here with a scraper.
+- **Golden copy:** `F12` builds the one clean collection from the plan, as a copy of its own in the game repository: without the discarded duplicates, with uniform names, game information and media. Missing pictures and descriptions are fetched here from [ScreenScraper.fr](https://www.screenscraper.fr), the only source supported at present, or added with a dedicated scraper of your own that you point at the golden copy.
 - **Target platforms:** The export (`b`) makes a version of its own from the golden copy for each device, with the folder names and media the device expects. If you like, a target profile chooses what goes along, for example only certain platforms, genres or a maximum size.
 
 If another collection comes along later, you go the same way again: include, check, `F12`, export. Golden copy and export then only copy what is new or has changed.
