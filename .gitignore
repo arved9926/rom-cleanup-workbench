@@ -15,6 +15,10 @@ __pycache__/
 # Per-user state: the chosen view and the confirmed save files with their paths on this computer.
 rom_cleanup_workbench_settings.json
 
+# The user's account at ScreenScraper, and any file with the program's own access to it.
+rom_cleanup_workbench_screenscraper.json*
+screenscraper*.txt
+
 # Lock files of Word and LibreOffice while a document is open
 ~$*
 .~lock.*

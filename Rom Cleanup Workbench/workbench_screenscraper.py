@@ -193,7 +193,7 @@ class Client:
     """
 
     def __init__(self, developer: Login, user: Login, url: str = API_URL, stop: threading.Event | None = None,
-                 clock=time.monotonic, wait=None):
+                 clock=time.monotonic, wait=None, timeout: float = TIMEOUT):
         parts = urllib.parse.urlsplit(url)
         if parts.scheme != "https" and parts.hostname != "127.0.0.1":  # the tests' own server
             raise ValueError("ScreenScraper is only asked over https")
@@ -201,6 +201,7 @@ class Client:
         self._developer, self._user, self._url = developer, user, url
         self._stop = stop or threading.Event()
         self._clock, self._wait = clock, wait or self._stop.wait
+        self._timeout = timeout
         self._sent: deque[float] = deque()  # when the requests of the last minute went out
         self._final: ScreenScraperError | None = None
         self._lock = threading.RLock()
@@ -363,7 +364,7 @@ class Client:
         self.limits.today += 1
         # "from None" and no text of the original error: it may name the address with the passwords
         try:
-            with self._opener.open(request, timeout=TIMEOUT) as reply:
+            with self._opener.open(request, timeout=self._timeout) as reply:
                 return read(reply)
         except _DiskError as error:
             raise error.__cause__ from None
@@ -478,6 +479,15 @@ class AnswerStore:
         data BLOB,
         PRIMARY KEY (sha256, system)
     );
+    -- the checksum of a file where the scan has none (a ZIP itself, most plain files), good while size and time stay
+    CREATE TABLE IF NOT EXISTS scraper_files (
+        folder TEXT NOT NULL,
+        rom TEXT NOT NULL,
+        size INTEGER,
+        mtime_ns INTEGER,
+        sha256 TEXT NOT NULL,
+        PRIMARY KEY (folder, rom)
+    );
     """
 
     def __init__(self, collection):
@@ -495,6 +505,16 @@ class AnswerStore:
             self._db.execute("INSERT OR REPLACE INTO scraper_checksums (sha256, crc, md5, sha1, size) "
                              "VALUES (?, ?, ?, ?, ?)",
                              (checksums.sha256, checksums.crc, checksums.md5, checksums.sha1, checksums.size))
+
+    def file_checksum(self, folder: str, rom: str, size: int | None, mtime_ns: int | None) -> str | None:
+        row = self._db.execute("SELECT sha256 FROM scraper_files WHERE folder = ? AND rom = ? AND size = ? "
+                               "AND mtime_ns = ?", (folder, rom, size, mtime_ns)).fetchone()
+        return row[0] if row else None
+
+    def save_file_checksum(self, folder: str, rom: str, size: int | None, mtime_ns: int | None, sha256: str) -> None:
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO scraper_files (folder, rom, size, mtime_ns, sha256) "
+                             "VALUES (?, ?, ?, ?, ?)", (folder, rom, size, mtime_ns, sha256))
 
     def answer(self, sha256: str, system: int, now: datetime | None = None) -> Answer | None:
         """The kept answer; None if there is none, or "not known" is so old that it is worth asking again."""
