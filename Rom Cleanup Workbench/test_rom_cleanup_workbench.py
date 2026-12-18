@@ -17481,6 +17481,141 @@ class ScrapeRunTests(ScrapeRunBase):
                 self.assertTrue(self.run.error_text(kind))
 
 
+class ScrapeSearchTests(ScrapeRunBase):
+    """Merkliste 163, step 5: a game searched by its name, and discarding everything from ScreenScraper."""
+
+    def one(self, folder="nes", rom="Title (USA).nes", **values):
+        return self.run.one_game(self.roms, folder, rom, values.get("wanted", self.wanted), ["en"], self.config)
+
+    def found(self, *games):
+        return {"ssuser": dict(self.USER), "jeux": list(games)}
+
+    def entry(self, number, name, maker="Maker", **values):
+        return {"id": str(number), "noms": [{"region": "us", "text": name}, {"region": "jp", "text": "J"}],
+                "editeur": {"id": "1", "text": maker}, "dates": [{"region": "us", "text": "1990"}],
+                "medias": [{"type": "box-2D", "region": "us", "url": self.MEDIUM.replace("jeuid=7", f"jeuid={number}")}],
+                **values}
+
+    def media_files(self):
+        return sorted(path.name for path in (self.repository.folder / "Donor Media").rglob("*") if path.is_file())
+
+    def test_the_text_to_search_for(self):
+        for rom, text in (("011 Mario Bros.nes", "Mario Bros"), ("1942 (USA).nes", "1942"),
+                          ("sub/Dr. Mario (W) (V1.1).gb", "Dr. Mario"), ("10 Yard Fight.nes", "10 Yard Fight"),
+                          ("007.nes", "007")):
+            self.assertEqual(self.run.search_text(self.one(rom=rom)), text)
+        self.assertEqual(self.run.search_text(self.one("mame", "005 x.zip")), "005 x")
+
+    def test_the_games_found_and_what_they_would_fill(self):
+        self.replies = [(200, self.found(self.entry(7, "Title &amp; Co", synopsis=[{"langue": "en", "text": "About"}]),
+                                         self.entry(8, "Demo", notgame="true"), self.entry(9, "ZZZ(notgame):x"),
+                                         self.entry(10, "Bare", editeur=None, medias=[])))]
+        one = self.one()
+        self.assertEqual((one.gaps, one.taken), (["publisher", "boxart"], set()))
+        hits = self.run.search_games(self.client(), one, " title ")
+        self.assertEqual([(hit.game, hit.name, hit.year, hit.publisher, hit.about) for hit in hits],
+                         [(7, "Title & Co", "1990", "Maker", "About"), (10, "Bare", "1990", "", "")])
+        self.assertEqual((list(hits[0].gift.values), list(hits[0].gift.media), hits[0].replaces),
+                         (["publisher"], ["boxart"], False))
+        self.assertFalse(hits[1].gift.values or hits[1].gift.media)
+        page, values = self.requests[0]
+        self.assertEqual((page, values["recherche"], values["systemeid"]), ("jeuRecherche.php", "title", "3"))
+
+    def test_the_game_picked_fills_and_is_remembered(self):
+        self.write_zip("nes", "Zipped (USA).zip", {"z.nes": b"z"})
+        import workbench_db
+
+        workbench_db.scan_all(self.roms, config=self.config)
+        self.replies = [(200, self.found(self.entry(7, "Other name"))), (200, self.PNG)]
+        client = self.client()
+        one = self.one(rom="Zipped (USA).zip")
+        hit = self.run.search_games(client, one, "x")[0]
+        gift = self.run.take_hit(client, one, hit)
+        self.assertEqual((gift.values, sorted(gift.media)), ({"publisher": "Maker"}, ["boxart", "image"]))
+        info = self.info("nes", "Zipped (USA).zip")
+        self.assertEqual((info["publisher"], info["donor"]["publisher"]), ("Maker", "ScreenScraper/3/7"))
+        self.assertNotIn("Zipped (USA).zip", [job.rom for job in self.plan().jobs])
+        asked = len(self.requests)  # what is chosen later comes from the answer that was picked
+        job = next(job for job in self.plan(wanted={"release_date"}).jobs if job.rom == "Zipped (USA).zip")
+        self.assertEqual((job.requests, job.gaps, len(self.requests)), (0, ["release_date"], asked))
+
+    def test_another_game_replaces_the_first_and_the_same_one_adds(self):
+        self.replies = [(200, self.found(self.entry(7, "Wrong", "Wrong maker"), self.entry(8, "Right", "Right maker"))),
+                        (200, self.PNG)]
+        client = self.client()
+        one = self.one()
+        wrong = self.run.search_games(client, one, "x")[0]
+        self.run.take_hit(client, one, wrong)
+        self.assertEqual(self.media_files(), ["7-box-2D-us.png"])
+        one = self.one(wanted={"publisher", "boxart", "release_date"})
+        self.assertEqual((one.taken, one.gaps), ({(3, 7)}, ["publisher", "release_date", "boxart"]))
+        self.replies = [(200, self.found(self.entry(7, "Wrong", "Wrong maker"), self.entry(8, "Right", "Right maker"))),
+                        (200, self.PNG)]
+        same, right = self.run.search_games(client, one, "x")
+        self.assertEqual((list(same.gift.values), list(same.gift.media), same.replaces), (["release_date"], [], False))
+        self.assertEqual((list(right.gift.values), right.replaces), (["publisher", "release_date"], True))
+        self.run.take_hit(client, one, right)
+        info = self.info("nes", "Title (USA).nes")
+        self.assertEqual((info["publisher"], set(info["donor"].values())), ("Right maker", {"ScreenScraper/3/8"}))
+        self.assertEqual(self.media_files(), ["8-box-2D-us.png"])  # the wrong picture is gone
+
+    def test_a_failed_download_keeps_what_was_there(self):
+        self.replies = [(200, self.found(self.entry(7, "Wrong"), self.entry(8, "Right"))), (200, self.PNG)]
+        client = self.client()
+        one = self.one()
+        self.run.take_hit(client, one, self.run.search_games(client, one, "x")[0])
+        self.replies = [(200, self.found(self.entry(8, "Right"))), (430, b"quota")]
+        one = self.one()
+        hit = self.run.search_games(client, one, "x")[0]
+        self.assertEqual(self.failure(lambda: self.run.take_hit(client, one, hit)), self.ss.DAY_USED)
+        self.assertEqual(self.info("nes", "Title (USA).nes")["donor"]["publisher"], "ScreenScraper/3/7")
+        self.assertEqual(self.media_files(), ["7-box-2D-us.png"])
+
+    def test_edited_fields_and_other_collections_stay(self):
+        collection = self.open()
+        with collection._db:
+            collection.enrich("nes", "Title (USA).nes", {"publisher": "Theirs"}, None, [("boxart", "media/a.png")],
+                              "Other/x")
+        one = self.one()
+        self.assertEqual((one.gaps, one.taken), ([], set()))
+        self.open().save_edits("snes", "Game (USA).sfc", {"publisher": "Mine"})
+        self.assertEqual(self.one("snes", "Game (USA).sfc").gaps, ["boxart"])
+
+    def test_discarding_everything_also_frees_files_that_are_no_game(self):
+        import workbench_db
+        import workbench_golden
+
+        collection = self.open()
+        with collection._db:
+            collection.enrich("snes", "Game (USA).sfc", {"players": "2"}, None, [], "Other/x")
+        self.replies = [(200, self.game(b"usa", notgame="true", noms=[{"region": "ss", "text": "ZZZ(notgame):#NONGAME"}])),
+                        (200, self.full(b"g")), (200, self.PNG), (404, self.UNKNOWN)]
+        self.run.run_scrape(self.plan(), self.client(), self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        golden = self.repository.folder / "Golden Copy" / "snes"
+        self.assertEqual(len(list((golden / "Media").glob("*.png"))), 1)
+        self.assertEqual(self.run.scraped_games(self.roms), [("nes", "Title (USA).nes"), ("snes", "Game (USA).sfc")])
+        self.run.discard_scraped(self.roms)
+        self.assertEqual(self.run.scraped_games(self.roms), [])
+        self.assertFalse((self.repository.folder / "Donor Media" / "ScreenScraper").exists())
+        info = self.info("snes", "Game (USA).sfc")
+        self.assertEqual((info["publisher"], info["media"], info["players"]), (None, {}, "2"))
+        rows = {row.folder: row.golden for row in workbench_db.overview(self.roms, self.config)}
+        self.assertEqual((rows["nes"], rows["snes"]), ("outdated", "outdated"))
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(list(golden.rglob("*.png")), [])
+        self.assertNotIn("Maker", (golden / "gamelist.xml").read_text(encoding="utf-8"))
+        self.assertTrue((self.repository.folder / "Golden Copy" / "nes" / "Title (USA).nes").exists())
+
+    def test_media_alone_are_found_and_discarded(self):
+        self.replies = [(200, self.full(b"g")), (200, self.PNG)]
+        self.run.run_scrape(self.plan(only="snes", wanted={"boxart"}), self.client(), self.config)
+        self.assertEqual(self.run.scraped_games(self.roms), [("snes", "Game (USA).sfc")])
+        self.assertEqual(self.one("snes", "Game (USA).sfc").taken, {(4, 7)})
+        self.run.discard_scraped(self.roms)
+        self.assertEqual(self.info("snes", "Game (USA).sfc")["media"], {})
+
+
 class ScrapeWindowTests(ScrapeRunBase, OverviewWindowBase):
     """Scrape... on the golden copy's page and ScreenScraper... in the settings."""
 
@@ -17677,3 +17812,156 @@ class ScrapeWindowTests(ScrapeRunBase, OverviewWindowBase):
         self.assertFalse(window.open_screenscraper())
         self.assertTrue(self.locked)
         self.assertIsNotNone(window.settings_panel)  # Esc only leaves the account
+
+    # a game by its name, and discarding (step 5)
+
+    def entry(self, number, name, maker):
+        return {"id": str(number), "noms": [{"region": "us", "text": name}], "editeur": {"id": "1", "text": maker},
+                "synopsis": [{"langue": "en", "text": f"About {name}"}],
+                "medias": [{"type": "box-2D", "region": "us", "url": self.MEDIUM.replace("jeuid=7", f"jeuid={number}")}]}
+
+    def searching(self, window, work):
+        """Calls work(panel) as soon as the panel has its first hits; then the search ends with Esc, if it has not."""
+        import rom_cleanup_workbench_window as window_module
+
+        panels = []
+        real = window_module.ScreenScraperSearch
+
+        def make(*args):
+            panels.append(real(*args))
+            window.root.after(10, wait)
+            return panels[-1]
+
+        def wait():
+            if window._waiting or not panels[-1].result.cget("text"):
+                window.root.after(20, wait)
+                return
+            work(panels[-1])
+            if panels[-1].answer.get() == -1:
+                window._on_escape()
+
+        with mock.patch.object(window_module, "ScreenScraperSearch", make):
+            window.search_game()
+        self.assertEqual(window._questions, [])
+        return panels
+
+    def test_a_game_of_the_golden_copy_searched_by_name(self):
+        window = self.page()
+        window.open_golden_view("snes", "current")
+        window.info_panel.open()
+        view = window.info_panel
+        self.assertEqual((view.kind, view.search_button.cget("text")), ("golden_game", "Search ScreenScraper..."))
+        self.replies = [(200, {"ssuser": dict(self.USER), "jeux": [self.entry(8, "First", "A"),
+                                                                   self.entry(9, "Second", "B")]}), (200, self.PNG)]
+        seen = []
+
+        def work(panel):
+            seen.append((panel.text.get(), panel.result.cget("text"), panel.tree.selection(),
+                         panel.take_button.instate(["!disabled"])))
+            panel.tree.selection_set("1")
+            window.root.update()
+            seen.append(panel.details.get("1.0", "end"))
+            panel.take()
+
+        self.searching(window, work)
+        self.assertEqual(seen[0], ("Game", "Games found: 2", ("0",), True))
+        self.assertIn("Fills: Publisher, Box art", seen[1])
+        self.assertIn("About Second", seen[1])
+        self.assertEqual(self.info("snes", "Game (USA).sfc")["publisher"], "B")
+        self.assertEqual(window.info_panel.kind, "golden_game")
+        self.assertIn("Publisher: B", window.info_panel.plain_text())
+        self.assertIn("From ScreenScraper: Publisher, Box art", window.status.get())
+        window.close_info()
+        window.close_info()
+        self.assertEqual((window.golden_panel.rows["snes"].state, window.golden_panel.rows["nes"].state),
+                         ("outdated", "current"))
+
+    def test_a_game_of_the_list_searched_by_name(self):
+        window = self.page()
+        window.close_golden()
+        window.overview_panel.select("snes")
+        window.overview_panel.open()
+        self.until(window, lambda: window.review is not None and window._files)
+        row = next(row for row, (_result, entry) in window._files.items() if entry.path.name == "Game (USA).sfc")
+        window.tree.selection_set(row)
+        window.tree.focus(row)
+        window.open_info("game")
+        self.replies = [(200, {"ssuser": dict(self.USER), "jeux": [{}]}),
+                        (200, {"ssuser": dict(self.USER), "jeux": [self.entry(8, "First", "A")]}), (200, self.PNG)]
+
+        def work(panel):
+            self.assertIn("Nothing found", panel.result.cget("text"))
+            self.assertTrue(panel.take_button.instate(["disabled"]))
+            panel.text.set("First")
+            panel.search()
+            panel.take()
+
+        self.searching(window, work)
+        self.assertEqual(window.info_panel.kind, "game")
+        text = window.info_panel.plain_text()
+        self.assertIn("Publisher: A  \u21d0", text)
+        self.assertIn("ScreenScraper/4/8", text)
+
+    def until(self, window, done):
+        deadline = time.monotonic() + 20
+        while not done() and time.monotonic() < deadline:
+            window.root.update()
+            time.sleep(0.01)
+        self.assertTrue(done())
+
+    def test_an_error_stays_in_the_search_and_esc_changes_nothing(self):
+        window = self.page()
+        window.open_golden_view("snes", "current")
+        window.info_panel.open()
+        view = window.info_panel
+        self.replies = [(430, b"quota")]
+        seen = []
+        self.searching(window, lambda panel: seen.append(panel.result.cget("text")))
+        self.assertIn("used up", seen[0])
+        self.assertIs(window.info_panel, view)
+        self.assertIsNone(self.info("snes", "Game (USA).sfc")["publisher"])
+
+    def test_a_complete_game_is_not_searched(self):
+        window = self.page()
+        self.run.save_choice(self.settings, [], None)
+        window.open_golden_view("snes", "current")
+        window.info_panel.open()
+        messages = []
+        with mock.patch.object(window, "ask", lambda _kind, _title, message, *_rest: messages.append(message)):
+            window.search_game()
+        self.assertIn("lacks nothing", messages[0])
+        self.assertEqual(window._questions, [])
+
+    def test_discarding_from_the_settings(self):
+        window = self.page()
+        self.replies = [(200, self.full(b"g")), (200, self.PNG)]
+        self.run.run_scrape(self.plan(only="snes"), self.client(), self.config)
+        seen = []
+
+        def look():
+            frame, _answer, *_rest = window._questions[-1]
+            panel = panels[-1]
+            with mock.patch.object(window, "ask", return_value=False):
+                panel.discard()
+            seen.append(self.info("snes", "Game (USA).sfc")["publisher"])
+            with mock.patch.object(window, "ask", return_value=True) as ask:
+                panel.discard()
+            seen.append(ask.call_args.args[2])
+            seen.append(panel.discarded.cget("text"))
+            panel.discard()
+            seen.append(panel.discarded.cget("text"))
+            window._on_escape()
+
+        import rom_cleanup_workbench_window as window_module
+
+        panels, real = [], window_module.ScreenScraperPanel
+        with mock.patch.object(window_module, "ScreenScraperPanel",
+                               lambda *args: panels.append(real(*args)) or panels[-1]):
+            window.root.after(10, look)
+            window.open_screenscraper()
+        self.assertEqual(seen[0], "Maker")
+        self.assertIn("ScreenScraper: 1.", seen[1])
+        self.assertIn("Games cleared: 1", seen[2])
+        self.assertIn("No game has", seen[3])
+        self.assertIsNone(self.info("snes", "Game (USA).sfc")["publisher"])
+        self.assertEqual(window.golden_panel.rows["snes"].state, "outdated")  # its entry stays, empty

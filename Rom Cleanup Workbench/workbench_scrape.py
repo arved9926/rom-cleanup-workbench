@@ -301,9 +301,10 @@ def media_folder(collection) -> Path:
 
 
 def fill(client: Client, collection, folder: str, rom: str, answer: Answer, system: int, config, languages,
-         wanted=DEFAULT_WANTED, info: dict | None = None) -> Gift:
+         wanted=DEFAULT_WANTED, info: dict | None = None, before_writing=None) -> Gift:
     """Fills the gaps of a game from a fitting answer: loads the media, then writes the database at once.
 
+    before_writing(): called once everything is loaded and there is something to write.
     info: the game's entry, if the caller has read it. Returns what was filled, media as category -> path.
     Whatever is raised (the day used up, stopped), the game is then unchanged; media loaded before stay
     and are not loaded again.
@@ -324,6 +325,8 @@ def fill(client: Client, collection, folder: str, rom: str, answer: Answer, syst
     gift.media = loaded
     if gift.values or loaded:
         paths = [(category, path.as_posix()) for category, path in loaded.items()]
+        if before_writing is not None:
+            before_writing()
         with collection._db:
             collection.enrich(folder, rom, gift.values, None, paths, f"{SOURCE}/{system}/{answer.game}", DONOR)
             # kept in the repository from the start: discarding then removes the files too

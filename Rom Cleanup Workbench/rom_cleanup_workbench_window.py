@@ -27,7 +27,7 @@ import queue
 import threading
 import time
 import tkinter as tk
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tkinter import font as tkfont
 from tkinter import messagebox as _system_messagebox
 from tkinter import ttk
@@ -683,6 +683,11 @@ class ScreenScraperPanel:
         self.language = tk.StringVar(frame, next(name for name, code in self.languages.items() if code == language))
         box = ttk.Combobox(inner, textvariable=self.language, values=list(self.languages), state="readonly", width=24)
         box.grid(column=0, sticky="w", pady=(0, 8))
+        self.discarded = None
+        if window.collection_root is not None:
+            text(tr("scrape.discard.heading"), (20, 8), font=window.bold_font)
+            ttk.Button(inner, text=tr("scrape.discard.button"), command=self.discard).grid(column=0, sticky="w")
+            self.discarded = text("", (8, 8))
         for widget in (*fields, box):  # an x typed here is a letter, not a key of the list
             widget.bindtags((str(widget), widget.winfo_class(), "all"))
             widget.bind("<Escape>", lambda _event: self.answer.set(0) or "break")
@@ -721,6 +726,9 @@ class ScreenScraperPanel:
             lines.append(tr("scrape.free", free=_count(free_today(limits)), limit=_count(limits.per_day)))
         self._show(" ".join(lines), True)
 
+    def discard(self) -> None:
+        self.discarded.configure(text=self.window.discard_scraped() or "", foreground=_KEEP_TEXT)
+
     def _show(self, text: str, good: bool) -> None:
         self.result.configure(text=text, foreground=_KEEP_TEXT if good else _CHANGED_TEXT)
 
@@ -738,6 +746,163 @@ class ScreenScraperPanel:
         except OSError as error:
             self._show(str(error), False)
             return
+        self.answer.set(1)
+
+
+class ScreenScraperSearch:
+    """Games of ScreenScraper by name, to pick the right one for a game (Merkliste 163). Lies on top of the game's
+    view like a question; answer 1: something was filled (gift)."""
+
+    _COLUMNS = ("year", "publisher", "players")
+
+    def __init__(self, window: "ReviewWindow", client, one, stop: threading.Event):
+        from workbench_scrape_run import search_text, shown_name
+
+        self.window, self.client, self.one, self.stop = window, client, one, stop
+        self.gift, self.hits = None, []
+        self.answer = tk.IntVar(window.root, -1)
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(4, weight=3)
+        frame.rowconfigure(5, weight=2)
+        heading = ttk.Frame(frame)
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        ttk.Button(heading, text=tr("settings.cancel"), command=lambda: self.answer.set(0)).pack(side="right")
+        self.take_button = ttk.Button(heading, text=tr("scrape.search.take"), command=self.take)
+        self.take_button.pack(side="right", padx=8)
+        ttk.Label(heading, text=tr("scrape.search.title", name=PurePosixPath(one.rom).name),
+                  font=window.bold_font).pack(side="left")
+        lacks = tr("scrape.search.lacks", names=", ".join(map(shown_name, one.gaps)))
+        ttk.Label(frame, text=lacks, foreground=_LIGHT_GRAY).grid(row=1, column=0, columnspan=2, sticky="w")
+        row = ttk.Frame(frame)
+        row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 4))
+        self.text = tk.StringVar(frame, search_text(one))
+        field = self.first = ttk.Entry(row, textvariable=self.text, width=48)
+        field.pack(side="left")
+        self.search_button = ttk.Button(row, text=tr("scrape.search.search"), command=self.search)
+        self.search_button.pack(side="left", padx=8)
+        self.result = ttk.Label(frame, text="")
+        self.result.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 8))
+        tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse", height=6)
+        tree.heading("#0", text=tr("game.field.name"), anchor="w")
+        for column, key in zip(self._COLUMNS, ("scrape.search.year", "game.field.publisher", "game.field.players")):
+            tree.heading(column, text=tr(key), anchor="w")
+        font = tkfont.nametofont("TkDefaultFont")
+        tree.column("#0", width=font.measure("M" * 30), stretch=True)
+        for column, sample in (("year", "19990"), ("publisher", "M" * 18), ("players", "M" * 8)):
+            tree.column(column, width=max(font.measure(sample), font.measure(tree.heading(column, "text"))) + 24,
+                        stretch=False)
+        tree.grid(row=4, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=4, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+        details = self.details = tk.Text(frame, wrap="word", background=_BLACK, foreground=_WHITE, borderwidth=0,
+                                         highlightthickness=0, padx=8, pady=8, height=6, cursor="arrow", font=font)
+        details.tag_configure("label", font=window.bold_font)
+        details.tag_configure("note", foreground=_CHANGED_TEXT)
+        details.configure(state="disabled")
+        details.grid(row=5, column=0, sticky="nsew", pady=(8, 0))
+        bar = ttk.Scrollbar(frame, orient="vertical", command=details.yview)
+        bar.grid(row=5, column=1, sticky="ns", pady=(8, 0))
+        details.configure(yscrollcommand=bar.set)
+        tree.bind("<<TreeviewSelect>>", lambda _event: self._show_details())
+        tree.bind("<Return>", lambda _event: self.take() or "break")
+        tree.bind("<Double-Button-1>", lambda event: self.take() or "break" if tree.identify_row(event.y) else None)
+        tree.bindtags((str(tree), "Treeview", "all"))  # x and k are no keys of the list here
+        details.bindtags((str(details), "Text", "all"))
+        field.bindtags((str(field), field.winfo_class(), "all"))
+        field.bind("<Return>", lambda _event: self.search() or "break")
+        for widget in (field, tree, details):
+            widget.bind("<Escape>", lambda _event: self.answer.set(0) or "break")
+            window.bind_zoom(widget)
+        self._show_details()
+
+    def _hit(self):
+        chosen = self.tree.selection()
+        return self.hits[int(chosen[0])] if chosen else None
+
+    def _show(self, text: str, good: bool = True) -> None:
+        self.result.configure(text=text, foreground=_WHITE if good else _CHANGED_TEXT)
+
+    def _ask(self, text: str, work):
+        """work() while the window only shows text; None if Esc stopped it or it failed (then that is shown)."""
+        from workbench_scrape_run import error_text
+        from workbench_screenscraper import ScreenScraperError, Stopped
+
+        shield = self.window._shield
+        self.stop.clear()
+        self._show(text)
+        self.window.root.update_idletasks()
+        shield.bind("<Escape>", lambda _event: self.stop.set())
+        try:
+            return self.window._wait_for(work)
+        except Stopped:
+            self._show(tr("scrape.search.stopped"), False)
+        except ScreenScraperError as error:
+            self._show(error_text(error.kind), False)
+        except (OSError, ValueError) as error:
+            self._show(str(error), False)
+        finally:
+            shield.unbind("<Escape>")
+            self.stop.clear()
+        return None
+
+    def search(self) -> None:
+        from workbench_scrape_run import search_games
+
+        text = self.text.get().strip()
+        if not text:
+            return
+        hits = self._ask(tr("scrape.search.running"), lambda: search_games(self.client, self.one, text))
+        if hits is None:
+            return
+        self.hits = hits
+        self.tree.delete(*self.tree.get_children())
+        for number, hit in enumerate(hits):
+            self.tree.insert("", "end", str(number), text=hit.name, values=(hit.year, hit.publisher, hit.players))
+        if hits:
+            self._show(tr("scrape.search.found", count=len(hits)))
+            self.tree.selection_set("0")
+            self.tree.focus("0")
+            self.tree.focus_set()
+        else:
+            self._show(tr("scrape.search.none"), False)
+            self.first.focus_set()
+        self._show_details()
+
+    def _show_details(self) -> None:
+        from workbench_scrape_run import shown_name
+
+        hit, text = self._hit(), self.details
+        gift = hit is not None and [*hit.gift.values, *hit.gift.media]
+        self.take_button.state(["!disabled"] if gift else ["disabled"])
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        if hit is not None:
+            if gift:
+                text.insert("end", tr("scrape.search.fills") + " ", "label")
+                text.insert("end", ", ".join(map(shown_name, gift)) + "\n")
+                if hit.replaces:
+                    text.insert("end", tr("scrape.search.replaces") + "\n", "note")
+            else:
+                text.insert("end", tr("scrape.search.nothing") + "\n", "note")
+            if description := hit.about:
+                text.insert("end", "\n" + description)
+        text.configure(state="disabled")
+
+    def take(self) -> None:
+        from workbench_scrape_run import take_hit
+
+        hit = self._hit()
+        if hit is None or not (hit.gift.values or hit.gift.media):
+            return
+        gift = self._ask(tr("scrape.search.loading"), lambda: take_hit(self.client, self.one, hit))
+        if gift is None:
+            return
+        if not gift.values and not gift.media:
+            self._show(tr("scrape.search.nothing"), False)
+            return
+        self.gift = gift
         self.answer.set(1)
 
 
@@ -1451,6 +1616,9 @@ class InfoPanel:
                                     "golden_game": "golden.game.close_hint"}.get(
                   kind, "report.close_hint")),
                   foreground=_LIGHT_GRAY).pack(side="right")
+        if kind in ("game", "golden_game"):  # a game ScreenScraper does not find by its file (Merkliste 163)
+            self.search_button = ttk.Button(frame, text=tr("scrape.search.button"), command=window.search_game)
+            self.search_button.pack(side="bottom", anchor="w", pady=(8, 0))
         body = ttk.Frame(frame)
         body.pack(fill="both", expand=True)
         text = self.text = tk.Text(body, wrap="word", background=_BLACK, foreground=_WHITE, borderwidth=0,
@@ -2102,6 +2270,7 @@ class ReviewWindow:
         self.keys_panel = None  # all keys, on F1 or ?
         self.info_panel = None  # the game view (i) or the gamelist report (g)
         self.scrape_stop = None  # the event that stops a run with ScreenScraper, while one runs
+        self._reopen_list = False  # what came from ScreenScraper was discarded behind the settings
         self.golden_panel = None  # g in the overview: the golden copy, one row per folder
         self.profile_form = None  # a profile's form on the golden copy's page
         self.edit_panel = None  # the form for a game's information (e in the game view)
@@ -3287,7 +3456,15 @@ class ReviewWindow:
         """ScreenScraper... in the settings, and before the first run; True if it was saved."""
         if self._questions:
             return False
-        panel = ScreenScraperPanel(self, note)
+        saved = self._on_top(ScreenScraperPanel(self, note))
+        if self.golden_panel is not None:
+            self.golden_panel.tree.focus_set()
+        elif not self._questions:
+            self._focus_after_question()
+        return saved
+
+    def _on_top(self, panel) -> bool:
+        """Shows a form on top of the page like a question, until its answer is set; True for 1."""
         self._questions.append((panel.frame, panel.answer, [None, True], 0))
         panel.frame.place(in_=self.middle, relx=0, rely=0, relwidth=1, relheight=1)
         panel.frame.lift()
@@ -3301,18 +3478,109 @@ class ReviewWindow:
         self._questions.pop()
         panel.frame.destroy()
         self._refresh_locks()
-        if self.golden_panel is not None:
-            self.golden_panel.tree.focus_set()
-        else:
-            self._focus_after_question()
         return saved
+
+    def _screenscraper_logins(self):
+        """(the program's login, the user's); asks for the account if there is none. None: it cannot be asked."""
+        from workbench_scrape_run import developer_login, load_account
+
+        developer = developer_login()
+        if developer is None:
+            self.ask("info", "ScreenScraper", tr("scrape.no_access"), (("dialog.ok", True),), True)
+            return None
+        account = load_account(self.settings_path)
+        if account is None and self.open_screenscraper(tr("scrape.no_account")):
+            account = load_account(self.settings_path)
+        return (developer, account) if account is not None else None
+
+    def search_game(self) -> None:
+        """Search ScreenScraper... in a game's view: the user picks the game there, and its gaps are filled."""
+        from workbench_db import Collection, info_of, load_game_info
+        from workbench_scrape_run import languages_of, load_choice, one_game, shown_name
+        from workbench_screenscraper import Client
+
+        view = self.info_panel
+        if view is None or view.kind not in ("game", "golden_game") or self._questions or self._busy or self._waiting:
+            return
+        root, title, okay = self.collection_root, "ScreenScraper", (("dialog.ok", True),)
+        if view.kind == "golden_game":
+            folder, rom = view.game.source_folder, view.game.source_rom
+        else:
+            _result, entry = self._highlighted()
+            if (info_of(self._game_info, entry.path) or {}).get("kind") == "no_game":
+                self.status.set(tr("game.no_game"))
+                return
+            with Collection(root) as collection:
+                folder, rom = collection.place_of(self.directory, entry.path)
+        logins = self._screenscraper_logins()
+        if logins is None:
+            return
+        wanted, language = load_choice(self.settings_path)
+        try:
+            config = self.config_loader()
+            one = one_game(root, folder, rom, wanted, languages_of(language), config)
+        except (OSError, ValueError) as error:
+            self.ask("error", title, str(error), okay, True)
+            return
+        if one.system is None:
+            self.ask("info", title, tr("scrape.no_system", names=_shown_key(folder)), okay, True)
+            return
+        if not one.gaps:
+            self.ask("info", title, tr("scrape.search.complete"), okay, True)
+            return
+        stop = threading.Event()
+        panel = ScreenScraperSearch(self, Client(*logins, stop=stop), one, stop)
+        self.root.after_idle(panel.search)
+        if not self._on_top(panel):
+            view.text.focus_set()
+            return
+        gift = panel.gift
+        if view.kind == "golden_game":  # its gamelist.xml gets it at the next F12, the page shows it at once, as with e
+            view.game.info.update(gift.values)
+            page = view.back
+            view.frame.destroy()
+            self.info_panel = page
+            page.show()
+            self.open_golden_game(view.game)
+            self._refresh_golden_states(config, {folder})
+        else:
+            self._game_info = load_game_info(self.directory)
+            self.close_info()
+            self._show_name_column()
+            self._show_all_groups()
+            self.open_info("game")
+        names = [*gift.values, *(name for name in gift.media if name != "image" or "image" in wanted)]
+        self.status.set(tr("scrape.search.filled", names=", ".join(map(shown_name, names))))
+        self.info_panel.text.focus_set()
+
+    def discard_scraped(self) -> str | None:
+        """Everything that came from ScreenScraper goes again, after a question; what to show about it."""
+        from workbench_db import load_game_info
+        from workbench_scrape_run import discard_scraped, scraped_games
+
+        root = self.collection_root
+        try:
+            games = self._wait_for(lambda: scraped_games(root))
+            if not games:
+                return tr("scrape.discard.nothing")
+            if not self.ask("question", "ScreenScraper", tr("scrape.discard.question", count=_count(len(games))),
+                            (("scrape.discard.yes", True), ("settings.cancel", False)), False):
+                return None
+            self._wait_with_banner(tr("scrape.discard.running"), lambda: discard_scraped(root))
+            self._overview_rows = None
+            self._refresh_golden_states(self.config_loader(), {folder for folder, _rom in games})
+            if self.review is not None and self.directory is not None and self.overview_panel is None:
+                self._game_info = load_game_info(self.directory)
+                self._reopen_list = True  # files that were no game count again: close_settings reads it anew
+        except (OSError, ValueError) as error:
+            return str(error)
+        self.status.set("")
+        return tr("scrape.discard.done", count=_count(len(games)))
 
     def scrape(self) -> None:
         """Scrape... on the golden copy's page (Merkliste 163): what the kept games lack comes from ScreenScraper,
         after a question that names the games and the requests; during the run the button stops it."""
-        from workbench_scrape_run import (
-            developer_login, error_text, languages_of, load_account, load_choice, run_scrape, scrape_plan,
-        )
+        from workbench_scrape_run import error_text, languages_of, load_choice, run_scrape, scrape_plan
         from workbench_screenscraper import Client, ScreenScraperError, Stopped
 
         if self.scrape_stop is not None:
@@ -3323,17 +3591,9 @@ class ReviewWindow:
         if not self._golden_page_free():
             return
         title, root, okay = "ScreenScraper", self.collection_root, (("dialog.ok", True),)
-        developer = developer_login()
-        if developer is None:
-            self.ask("info", title, tr("scrape.no_access"), okay, True)
+        logins = self._screenscraper_logins()
+        if logins is None:
             return
-        account = load_account(self.settings_path)
-        if account is None:
-            if not self.open_screenscraper(tr("scrape.no_account")):
-                return
-            account = load_account(self.settings_path)
-            if account is None:
-                return
         row = self.golden_panel.selected()
         one = [(tr("scrape.only", folder=row.name), row.name)] if row is not None else []
         only = self.ask("question", title, tr("scrape.scope"),
@@ -3347,7 +3607,7 @@ class ReviewWindow:
             return
         wanted, language = load_choice(self.settings_path)
         stop, jobs = threading.Event(), []
-        client = Client(developer, account, stop=stop)
+        client = Client(*logins, stop=stop)
 
         def prepare(report):
             try:
@@ -3408,7 +3668,7 @@ class ReviewWindow:
         from workbench_db import refresh_rows
 
         golden, overview_panel, root = self.golden_panel, self.overview_panel, self.collection_root
-        if golden is None or overview_panel is None or not folders:
+        if overview_panel is None or not folders:
             return
 
         def work(report):
@@ -3422,12 +3682,15 @@ class ReviewWindow:
         for row in self._wait_with_banner(tr("overview.loading"), work, counted=True):
             if row is not before.get(row.folder):
                 overview_panel.set_row(row)
+        if golden is None:
+            return
         for row in golden.rows.values():
             now = overview_panel.rows.get(row.platform)
             if now is not None and row.state != "scraped":
                 row.state = now.golden
         golden.show(golden.selection)
-        golden.tree.focus_set()
+        if self.info_panel is None:
+            golden.tree.focus_set()
 
     def close_golden(self) -> None:
         if self.golden_panel is None or self._golden_busy():
@@ -4957,6 +5220,9 @@ class ReviewWindow:
         if self._settings_from_overview:  # opened in the overview: back there (Merkliste 102)
             self._settings_from_overview = False
             self.show_overview()
+        elif self._reopen_list:
+            self.start_analysis()
+        self._reopen_list = False
 
     def settings_platform(self) -> tuple[Path | None, str | None]:
         """(roms folder, platform) while a platform of a collection is open; else (None, None)."""

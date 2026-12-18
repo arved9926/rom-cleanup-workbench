@@ -1,6 +1,6 @@
 # ScreenScraper anbinden – Konzept
 
-Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Die Bauabschnitte 1 bis 4 sind fertig: Im Fenster gibt es die Einstellungen und den Knopf `Scrapen...`.
+Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Die Bauabschnitte 1 bis 5 sind fertig: Im Fenster gibt es die Einstellungen, den Knopf `Scrapen...`, die Suche nach Namen und das Verwerfen.
 
 ## Ziel
 
@@ -35,7 +35,13 @@ Das legt der Nutzer in den Einstellungen fest: Er wählt an, welche Angaben und 
 5. **Ist das Tageskontingent verbraucht,** hält der Lauf sauber an. Am nächsten Tag macht derselbe Knopf dort weiter.
 6. **Der Bericht** nennt gefüllte Spiele, geholte Medien und die Spiele, die ScreenScraper nicht kennt. Danach steht die Golden Copy auf `veraltet`, und `F12` übernimmt das Neue.
 
-**Einzelnes Spiel:** In der Spielansicht sucht `Bei ScreenScraper suchen...` nach dem Namen und zeigt die Treffer zur Auswahl. Das ist der Weg für Spiele, die über die Datei nicht gefunden werden.
+**Einzelnes Spiel:** In der Spielansicht sucht `Bei ScreenScraper suchen...` nach dem Namen und zeigt die Treffer zur Auswahl. Das ist der Weg für Spiele, die über die Datei nicht gefunden werden oder falsch erkannt wurden:
+
+- Eine Suche kostet eine Abfrage, dazu kommt eine je Medium. Unter der Trefferliste steht, was das gewählte Spiel füllen würde, und seine Beschreibung.
+- Gefüllt wird auch hier nur, was fehlt und in den Einstellungen angewählt ist. Hat das Spiel schon etwas von einem **anderen** ScreenScraper-Spiel, wird das ersetzt. Schlägt das Laden fehl, bleibt alles, wie es war.
+- Die Auswahl wird als Antwort zur Datei gemerkt, wenn deren Prüfsumme schon bekannt ist. Ein späterer Lauf fragt dann nicht noch einmal.
+
+**Zurücknehmen:** `Alles von ScreenScraper verwerfen...` steht in den Einstellungen unter `ScreenScraper...`. Es entfernt nach einer Frage alle Angaben und Medien von dort, auch die Kennzeichnung als `notgame`, und löscht die heruntergeladenen Dateien. Die gemerkten Antworten bleiben: Ein neuer Lauf kostet dann nur noch die Medien.
 
 In der Spielansicht tragen geholte Felder wie heute das `⇐`; die graue Zeile nennt `ScreenScraper` als Quelle.
 
@@ -123,7 +129,7 @@ ScreenScraper wird behandelt wie eine Sammlung, die `Nur Informationen und Medie
 
 Neu:
 
-- **`workbench_scrape_run.py`**: Konto, Auswahl, Suche nach Lücken, der Lauf über viele Spiele und der Bericht.
+- **`workbench_scrape_run.py`**: Konto, Auswahl, Suche nach Lücken, der Lauf über viele Spiele und der Bericht, die Suche nach Namen und das Verwerfen.
 - **`workbench_scrape.py`**: Zuordnung der Systeme, Prüfung, ob eine Antwort zur Datei passt, Übersetzung in unsere Felder und Füllen der Lücken.
 - **`workbench_screenscraper.py`**: Abfragen, Quoten und Fehler. Nur Standardbibliothek (`urllib`, `json`), keine neue Abhängigkeit. Es ist das erste Modul, das ins Internet geht; alle Netzzugriffe bleiben in dieser einen Datei.
 - **Tabelle `scraper_checksums`**: SHA-256 → CRC32, MD5, SHA-1, Größe.
@@ -143,10 +149,10 @@ Neu:
 | 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien, zweite Abfrage bei ZIP-Dateien | ja; **gebaut 2026-12-18**, an Kopien von acht Spielen mit dem echten ScreenScraper geprüft |
 | 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Wortlaut der Fehler, Zählweise der Quote – **erledigt 2026-12-18** | **ja** |
 | 4 | Einstellungen mit Konto und Auswahl, `Scrapen...` im Fenster, Bericht – **gebaut 2026-12-18**, im Fenster mit kopierten Spielen und dem echten ScreenScraper geprüft | ja |
-| 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` | ja |
+| 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` – **gebaut 2026-12-18**, im Fenster mit kopierten Spielen und dem echten ScreenScraper geprüft | ja |
 | 6 | Terminal-Version, mehrere Abfragen gleichzeitig, Handbücher, READMEs; Pakete mit Entwickler-Zugang bauen und prüfen | ja |
 
-Als Nächstes: 5. Die Texte des Fensters liegen schon in allen sechs Sprachen vor, und die drei neuen Module stehen in den Paketlisten in `installer/`.
+Als Nächstes: 6. Die Texte des Fensters liegen schon in allen sechs Sprachen vor, und die drei neuen Module stehen in den Paketlisten in `installer/`.
 
 ## Nicht vorgesehen
 
