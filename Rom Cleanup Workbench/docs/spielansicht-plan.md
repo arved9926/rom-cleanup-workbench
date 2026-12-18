@@ -1,6 +1,6 @@
 # Spielansicht: Kurzkonzept
 
-Stand 2026-12-18, Merkliste 165. Vorschlag, noch nichts gebaut.
+Stand 2026-12-18, Merkliste 165. Entschieden und im Bau.
 
 ## Worum es geht
 
@@ -53,8 +53,8 @@ Heute ist die Spielansicht ein langer Text: Dateien, Angaben, und die Medien nur
 
 Am besten nach der ScreenScraper-Anbindung, denn beides ändert dieselbe Ansicht.
 
-## Zu entscheiden
+## Entschieden (2026-12-18)
 
-1. `Enter` öffnet das Medium statt die Ansicht zu schließen. Vorschlag: ja.
-2. `Bild↑` und `Bild↓` blättern zum nächsten Spiel statt im Text zu rollen. Vorschlag: ja, rollen geht mit `↑`, `↓` und dem Mausrad.
-3. Die verworfenen Versionen auch in der Golden Copy zeigen; heute steht dort nur die eine Datei. Vorschlag: ja.
+1. `Enter` öffnet das Medium, statt die Ansicht zu schließen.
+2. `Bild↑` und `Bild↓` blättern zum nächsten Spiel; rollen geht mit `↑`, `↓` und dem Mausrad.
+3. Auch in der Golden Copy stehen die verworfenen Versionen des Spiels.
