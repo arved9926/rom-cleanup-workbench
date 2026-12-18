@@ -4137,13 +4137,13 @@ class ReviewWindowTests(RedundanzTestCase):
             window.show_credits()
         title, message = info.call_args.args[:2]
         self.assertEqual(title, "Credits")
-        self.assertTrue(message.startswith("Idea: M. Kärcher\nProgramming: Claude Code\n\n"))
+        self.assertTrue(message.startswith("Idea: M. Kärcher\nProgramming: Claude Code\nGame data and media on request: ScreenScraper.fr\n"))
         self.assertIn("Copyright (C) 2026 M. Kärcher", message)
         self.assertIn("GNU General Public License, version 3 or later", message)
         self.assertIn("no warranty", message)
         self.assertIn("on a copy of your own ROM collection", message)
         translations.set_language("de")
-        self.assertEqual(translations.tr("credits.text"), "Idee: M. Kärcher\nProgrammierung: Claude Code")
+        self.assertEqual(translations.tr("credits.text"), "Idee: M. Kärcher\nProgrammierung: Claude Code\nSpieldaten und Medien auf Wunsch: ScreenScraper.fr")
         self.assertIn("Kopie der eigenen ROM-Sammlung", translations.tr("credits.license"))
 
     def test_license_file_and_notices_are_there(self):
@@ -7623,7 +7623,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(app.question_open(), key)
                 self.assertEqual(self.text(app.screen, "#question-title"), "Credits")
                 text = self.text(app.screen, "#question-text")
-                self.assertTrue(text.startswith("Idea: M. Kärcher\nProgramming: Claude Code\n\n"))
+                self.assertTrue(text.startswith("Idea: M. Kärcher\nProgramming: Claude Code\nGame data and media on request: ScreenScraper.fr\n"))
                 self.assertIn("GNU General Public License", text)
                 self.assertIn("copy of your own ROM collection", text)
                 self.assertEqual(self.buttons(app), ["OK"])
@@ -9167,7 +9167,7 @@ class EnrichTests(OverviewWindowBase):
         result = next(result for result in results if result.title == "Contra")
         info = workbench_db.load_game_info(self.roms / "nes")
         text = str(workbench_view.game_blocks(result, result.keep[0], info, lambda entry: ""))
-        self.assertIn("Run and gun  \u21d0", text)
+        self.assertIn("'Description  \u21d0'), ('text', 'Run and gun')", text)
         self.assertIn("taken from another collection: donor/nes/Contra (U) [!].nes", text)
 
     def test_platforms_without_a_match_share_one_line(self):
