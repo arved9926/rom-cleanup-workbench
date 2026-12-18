@@ -2387,24 +2387,28 @@ class ScanAllTests(OverviewWindowBase):
             window._on_escape()
         close.assert_called_once()
 
-    def test_the_scan_buttons_offer_one_all_and_only_outdated(self):
-        """Merkliste 141."""
+    def test_the_scan_button_offers_one_all_and_only_outdated_and_the_same_for_deep_scan(self):
+        """Merkliste 141, 167."""
         self.fill()
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         panel = window.overview_panel
         panel.select("nes")
-        self.assertEqual([button.cget("text") for button in (panel.scan_button, panel.deep_button)],
-                         ["Scan ▾", "Deep Scan ▾"])
-        for full in (False, True):
-            menu = panel.scan_menu(full)
-            self.assertEqual([menu.entrycget(index, "label") for index in range(menu.index("end") + 1)],
-                             ["One", "All", "Only Outdated"])
+        self.assertEqual([button.cget("text") for button in panel.buttons if "Scan" in button.cget("text")],
+                         ["Scan ▾"])
+        labels = lambda menu: [menu.entrycget(index, "label") for index in range(menu.index("end") + 1)
+                               if menu.type(index) != "separator"]
+        main = panel.scan_menu()
+        self.assertEqual(labels(main), ["One", "All", "Only Outdated", "Deep Scan"])
+        deep = main.nametowidget(main.entrycget(4, "menu"))
+        for menu, full in ((main, False), (deep, True)):
+            self.assertEqual(labels(menu)[:3], ["One", "All", "Only Outdated"])
             with mock.patch.object(window, "scan_all") as scan_all:
                 for index in range(3):
                     menu.invoke(index)
             self.assertEqual(scan_all.call_args_list, [
                 mock.call(only="nes", full=full), mock.call(full=full), mock.call(full=full, outdated=True)])
+        self.assertEqual(labels(panel.scan_menu(True)), ["One", "All", "Only Outdated"])  # d
 
     def test_only_outdated_scans_what_changed_or_was_never_scanned(self):
         import workbench_db
@@ -2549,7 +2553,7 @@ class OverviewTerminalTests(OverviewTerminalBase):
                 await self.settle(app, pilot)
                 row = app.screen.query_one("#overview-buttons")
                 shown = [widget for widget in row.children if widget.display]
-                self.assertEqual(len(shown), 10)  # nine buttons and a switch (no Enrich since Merkliste 65); Cancel only while scanning
+                self.assertEqual(len(shown), 8)  # seven buttons and a switch (no Enrich since Merkliste 65); Cancel only while scanning
                 for widget in shown:
                     region = widget.region
                     self.assertGreaterEqual(region.x, row.region.x, (width, widget.id))
@@ -2708,15 +2712,22 @@ class OverviewTerminalTests(OverviewTerminalBase):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-            for key, button, full in (("d", "#overview-full", True), (None, "#overview-scan", False)):
+            for key, button, full in (("d", None, True), (None, "#overview-scan", False),
+                                      ("deep", "#overview-scan", True)):
                 with mock.patch.object(app, "scan_all") as scan_all:
-                    if key:
+                    if button is None:
                         await pilot.press(key)
                     else:
                         await pilot.click(button)
+                        await pilot.pause()
+                        self.assertEqual([str(item) for item in app.screen.labels],
+                                         ["One", "All", "Only Outdated", "Deep Scan", "Cancel"])
+                    if key == "deep":  # Scan, then Deep Scan: the same question for it
+                        await pilot.press("right", "right", "right", "enter")
                     await pilot.pause()
-                    self.assertEqual([str(item) for item in app.screen.labels],
-                                     ["One", "All", "Only Outdated", "Cancel"])
+                    if full:
+                        self.assertEqual([str(item) for item in app.screen.labels],
+                                         ["One", "All", "Only Outdated", "Cancel"])
                     await pilot.press("right", "right", "enter")
                     await pilot.pause()
                     self.assertEqual(scan_all.call_args.args[1:], (full,))
@@ -10512,6 +10523,9 @@ class ExportTests(OverviewWindowBase):
     def test_b_in_the_window_chooses_the_system_then_exports(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
+        with mock.patch.object(window, "ask", side_effect=AssertionError("asked")):
+            window._export_key()  # nothing in the collection: the golden copy's page exports (167)
+        window.open_golden()
         with mock.patch.object(window, "ask", side_effect=["anbernic_linux", True]) as ask, \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window._export_key()
@@ -10529,6 +10543,7 @@ class ExportTests(OverviewWindowBase):
         import workbench_db
 
         workbench_db.scan_all(self.roms)
+        window.open_golden()
         with mock.patch.object(window, "ask", side_effect=["batocera", "update", True]) as ask, \
                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo"):
             window._export_key()
@@ -10674,7 +10689,13 @@ class ExportTerminalTests(OverviewTerminalBase):
         app = self.app(self.roms)
         async with app.run_test(size=(140, 40)) as pilot:
             await self.settle(app, pilot)
+            await pilot.press("b")  # nothing in the collection: the golden copy's page exports (167)
+            await pilot.pause()
+            self.assertTrue(app.overview_open())
+            await pilot.press("g")
+            await self.settle(app, pilot)
             await pilot.press("b")
+            await pilot.pause()
             await pilot.pause()
             from textual.widgets import Button
 
@@ -12550,45 +12571,34 @@ class ScanInOverviewTests(OverviewWindowBase):
 
 
 class GoldenButtonTests(OverviewWindowBase):
-    """Golden Copy... next to Export... in the overview; Export stays grey until the golden copy exists."""
+    """The overview updates the golden copy; its page exports it (Merkliste 167)."""
 
-    def test_export_waits_for_the_golden_copy(self):
-        import workbench_db
-
+    def test_the_overview_updates_and_the_page_exports(self):
         self.fill()
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         panel = window.overview_panel
         texts = [button.cget("text") for button in panel.buttons]
-        self.assertEqual(texts[-2:], ["Golden Copy...", "Export..."])
-        self.assertIn("disabled", panel.export_button.state())
-        self.assertNotIn("disabled", panel.golden_button.state())
+        self.assertEqual(texts[-2:], ["View golden copy (g)", "Update golden copy... (F12)"])
+        self.assertNotIn("Export...", texts)
+        window.open_golden()
         with mock.patch.object(window, "ask", side_effect=AssertionError("asked")):
-            window._export_key()  # b does nothing either, but says why
+            window._export_key()  # there is none yet: says why
         self.assertIn("There is no golden copy in", window.status.get())
-        workbench_db.scan_all(self.roms)
-        with mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True),                 mock.patch("rom_cleanup_workbench_window.messagebox.showinfo"):
-            panel.golden_button.invoke()
-            for _ in range(3):
-                deadline = time.monotonic() + 10
-                while window._busy is not None and time.monotonic() < deadline:
-                    window.root.update()
-                    time.sleep(0.01)
-                window.root.update()
-        self.assertNotIn("disabled", window.overview_panel.export_button.state())
+        self.assertIn("Export...", [button.cget("text") for button in window.golden_panel.controls[1:]])
 
 
 class GoldenButtonTerminalTests(OverviewTerminalBase):
-    async def test_export_waits_for_the_golden_copy(self):
+    async def test_the_overview_has_no_export(self):
+        from textual.widgets import Button
+
         app = self.app(self.roms)
         async with app.run_test(size=(140, 30)) as pilot:
             await self.settle(app, pilot)
-            screen = app.screen
-            self.assertTrue(screen.query_one("#overview-export").disabled)
-            self.assertFalse(screen.query_one("#overview-golden").disabled)
-            (self.repository.folder / "Golden Copy" / "nes").mkdir(parents=True)
-            screen.set_scanning(False)
-            self.assertFalse(screen.query_one("#overview-export").disabled)
+            labels = [str(button.label) for button in app.screen.query(Button)]
+            self.assertIn("Update golden copy... (F12)", labels)
+            self.assertNotIn("Export...", labels)
+            self.assertNotIn("Deep Scan", labels)
 
 
 class ScanInOverviewTerminalTests(OverviewTerminalBase):
@@ -14768,6 +14778,21 @@ class GoldenViewTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertIsInstance(app.screen, self.tui.GoldenGameScreen)
             self.assertIn("Title (USA).nes", str(app.screen.query_one("#info-text").render()))
+            button = app.screen.query_one("#game-export")  # Merkliste 168
+            self.assertEqual(str(button.label), "Exclude from export (x)")
+            await pilot.click("#game-export")
+            await pilot.pause()
+            self.assertEqual(str(button.label), "Allow export (k)")
+            self.assertIn("Locked", str(app.screen.query_one("#info-text").render()))
+            await pilot.press("k")
+            await pilot.pause()
+            self.assertEqual(str(button.label), "Exclude from export (x)")
+            await pilot.press("x")
+            await pilot.pause()
+            with workbench_db.Collection(self.roms) as collection:
+                self.assertEqual(set(collection.locked_games()), {"nes/Title (USA).nes"})
+            await pilot.press("k")
+            await pilot.pause()
             await pilot.press("enter")  # back to the games
             await pilot.pause()
             self.assertIsInstance(app.screen, self.tui.GoldenScreen)
@@ -18584,6 +18609,44 @@ class NewGameViewTests(OverviewWindowBase):
         self.assertEqual(page.selected().name, "Only One")
         window._on_escape()
         self.assertIs(window.info_panel, page)
+
+    def test_a_game_of_the_golden_copy_is_excluded_from_the_export(self):
+        """Merkliste 168: the button, x and k in the game's view."""
+        import workbench_golden
+        from workbench_db import Collection
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+
+        def locked():
+            with Collection(self.roms) as collection:
+                return set(collection.locked_games())
+
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.open_golden()
+        window.open_golden_view("nes", "current")
+        page = window.info_panel
+        page.tree.selection_set("nes/Title (USA).nes")
+        page.open()
+        panel = window.info_panel
+        self.assertEqual(panel.export_button.cget("text"), "Exclude from export (x)")
+        panel.export_button.invoke()
+        self.assertEqual(locked(), {"nes/Title (USA).nes"})
+        self.assertIn("no export takes it", window.status.get())
+        self.assertIn("Locked", panel.plain_text())
+        self.assertEqual(panel.export_button.cget("text"), "Allow export (k)")
+        self.assertTrue(page.changed)
+        window.demote_selected()  # x: excluded already
+        self.assertEqual(locked(), {"nes/Title (USA).nes"})
+        window.page_game(-1)  # the button follows the game shown
+        self.assertEqual(panel.export_button.cget("text"), "Exclude from export (x)")
+        window.page_game(1)
+        self.assertEqual(panel.export_button.cget("text"), "Allow export (k)")
+        window.promote_selected()  # k
+        self.assertEqual(locked(), set())
+        self.assertEqual(panel.export_button.cget("text"), "Exclude from export (x)")
+        window._on_escape()
+        self.assertEqual(page.selected().file, "Title (USA).nes")
 
     def test_pictures_without_pillow(self):
         import workbench_gameview

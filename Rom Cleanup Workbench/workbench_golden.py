@@ -1822,6 +1822,17 @@ def take_game(root: Path, page: GoldenPage, game: GoldenGame, take: bool) -> tup
     return True, tr("profile.hand_in" if take else "profile.hand_out", name=game.name, profile=profile)
 
 
+def exclude_game(root: Path, game: GoldenGame, exclude: bool) -> tuple[bool, str]:
+    """The button, x and k in the view of a game of the golden copy (Merkliste 168): no export takes the game, or
+    all may again; also with a profile chosen, whose own choice x and k on the list make.
+    Returns whether anything changed, and the line for the status."""
+    from translations import tr
+
+    if not exclude and not game.locked:
+        return False, tr("golden.not_locked", name=game.name)
+    return lock_game(root, game, exclude), tr("golden.locked" if exclude else "golden.unlocked", name=game.name)
+
+
 def platform_question(selection, folder: str, take: bool) -> tuple[str, list] | None:
     """(text, buttons) of the question behind x and k on a folder of the golden copy with a profile chosen
     (Merkliste 153): all of its games; the answer True does it, "rules" takes the choices by hand there back.

@@ -815,7 +815,6 @@ class OverviewScreen(PlatformFilter, Screen):
         Binding("f2", "rename", show=False),
         Binding("t,T", "system", show=False),
         Binding("v,V", "normalize", show=False),
-        Binding("b,B", "export", show=False),
         Binding("a,A", "scan_all", show=False),
         Binding("f12", "cleanup_all", show=False),
         Binding("d,D", "scan_menu(True)", show=False),
@@ -855,13 +854,11 @@ class OverviewScreen(PlatformFilter, Screen):
         with Horizontal(id="overview-buttons"):
             yield Button(tr("overview.open"), id="overview-open", compact=True)
             yield Button(tr("overview.scan"), id="overview-scan", compact=True)
-            yield Button(tr("overview.full"), id="overview-full", compact=True)
             yield Button(tr("overview.merge"), id="overview-merge", compact=True)
             yield Button(tr("overview.rename"), id="overview-rename", compact=True)
             yield Button(tr("overview.sources"), id="overview-sources", compact=True)
             yield Button(tr("golden.view_button"), id="overview-golden-view", compact=True)
             yield Button(tr("golden.button"), id="overview-golden", compact=True)
-            yield Button(tr("export.button"), id="overview-export", compact=True)
             switch = DotSwitch(tr("overview.hide_empty"), load_hide_empty(self.app.settings_path),
                                id="overview-hide", compact=True)
             yield _plain_radio(switch) if getattr(self.app, "ascii", False) else switch
@@ -880,7 +877,6 @@ class OverviewScreen(PlatformFilter, Screen):
         self._show_sort_arrow()
         self.query_one("#overview-cancel", Button).display = False
         self.query_one("#overview-progress", ProgressBar).display = False
-        self.refresh_export()
         self._fill(self.message)
         table.focus()
         self.call_after_refresh(self._wrap_buttons)
@@ -1143,22 +1139,25 @@ class OverviewScreen(PlatformFilter, Screen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         actions = {"overview-open": self.action_open, "overview-scan": self.action_scan_menu,
-                   "overview-full": lambda: self.action_scan_menu(True), "overview-cancel": self.app.cancel_scan_all,
+                   "overview-cancel": self.app.cancel_scan_all,
                    "overview-merge": self.action_merge,
                    "overview-sources": self.action_sources,
                    "overview-rename": self.action_rename,
-                   "overview-golden": self.action_cleanup_all, "overview-export": self.action_export,
+                   "overview-golden": self.action_cleanup_all,
                    "overview-golden-view": self.action_golden_view}
         actions[event.button.id]()
 
     def action_scan_menu(self, full: bool = False) -> None:
-        """Scan and Deep Scan (d): the highlighted platform, all, or only what is outdated (Merkliste 141)."""
+        """Scan: the highlighted platform, all, or only what is outdated (Merkliste 141); Deep Scan (d, or the
+        button in the question of Scan, 167) asks the same."""
         if self._waiting():
             return
 
         def chosen(what) -> None:
             if what == "one":
                 self.action_scan(full)
+            elif what == "deep":
+                self.action_scan_menu(True)
             elif what is not None:
                 self.app.scan_all(self, full, **({"outdated": True} if what == "outdated" else {}))
 
@@ -1167,7 +1166,7 @@ class OverviewScreen(PlatformFilter, Screen):
         self.app.ask("question", tr("overview.full" if full else "overview.scan"),
                      tr("overview.scan_question", platform=platform or "–"),
                      [*buttons, ("overview.scan_all", "all"), ("overview.scan_outdated", "outdated"),
-                      ("settings.cancel", None)], "one", chosen)
+                      *([] if full else [("overview.full", "deep")]), ("settings.cancel", None)], "one", chosen)
 
     def action_open(self, rescan: bool = False) -> None:
         if self.filter_focused():  # Enter in the filter: to the table
@@ -1309,15 +1308,9 @@ class OverviewScreen(PlatformFilter, Screen):
         self.merge_source = None
         self.app.rename_platform(self, platform)
 
-    def refresh_export(self) -> None:
-        """Export... stays grey until the golden copy has been made: it is what Export copies."""
-        from workbench_golden import golden_built
-
-        if not golden_built(self.root_folder):
-            self.query_one("#overview-export", Button).disabled = True
-
-    def action_export(self) -> None:
-        """b or Export...: the target system; the dry run asks afterwards."""
+    def export_golden(self) -> None:
+        """The whole golden copy, from its page (b or Export... there): the target system; the dry run asks
+        afterwards."""
         from workbench_golden import golden_built, golden_folder
         from workbench_platforms import BACKENDS
 
@@ -1372,11 +1365,9 @@ class OverviewScreen(PlatformFilter, Screen):
         self.scanning = scanning
         if not scanning:
             self.query_one("#overview-progress", ProgressBar).display = False
-        for widget_id in ("#overview-open", "#overview-scan", "#overview-full", "#overview-merge", "#overview-rename", "#overview-export",
+        for widget_id in ("#overview-open", "#overview-scan", "#overview-merge", "#overview-rename",
                           "#overview-sources", "#overview-golden"):
             self.query_one(widget_id).disabled = scanning
-        if not scanning:
-            self.refresh_export()
         self.query_one("#overview-cancel", Button).display = scanning
         self.call_after_refresh(self._wrap_buttons)
 
@@ -1974,15 +1965,48 @@ class GoldenScreen(Screen):
 
 class GoldenGameScreen(InfoScreen):
     """Enter on a game of the golden copy: its file, where it came from, its gamelist entry and media; Enter, g, q
-    or Esc go back to the games, o opens the folder."""
+    or Esc go back to the games, o opens the folder; x or the button excludes it from every export, k allows it."""
 
     BINDINGS = [Binding("escape,q,Q,g,G,enter", "close", show=False), Binding("o,O", "open_folder", show=False),
+                Binding("x,X", "exclude(True)", show=False), Binding("k,K", "exclude(False)", show=False),
                 Binding("e,E", "edit_golden", show=False), Binding("f1,question_mark", "show_keys", show=False)]
 
     def __init__(self, title: str, subtitle: str, blocks: list, folder, game=None, owner=None):
         super().__init__("golden_game", title, subtitle, blocks)
         self.folder = folder
         self.game, self.owner = game, owner  # e: the form, through the games' page it was opened from
+
+    def compose(self) -> ComposeResult:
+        yield from super().compose()
+        button = Button(self._export_label(), id="game-export", compact=True)
+        button.can_focus = False  # Enter goes back to the games, also after a click on it
+        yield button
+
+    def _export_label(self) -> str:
+        return tr("game.view.allow" if self.game is not None and self.game.locked else "game.view.exclude")
+
+    def show(self, title: str, subtitle: str, blocks: list) -> None:
+        super().show(title, subtitle, blocks)
+        if self.is_attached:
+            self.query_one("#game-export", Button).label = self._export_label()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if self.game is not None:
+            self.action_exclude(not self.game.locked)
+
+    def action_exclude(self, exclude: bool) -> None:
+        """No export takes this game, or all may again (Merkliste 168)."""
+        from workbench_golden import exclude_game
+
+        if self.game is None or self.owner is None or self.owner.root_folder is None:
+            return
+        changed, text = exclude_game(self.owner.root_folder, self.game, exclude)
+        if changed:
+            self.owner.changed = True
+            self.owner.fill()
+            self.show(*self.owner.game_blocks(self.game))
+        self.app.notify(text, timeout=3)
 
     def action_edit_golden(self) -> None:
         if self.game is not None and self.owner is not None:
@@ -2438,8 +2462,8 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
                      then=answered)
 
     def action_export(self) -> None:
-        """b: the profile chosen into Targets/<device>/<profile>; with the whole golden copy the device is asked,
-        as b in the overview does. The export runs in the overview, which shows its progress."""
+        """b: the profile chosen into Targets/<device>/<profile>; with the whole golden copy the device is asked.
+        The export runs in the overview, which shows its progress."""
         if self.busy:  # a profile's games are being chosen (Merkliste 37)
             return
         app, profile = self.app, self.profile
@@ -2450,7 +2474,7 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
         if profile is not None:
             app.call_after_refresh(app.export_to, profile.backend, profile=profile)
         else:
-            app.call_after_refresh(overview.action_export)
+            app.call_after_refresh(overview.export_golden)
 
     def action_close(self) -> None:
         if self.busy:  # a profile's games are being chosen (Merkliste 37)
@@ -3533,7 +3557,7 @@ class WorkbenchApp(App):
                         margin-top: 1; }
     /* compact buttons have no frame: a lighter surface of their own shows where each begins and ends */
     #golden-buttons { layout: grid; grid-size: 6; grid-columns: auto; grid-gutter: 0 2; height: 1; margin-top: 1; }
-    #overview-buttons > Button, #edit-buttons > Button, #golden-buttons > Button { background: #3a3a3a; color: #ffffff; padding: 0 1;
+    #overview-buttons > Button, #edit-buttons > Button, #golden-buttons > Button, #game-export { background: #3a3a3a; color: #ffffff; padding: 0 1;
                                                          width: auto; min-width: 6; }
     #overview-buttons > Button:hover, #edit-buttons > Button:hover { background: #4a4a4a; }
     #overview-buttons > Button:focus, #edit-buttons > Button:focus { background: #0a4a8a; text-style: bold; }
