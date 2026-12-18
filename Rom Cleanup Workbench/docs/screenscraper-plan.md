@@ -152,7 +152,7 @@ Neu:
 | 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` – **gebaut 2026-12-18**, im Fenster mit kopierten Spielen und dem echten ScreenScraper geprüft | ja |
 | 6 | Terminal-Version, mehrere Abfragen gleichzeitig, Handbuch und README auf Deutsch, Testpakete mit Entwickler-Zugang – **gebaut 2026-12-18**; tar.gz und AppImage in der Terminal-Version mit dem echten ScreenScraper geprüft | ja |
 
-Es fehlen noch: Handbuch und README in den anderen fünf Sprachen (vor dem nächsten Push) und das Ausprobieren des Windows-Pakets von Hand.
+Handbuch, README und Tutorial beschreiben es in allen sechs Sprachen; es erscheint mit v0.50.
 
 ## Nicht vorgesehen
 

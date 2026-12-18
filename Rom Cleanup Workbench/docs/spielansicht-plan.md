@@ -1,6 +1,6 @@
 # Spielansicht: Kurzkonzept
 
-Stand 2026-12-18, Merkliste 165. Gebaut 2026-12-18, noch nicht veröffentlicht.
+Stand 2026-12-18, Merkliste 165. Gebaut 2026-12-18, mit v0.50.
 
 ## Worum es geht
 
