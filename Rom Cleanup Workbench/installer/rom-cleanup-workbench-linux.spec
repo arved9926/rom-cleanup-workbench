@@ -35,7 +35,7 @@ a = Analysis(
     # Textual and Rich load their widgets and tables by name, so all of their modules come along
     hiddenimports=[
         "rom_cleanup_workbench_window", "rom_cleanup_workbench_tui", "workbench_db", "workbench_view",
-        "workbench_golden", "workbench_export", "workbench_profiles", "workbench_gamelist", "workbench_genres",
+        "workbench_golden", "workbench_export", "workbench_profiles", "workbench_gamelist", "workbench_gameview", "workbench_genres",
         "workbench_platforms", "workbench_enrich", "workbench_distribute", "workbench_extension_table",
         "workbench_extensions", "workbench_keys", "workbench_numbers", "workbench_ports", "workbench_regions", "workbench_scrape", "workbench_scrape_run", "workbench_screenscraper", "workbench_state", "translations", "make_tutorial_collection",
         "PIL.Image",
