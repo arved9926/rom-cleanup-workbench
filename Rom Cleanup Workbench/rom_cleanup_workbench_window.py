@@ -1477,7 +1477,7 @@ class ProfileForm:
         for number, name in enumerate(TRANSFERS):
             self.transfer[name] = tk.BooleanVar(frame, profile is None or name not in profile.leave_out)
             check = ttk.Checkbutton(going, text=tr(f"profile.transfer.{name}"), variable=self.transfer[name])
-            check.grid(row=number // 4, column=number % 4, sticky="w", padx=(0, 10))
+            check.grid(row=number // 3, column=number % 3, sticky="w", padx=(0, 10))
             entries.append(check)
         from workbench_profiles import DOUBLES  # a game there several times: all, the larger, the smaller (155)
 
