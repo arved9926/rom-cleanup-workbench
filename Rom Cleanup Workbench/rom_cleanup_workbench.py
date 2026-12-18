@@ -564,6 +564,8 @@ class ConfigFile:
         """
         raw = self._load_raw()
         values = {key: raw.get(key, DEFAULT_CONFIG[key]) for key in EDITABLE_CONFIG_KEYS}
+        if not self.path.exists():  # the first start speaks the system's language: saving keeps it (Merkliste 160)
+            values["language"] = current_language()
         old = raw.get("low_priority_tags")
         if isinstance(old, list) and isinstance(values["region_priority"], list):
             values["region_priority"] = with_old_low_priority(values["region_priority"], old)
@@ -1815,9 +1817,13 @@ def _config_path(args: argparse.Namespace) -> Path | None:
 
 
 def _apply_language(args: argparse.Namespace) -> None:
-    """Sets the language once at the start; a broken configuration is reported later by the analysis."""
+    """Sets the language once at the start: that of one's own settings, the system's without any (Merkliste 160). A
+    broken configuration is reported later by the analysis."""
+    from make_tutorial_collection import system_language
+
+    path = _config_path(args)
     try:
-        set_language(Config.load(_config_path(args)).language)
+        set_language(Config.load(path).language if path is not None else system_language())
     except (OSError, ValueError, TypeError):
         set_language(DEFAULT_LANGUAGE)
 
@@ -1873,10 +1879,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     _apply_language(args)
     if args.tutorial is not None:
-        if _config_path(args) is None:  # no settings of one's own yet: the tutorial speaks the system's language
-            from make_tutorial_collection import system_language
-
-            set_language(system_language())
         error = _open_tutorial(args)
         if error is not None:
             _show_start_error(error)

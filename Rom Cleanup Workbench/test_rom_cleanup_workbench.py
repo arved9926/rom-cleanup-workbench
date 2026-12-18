@@ -5438,6 +5438,9 @@ class MainTests(RedundanzTestCase):
         patcher = mock.patch.object(rf, "DEFAULT_CONFIG_PATH", self.dir.with_name(self.dir.name + "-missing.json"))
         patcher.start()
         self.addCleanup(patcher.stop)
+        system = mock.patch("make_tutorial_collection.system_language", return_value="en")  # nor on this computer's
+        system.start()
+        self.addCleanup(system.stop)
         # These tests expect the window; on a Linux test machine without a display the program
         # would otherwise choose the terminal version on its own.
         display = mock.patch.dict(os.environ, {"DISPLAY": ":0"})
@@ -5701,6 +5704,20 @@ class MainTests(RedundanzTestCase):
         self.assertEqual(self.config_file.path, path)
         self.run_window_main()
         self.assertEqual(self.config_file.path, rf.DEFAULT_CONFIG_PATH)
+
+    def test_the_first_start_speaks_the_language_of_the_system(self):
+        """Merkliste 160: without settings of one's own; a file that is there keeps its language."""
+        self.prepare()
+        self.addCleanup(translations.set_language, "en")
+        missing = Path(self.write_config("{}")).with_name("none.json")
+        with mock.patch("make_tutorial_collection.system_language", return_value="de"):
+            with mock.patch.object(rf, "DEFAULT_CONFIG_PATH", missing):
+                _, output = self.run_main("--report-only")
+                self.assertIn("Es wurde nichts gelöscht.", output)
+                self.assertEqual(rf.ConfigFile(missing, missing).read()["language"], "de")  # what Save writes
+            with mock.patch.object(rf, "DEFAULT_CONFIG_PATH", self.write_config('{"region_priority": ["USA"]}')):
+                _, output = self.run_main("--report-only")
+                self.assertIn("Nothing was deleted.", output)
 
     def test_broken_config_falls_back_to_english_texts(self):
         self.prepare()
@@ -7435,7 +7452,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("x", "r")
             await pilot.pause()
             self.assertTrue(app.question_open())
-            self.assertIn("Analyze again?", self.text(app.screen, "#question-text"))
+            self.assertIn("Scan again?", self.text(app.screen, "#question-text"))
             await pilot.press("enter")  # No
             await pilot.pause()
             self.assertIs(app.review, before)
@@ -15407,6 +15424,65 @@ class TargetProfileTests(OverviewWindowBase):
         profile = workbench_profiles.Profile("Test", "anbernic_linux", **rules)
         selection = workbench_profiles.select(self.roms, profile)
         return sorted(f"{choice.folder}/{choice.rom}" for choice in selection.taken()), selection
+
+    def test_a_profile_names_what_goes_to_the_target(self):
+        """Merkliste 164: what is left out is neither copied nor counted, and a later export takes it away again."""
+        import workbench_export
+        import workbench_golden
+        import workbench_profiles
+
+        for name, size in (("Contra (USA)-image.png", 100), ("Contra (USA)-video.mp4", 5000), ("Contra (USA)-wheel.png", 10)):
+            folder = self.roms / "nes" / "images"
+            folder.mkdir(exist_ok=True)
+            (folder / name).write_bytes(b"m" * size)
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Contra (USA).nes</path><name>Contra</name><desc>Run.</desc><rating>0.8</rating>"
+            "<genre>Shooter</genre><genreid>260</genreid><players>2</players>"
+            "<image>./images/Contra (USA)-image.png</image><video>./images/Contra (USA)-video.mp4</video>"
+            "<wheel>./images/Contra (USA)-wheel.png</wheel></game></gameList>", encoding="utf-8")
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+
+        def export(profile):
+            plan = workbench_export.export_plan(self.roms, "batocera", self.config, profile=profile)
+            self.assertIsNone(plan.problem)
+            outcome = workbench_export.run_export(plan)
+            self.assertEqual(outcome.errors, [])
+            return plan.target / "nes"
+
+        def size(profile):
+            [contra] = [choice for choice in workbench_profiles.select(self.roms, profile).choices
+                        if choice.rom == "Contra (USA).nes"]
+            return contra.size
+
+        everything = workbench_profiles.Profile("Card", "batocera", platforms=["nes"])
+        target = export(everything)
+        self.assertEqual(sorted(path.name for path in target.rglob("Contra*-*")),
+                         ["Contra (USA)-image.png", "Contra (USA)-video.mp4", "Contra (USA)-wheel.png"])
+        self.assertIn("<desc>Run.</desc>", (target / "gamelist.xml").read_text(encoding="utf-8"))
+        fewer = workbench_profiles.profile_from_form(
+            "Card", "batocera", ["nes"], "", "", "", [], transfer=["rating", "players", "boxart", "image", "manual"])
+        self.assertEqual(fewer.leave_out, ["description", "details", "logo", "video", "other"])
+        workbench_profiles.save_profile(self.roms, fewer)
+        [fewer] = workbench_profiles.load_profiles(self.roms)
+        self.assertEqual(size(everything) - size(fewer), 5010)
+        export(fewer)
+        self.assertEqual([path.name for path in target.rglob("Contra*-*")], ["Contra (USA)-image.png"])
+        text = (target / "gamelist.xml").read_text(encoding="utf-8")
+        for tag in ("<desc>", "<genre>", "<genreid>", "<video>", "<wheel>"):
+            self.assertNotIn(tag, text)
+        for tag in ("<name>Contra</name>", "<rating>0.8</rating>", "<players>2</players>", "<image>"):
+            self.assertIn(tag, text)
+
+    def test_a_film_counts_as_film_whatever_it_is_called(self):
+        from workbench_profiles import transfer_group, transferred
+
+        self.assertEqual([transfer_group(*medium) for medium in (
+            ("snap", "a.mp4"), ("snap", "a.png"), ("cover", "a.jpg"), ("marquee", "a.png"), ("map", "a.png"))],
+            ["video", "image", "boxart", "logo", "other"])
+        item = {"name": "A", "description": "d", "media": {"image": ["a.png"]}, "extra": []}
+        self.assertIs(transferred(item, []), item)  # a profile made before: everything, as it did
+        self.assertEqual(transferred(item, ["image", "description"]), {"name": "A", "media": {}, "extra": []})
+        self.assertEqual(item["description"], "d")
 
     def test_profiles_are_stored_renamed_and_deleted(self):
         import workbench_profiles

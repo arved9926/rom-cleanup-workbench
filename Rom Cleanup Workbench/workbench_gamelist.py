@@ -346,6 +346,7 @@ MEDIA_EXTENSIONS = frozenset({
     ".mp4", ".mkv", ".avi", ".webm", ".mov", ".m4v", ".wmv", ".flv",
     ".pdf", ".cbz", ".cbr",
 })
+VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".avi", ".webm", ".mov", ".m4v", ".wmv", ".flv"})
 _SEPARATORS = "-._"
 _LANGUAGE = re.compile(r"_\([a-z]{2}(?:[-,][a-z]{2})*\)$", re.IGNORECASE)  # Skraper's manual language (Merkliste 70)
 _SKIPPED_FOLDERS = {".rom_cleanup_workbench"}
