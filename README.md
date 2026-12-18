@@ -7,52 +7,63 @@
 
 # Rom Cleanup Workbench
 
-Turns one or several unsorted or partly overlapping ROM collections into one clean collection, the golden copy, and from it a version of its own for each device. Your collections are only read. A window for Windows and Linux, a terminal version for Linux, a UI in English, German, Italian, Spanish, French and Japanese.
+**Clean up once, scrape once, export everywhere.** Turns several ROM collections into one clean collection, and that into the right version for each of your devices. Free software for Windows and Linux, in six languages.
+
+[Download](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) · [Watch the video](https://youtu.be/D1yXZQXg-iM) · [Questions and ideas](https://github.com/arved9926/rom-cleanup-workbench/discussions) · [Report a bug](https://github.com/arved9926/rom-cleanup-workbench/issues)
+
+> **Alpha version:** The program only reads your collections. Keep a backup anyway, and check an export before you rely on it.
+
+## Does this sound familiar?
+
+- The same game is on three cards, in four versions and under five names.
+- One device wants `snes`, the next one `SFC`, and the pictures belong somewhere else each time.
+- You scrape the same games again for every new card.
+- The new card is smaller than the collection, and you pick by hand what goes along.
+
+Rom Cleanup Workbench takes care of this in one place, and your collections stay as they are.
+
+## How it works
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Rom%20Cleanup%20Workbench/docs/logo/overview-dark.jpg">
-  <img src="Rom%20Cleanup%20Workbench/docs/logo/overview.jpg" alt="The way at a glance: several unsorted repositories come together in the Collections View; from it the program builds one golden copy, and from the golden copy a version for each target platform">
+  <img src="Rom%20Cleanup%20Workbench/docs/logo/overview.jpg" alt="The way at a glance: several collections come together in one view; from it the program builds one golden copy, and from the golden copy a version for each target platform">
 </picture>
 
-- **Repositories:** You begin with your collections, for example one of your own, the card of a device and a ROM pack. They are often unsorted and hold many games several times. You include them; the program only reads them and changes nothing in them.
-- **Collections View:** Here you see all collections in one view, ordered by platform. Your rules decide which version of a game stays, for example USA before Japan, and you can change every decision by hand. Up to here everything is only a plan.
-- **Golden copy:** `F12` builds the one clean collection from the plan, as a copy of its own in the game repository: without the discarded duplicates, with uniform names, game information and media. Missing pictures and descriptions are fetched here from [ScreenScraper.fr](https://www.screenscraper.fr), the only source supported at present, or added with a dedicated scraper of your own that you point at the golden copy.
-- **Target platforms:** The export (`b`) makes a version of its own from the golden copy for each device, with the folder names and media the device expects. If you like, a target profile chooses what goes along, for example only certain platforms, genres or a maximum size.
+1. **Include your collections:** folders, SD cards and ROM packs. The program only reads them.
+2. **Decide:** Your rules decide which version of a game stays, for example USA before Japan. You can change every decision by hand.
+3. **Build the golden copy:** one clean collection as a copy of its own, without the discarded duplicates and with uniform names. Missing pictures, videos and descriptions come from [ScreenScraper.fr](https://www.screenscraper.fr).
+4. **Export:** a version of its own for each device, with the right folders and media. Profiles choose by platform, genre, stars or size.
 
-If another collection comes along later, you go the same way again: include, check, `F12`, export. Golden copy and export then only copy what is new or has changed.
+If another collection comes along later, you go the same way again. Only what is new or has changed is copied then.
 
-**Important:** This is still an alpha version. The program does not write into your collections, but keep a backup of them, and check the golden copy and the exports before you put them on a device.
+## For these systems
 
-The documentation is the user guide (PDF): [English](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - User Guide.pdf>) · [Deutsch](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>) · [Italiano](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guida utente.pdf>) · [Español](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guía del usuario.pdf>) · [Français](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guide utilisateur.pdf>) · [日本語](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - ユーザーガイド.pdf>)
+**Knulli / Batocera · muOS · Onion (Miyoo Mini) · RetroPie · Anbernic Linux (stock firmware) · Anbernic Android (folders for ES-DE)**
 
-## Quick start
+Is yours missing? Suggest it under [Ideas](https://github.com/arved9926/rom-cleanup-workbench/discussions/categories/ideas).
 
-Take an installation package from the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), no Python needed: `RomCleanupWorkbench-<version>-Setup.exe` for Windows (the window), the AppImage or the `.tar.gz` for Linux (window and terminal version). The user guide explains the installation step by step in chapter 6. Then start the program and choose the folder with your games.
+## Getting started
 
-### From the source code
+1. Download the package from the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest): `Setup.exe` or ZIP for Windows, AppImage or `.tar.gz` for Linux. You do not need Python.
+2. Windows warns at the first start, because the program is not signed: **More info**, then **Run anyway**.
+3. Want to practise first? The start menu entry `Rom Cleanup Workbench - Tutorial` creates small collections with made-up games (on Linux with `--tutorial`).
 
-Install Python 3.10 or newer, then download this repository (**Code → Download ZIP**, unpack it and rename the folder `rom-cleanup-workbench-main` to `rom-cleanup-workbench`) or clone it with Git.
+| Language | Installation and first steps | Tutorial | User guide |
+| :--- | :--- | :--- | :--- |
+| English | [README](<Rom Cleanup Workbench/README.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - User Guide.pdf>) |
+| Deutsch | [README](<Rom Cleanup Workbench/README.de.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>) |
+| Italiano | [README](<Rom Cleanup Workbench/README.it.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Italiano).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guida utente.pdf>) |
+| Español | [README](<Rom Cleanup Workbench/README.es.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Español).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guía del usuario.pdf>) |
+| Français | [README](<Rom Cleanup Workbench/README.fr.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutoriel.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guide utilisateur.pdf>) |
+| 日本語 | [README](<Rom Cleanup Workbench/README.ja.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - チュートリアル.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - ユーザーガイド.pdf>) |
 
-On Windows, the window needs no further packages:
+## Good to know
 
-```powershell
-cd "rom-cleanup-workbench\Rom Cleanup Workbench"
-python rom_cleanup_workbench.py "D:\Games"
-```
-
-On Linux, the terminal version needs Textual in a virtual environment:
-
-```bash
-cd "rom-cleanup-workbench/Rom Cleanup Workbench"
-python3 -m venv ~/venvs/rom-cleanup-workbench
-~/venvs/rom-cleanup-workbench/bin/pip install textual==8.2.8
-~/venvs/rom-cleanup-workbench/bin/python rom_cleanup_workbench.py ~/roms
-```
-
-The shipped settings: English, priority USA > Europe > none > Japan > Beta, no delete keywords. Change them in the program with `s`. The user guide explains the keys and all rules.
+- The program contains no games and downloads none.
+- For ScreenScraper.fr you need a free account of your own there. Other sources are not supported at present; for those, point a scraper of your own at the golden copy.
+- It does not check sets against DAT files as RomVault or clrmamepro do; it chooses by your rules.
+- It was programmed with [Claude Code](https://claude.com/claude-code).
 
 ## License
 
-Copyright (C) 2026 M. Kärcher. Free software under the GNU General Public License, version 3 or later; see [LICENSE](LICENSE). Use at your own risk: there is no warranty. Keep a backup of your ROM collection.
-
-Programming: Claude Code. You can develop the program further with Claude Code yourself; the user guide shows how.
+Copyright (C) 2026 M. Kärcher. Free software under the GNU General Public License, version 3 or later; see [LICENSE](LICENSE). Use at your own risk, without any warranty.

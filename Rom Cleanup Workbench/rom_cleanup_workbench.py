@@ -16,7 +16,7 @@
 
 File names: <game name> (region or extra info) (...).<file type>
 For each game name the file with the highest region priority is kept, all
-others are marked for deletion. Details are in README.md.
+others are marked for deletion. Details are in docs/reference.md.
 """
 
 from __future__ import annotations
