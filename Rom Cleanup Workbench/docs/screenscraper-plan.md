@@ -1,6 +1,6 @@
 # ScreenScraper anbinden – Konzept
 
-Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Die Bauabschnitte 1 bis 3 sind fertig. Im Programm ist davon noch nichts zu sehen.
+Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Die Bauabschnitte 1 bis 4 sind fertig: Im Fenster gibt es die Einstellungen und den Knopf `Scrapen...`.
 
 ## Ziel
 
@@ -29,7 +29,7 @@ Das legt der Nutzer in den Einstellungen fest: Er wählt an, welche Angaben und 
 ## Ablauf für den Nutzer
 
 1. **Einmalig: Einstellungen → `ScreenScraper...`.** Benutzername und Passwort eingeben, `Verbindung prüfen`. Das Programm zeigt, was das Konto heute noch erlaubt. Dazu: bevorzugte Sprachen für die Beschreibung und die Auswahl, welche Angaben und Medien gefüllt werden.
-2. **Seite der Golden Copy (`g`): Knopf `Scrapen...`.** Er gilt für die gewählten Plattformen oder für alle.
+2. **Seite der Golden Copy (`g`): Knopf `Scrapen...`.** Er gilt für die gewählte Plattform oder für alle.
 3. **Die Frage vorher** nennt die Zahl der Spiele je Plattform, was ihnen fehlt, wie viele Abfragen das etwa kostet und wie viele heute noch frei sind. Die Frage selbst schickt noch keine Spiele ab.
 4. **Der Lauf** zeigt Fortschritt und Restzeit und lässt sich jederzeit anhalten. Was bis dahin geholt ist, bleibt.
 5. **Ist das Tageskontingent verbraucht,** hält der Lauf sauber an. Am nächsten Tag macht derselbe Knopf dort weiter.
@@ -76,9 +76,9 @@ Was davon geholt wird, bestimmt die Auswahl unter „Was als Lücke gilt“.
 
 **Die Entwickler-Zugangsdaten** (`devid`, `devpassword`) gehören zum Programm, nicht zum Nutzer. Unser Quelltext ist öffentlich, deshalb:
 
-- Sie stehen **nie im Git**. Der Bau der Pakete liest sie aus einer Datei außerhalb des Repositorys.
+- Sie stehen **nie im Git**. Der Bau der Pakete liest sie aus einer Datei außerhalb des Repositorys, die die Umgebungsvariable `ROM_CLEANUP_WORKBENCH_SCREENSCRAPER` nennt, und übernimmt daraus nur `devid` und `devpassword`.
 - Auch in den fertigen Paketen sind sie nicht wirklich geheim, denn wer sucht, findet sie. ScreenScraper ist mit diesem Weg ausdrücklich einverstanden.
-- Wer das Programm aus dem Quelltext startet, hat die Funktion nicht, es sei denn, er trägt eigene Zugangsdaten ein.
+- Wer das Programm aus dem Quelltext startet, hat die Funktion nicht, es sei denn, dieselbe Umgebungsvariable nennt eine Datei mit eigenen Zugangsdaten.
 
 **Das Passwort des Nutzers:**
 
@@ -108,7 +108,8 @@ Es gibt eine eigene Grenze für **nicht gefundene** Spiele. Das kann die engere 
 | 403 Benutzerdaten falsch | anhalten, Konto prüfen; es gilt der Benutzername, nicht die E-Mail-Adresse |
 | 423 API geschlossen | anhalten, später erneut |
 | 426 Programm gesperrt | anhalten, nicht wieder versuchen, Hinweis auf eine neue Version |
-| kein Netz, Serverfehler | nach 5 Sekunden noch einmal versuchen, dann anhalten, nichts als „nicht gefunden“ merken |
+| kein Netz, Serverfehler | nach 5 Sekunden noch einmal versuchen; antwortet der Server sonst noch, dieses Spiel überspringen, sonst anhalten; nichts als „nicht gefunden“ merken |
+| unverständliche Antwort | Spiel überspringen und im Bericht nennen; nach drei solchen Spielen nacheinander anhalten |
 
 Begonnen wird mit einer Abfrage zur Zeit. Mehr, soweit das Konto es erlaubt, kommt erst in einem späteren Abschnitt.
 
@@ -122,6 +123,7 @@ ScreenScraper wird behandelt wie eine Sammlung, die `Nur Informationen und Medie
 
 Neu:
 
+- **`workbench_scrape_run.py`**: Konto, Auswahl, Suche nach Lücken, der Lauf über viele Spiele und der Bericht.
 - **`workbench_scrape.py`**: Zuordnung der Systeme, Prüfung, ob eine Antwort zur Datei passt, Übersetzung in unsere Felder und Füllen der Lücken.
 - **`workbench_screenscraper.py`**: Abfragen, Quoten und Fehler. Nur Standardbibliothek (`urllib`, `json`), keine neue Abhängigkeit. Es ist das erste Modul, das ins Internet geht; alle Netzzugriffe bleiben in dieser einen Datei.
 - **Tabelle `scraper_checksums`**: SHA-256 → CRC32, MD5, SHA-1, Größe.
@@ -140,11 +142,11 @@ Neu:
 | 1 | Abfragemodul mit Quoten und Fehlern, Prüfsummen, Tabellen, nachgestellter Server – **gebaut 2026-12-18** | nein |
 | 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien, zweite Abfrage bei ZIP-Dateien | ja; **gebaut 2026-12-18**, an Kopien von acht Spielen mit dem echten ScreenScraper geprüft |
 | 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Wortlaut der Fehler, Zählweise der Quote – **erledigt 2026-12-18** | **ja** |
-| 4 | Einstellungen mit Konto und Auswahl, `Scrapen...` im Fenster, Bericht | ja |
+| 4 | Einstellungen mit Konto und Auswahl, `Scrapen...` im Fenster, Bericht – **gebaut 2026-12-18**, im Fenster mit kopierten Spielen und dem echten ScreenScraper geprüft | ja |
 | 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` | ja |
-| 6 | Terminal-Version, mehrere Abfragen gleichzeitig, sechs Sprachen, Handbücher, READMEs | ja |
+| 6 | Terminal-Version, mehrere Abfragen gleichzeitig, Handbücher, READMEs; Pakete mit Entwickler-Zugang bauen und prüfen | ja |
 
-Als Nächstes: 4. Dabei auch die beiden neuen Module in die Paketlisten in `installer/` aufnehmen.
+Als Nächstes: 5. Die Texte des Fensters liegen schon in allen sechs Sprachen vor, und die drei neuen Module stehen in den Paketlisten in `installer/`.
 
 ## Nicht vorgesehen
 

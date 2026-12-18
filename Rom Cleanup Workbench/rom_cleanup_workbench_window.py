@@ -535,6 +535,9 @@ class SettingsPanel:
         for row, button in enumerate(self.played_buttons, start=7):
             button.grid(row=row, column=0, sticky="w", pady=(0, 6))
 
+        ttk.Button(right, text="ScreenScraper...", command=window.open_screenscraper).grid(
+            row=9, column=0, sticky="nw", pady=(22, 0))
+
         # Where text is typed, the window's keys must not fire: An "x" in a region name marks nothing.
         for widget in (language_box, self.regions, new_entry, tags_entry):
             widget.bindtags((str(widget), widget.winfo_class(), "all"))
@@ -617,6 +620,125 @@ class SettingsPanel:
         """Returns to the file list without saving."""
         self.window.close_settings()
         return "break"
+
+
+class ScreenScraperPanel:
+    """The account at ScreenScraper, what it may fill and the language of the descriptions (Merkliste 163). Lies on
+    top of the settings or the golden copy's page like a question: until it closes, everything else is locked."""
+
+    def __init__(self, window: "ReviewWindow", note: str | None = None):
+        from workbench_scrape import FIELDS, MEDIA
+        from workbench_scrape_run import load_account, load_choice, shown_name
+
+        self.window = window
+        self.saved = load_account(window.settings_path)
+        wanted, language = load_choice(window.settings_path)
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+        self.answer = tk.IntVar(window.root, -1)
+        heading = ttk.Frame(frame)
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 20))
+        ttk.Button(heading, text=tr("settings.cancel"), command=lambda: self.answer.set(0)).pack(side="right")
+        ttk.Button(heading, text=tr("settings.save"), command=self.save).pack(side="right", padx=8)
+        ttk.Label(heading, text="ScreenScraper", font=window.bold_font).pack(side="left")
+        area = _ScrollArea(frame)
+        area.grid(row=1, column=0, sticky="nsew")
+        inner = area.inner
+        inner.columnconfigure(0, weight=1)
+
+        def text(value: str, pady, **options):
+            label = ttk.Label(inner, text=value, **options)
+            label.grid(column=0, sticky="ew", pady=pady)
+            label.bind("<Configure>", lambda event: label.configure(wraplength=max(event.width, 1)))
+            return label
+
+        if note:
+            text(note, (0, 20), foreground=_CHANGED_TEXT)
+        text(tr("scrape.account_heading"), (0, 12), font=window.bold_font)
+        self.name = tk.StringVar(frame, self.saved.name if self.saved else "")
+        self.password = tk.StringVar(frame)
+        fields = []
+        for key, variable, shown in (("scrape.user", self.name, ""), ("scrape.password", self.password, "\u2022")):
+            text(tr(key), (0, 4))
+            field = ttk.Entry(inner, textvariable=variable, width=32, show=shown)
+            field.grid(column=0, sticky="w", pady=(0, 12))
+            fields.append(field)
+        if self.saved:
+            text(tr("scrape.password_kept"), (0, 4), foreground=_LIGHT_GRAY)
+        text(tr("scrape.password_place"), (0, 12), foreground=_LIGHT_GRAY)
+        ttk.Button(inner, text=tr("scrape.check"), command=self.check).grid(column=0, sticky="w")
+        self.result = text("", (8, 20))
+        text(tr("scrape.wanted"), (0, 8), font=window.bold_font)
+        boxes = ttk.Frame(inner)
+        boxes.grid(column=0, sticky="w", pady=(0, 20))
+        self.wanted = {}
+        for column, names in enumerate((FIELDS, MEDIA)):
+            for row, name in enumerate(names):
+                self.wanted[name] = tk.BooleanVar(frame, name in wanted)
+                ttk.Checkbutton(boxes, text=shown_name(name), variable=self.wanted[name]).grid(
+                    row=row, column=column, sticky="w", padx=(0, 40), pady=2)
+        text(tr("scrape.language"), (0, 8))
+        self.languages = {tr("scrape.language_program"): None, **{name: code for code, name in LANGUAGE_NAMES.items()}}
+        self.language = tk.StringVar(frame, next(name for name, code in self.languages.items() if code == language))
+        box = ttk.Combobox(inner, textvariable=self.language, values=list(self.languages), state="readonly", width=24)
+        box.grid(column=0, sticky="w", pady=(0, 8))
+        for widget in (*fields, box):  # an x typed here is a letter, not a key of the list
+            widget.bindtags((str(widget), widget.winfo_class(), "all"))
+            widget.bind("<Escape>", lambda _event: self.answer.set(0) or "break")
+            window.bind_zoom(widget)
+        for field in fields:
+            field.bind("<Return>", lambda _event: self.save() or "break")
+        area.watch()
+        self.first = fields[0]
+
+    def account(self):
+        """What the fields say; an empty password is the one saved, as long as the name is the same."""
+        from workbench_screenscraper import Login
+
+        name, password = self.name.get().strip(), self.password.get()
+        if not password and self.saved is not None and name.casefold() == self.saved.name.casefold():
+            password = self.saved.password
+        return Login(name, password) if name and password else None
+
+    def check(self) -> None:
+        from workbench_scrape_run import developer_login, error_text, free_today
+        from workbench_screenscraper import Client, ScreenScraperError
+
+        account, developer = self.account(), developer_login()
+        if account is None or developer is None:
+            self._show(tr("scrape.incomplete" if account is None else "scrape.no_access"), False)
+            return
+        self._show(tr("scrape.connecting"), True)
+        self.window.root.update_idletasks()
+        try:
+            limits = self.window._wait_for(Client(developer, account, timeout=20).account)
+        except ScreenScraperError as error:
+            self._show(error_text(error.kind), False)
+            return
+        lines = [tr("scrape.checked")]
+        if limits.per_day is not None:
+            lines.append(tr("scrape.free", free=_count(free_today(limits)), limit=_count(limits.per_day)))
+        self._show(" ".join(lines), True)
+
+    def _show(self, text: str, good: bool) -> None:
+        self.result.configure(text=text, foreground=_KEEP_TEXT if good else _CHANGED_TEXT)
+
+    def save(self) -> None:
+        from workbench_scrape_run import save_account, save_choice
+
+        account = self.account()
+        if account is None and (self.name.get().strip() or self.password.get()):
+            self._show(tr("scrape.incomplete"), False)
+            return
+        try:
+            save_account(self.window.settings_path, account)  # both fields emptied: forgets the account
+            save_choice(self.window.settings_path, [name for name, tick in self.wanted.items() if tick.get()],
+                        self.languages[self.language.get()])
+        except OSError as error:
+            self._show(str(error), False)
+            return
+        self.answer.set(1)
 
 
 class KeysPanel:
@@ -703,6 +825,10 @@ class GoldenPanel:
             button = ttk.Button(controls, text=tr(key), command=command)
             button.pack(side="left", padx=(8, 0))
             self.controls.append(button)
+        # What is missing comes from ScreenScraper (Merkliste 163); while it runs the button stops it.
+        self.scrape_button = ttk.Button(controls, text=tr("scrape.button"), command=window.scrape)
+        self.scrape_button.pack(side="left", padx=(24, 0))
+        self.controls.append(self.scrape_button)
         self.back_button = ttk.Button(controls, text=tr("golden.back_button"), command=window.close_golden)
         self.back_button.pack(side="right")
         self.controls.append(self.back_button)
@@ -754,6 +880,13 @@ class GoldenPanel:
                     widget.state(["disabled"] if busy else ["!disabled", "readonly"])
                 else:
                     widget.state(["disabled"] if busy else ["!disabled"])
+        self.show_scraping(busy and self.window.scrape_stop is not None)
+
+    def show_scraping(self, running: bool) -> None:
+        """During a run with ScreenScraper its button stops it."""
+        self.scrape_button.configure(text=tr("scrape.stop" if running else "scrape.button"))
+        if running:
+            self.scrape_button.state(["disabled"] if self.window.scrape_stop.is_set() else ["!disabled"])
 
     @staticmethod
     def _title(column: str) -> str:
@@ -1968,6 +2101,7 @@ class ReviewWindow:
         self.folder_panel = None
         self.keys_panel = None  # all keys, on F1 or ?
         self.info_panel = None  # the game view (i) or the gamelist report (g)
+        self.scrape_stop = None  # the event that stops a run with ScreenScraper, while one runs
         self.golden_panel = None  # g in the overview: the golden copy, one row per folder
         self.profile_form = None  # a profile's form on the golden copy's page
         self.edit_panel = None  # the form for a game's information (e in the game view)
@@ -3148,6 +3282,132 @@ class ReviewWindow:
                            BACKENDS[0])
         if backend is not None:
             self.export_to(backend)
+
+    def open_screenscraper(self, note: str | None = None) -> bool:
+        """ScreenScraper... in the settings, and before the first run; True if it was saved."""
+        if self._questions:
+            return False
+        panel = ScreenScraperPanel(self, note)
+        self._questions.append((panel.frame, panel.answer, [None, True], 0))
+        panel.frame.place(in_=self.middle, relx=0, rely=0, relwidth=1, relheight=1)
+        panel.frame.lift()
+        self._refresh_locks()
+        panel.first.focus_set()
+        try:
+            self.root.wait_variable(panel.answer)
+            saved = panel.answer.get() == 1
+        except tk.TclError:  # the window was destroyed meanwhile
+            return False
+        self._questions.pop()
+        panel.frame.destroy()
+        self._refresh_locks()
+        if self.golden_panel is not None:
+            self.golden_panel.tree.focus_set()
+        else:
+            self._focus_after_question()
+        return saved
+
+    def scrape(self) -> None:
+        """Scrape... on the golden copy's page (Merkliste 163): what the kept games lack comes from ScreenScraper,
+        after a question that names the games and the requests; during the run the button stops it."""
+        from workbench_scrape_run import (
+            developer_login, error_text, languages_of, load_account, load_choice, run_scrape, scrape_plan,
+        )
+        from workbench_screenscraper import Client, ScreenScraperError, Stopped
+
+        if self.scrape_stop is not None:
+            self.scrape_stop.set()
+            self.golden_panel.show_scraping(True)
+            self.status.set(tr("scrape.stopping"))
+            return
+        if not self._golden_page_free():
+            return
+        title, root, okay = "ScreenScraper", self.collection_root, (("dialog.ok", True),)
+        developer = developer_login()
+        if developer is None:
+            self.ask("info", title, tr("scrape.no_access"), okay, True)
+            return
+        account = load_account(self.settings_path)
+        if account is None:
+            if not self.open_screenscraper(tr("scrape.no_account")):
+                return
+            account = load_account(self.settings_path)
+            if account is None:
+                return
+        row = self.golden_panel.selected()
+        one = [(tr("scrape.only", folder=row.name), row.name)] if row is not None else []
+        only = self.ask("question", title, tr("scrape.scope"),
+                        [*one, ("scrape.all", ""), ("settings.cancel", None)], row.name if row is not None else "")
+        if only is None:
+            return
+        try:
+            config = self.config_loader()
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
+            return
+        wanted, language = load_choice(self.settings_path)
+        stop = threading.Event()
+        client = Client(developer, account, stop=stop)
+
+        def prepare(report):
+            try:
+                client.account()
+            except Stopped:
+                return None
+            except ScreenScraperError as error:
+                raise ValueError(error_text(error.kind)) from None
+            plan = scrape_plan(root, config, wanted, languages_of(language), only or None,
+                               lambda platform, number, count: report(tr(
+                                   "scrape.planning", platform=platform, number=number, count=count), number, count))
+            plan.limits = client.limits
+            return plan
+
+        def planned(plan, error) -> None:
+            self.scrape_stop = None
+            self.golden_panel.show_scraping(False)
+            self.status.set("")
+            if error is not None:
+                self.ask("error", title, error, okay, True)
+            elif plan is None or stop.is_set():
+                return
+            elif not plan.jobs:
+                self.ask("info", title, "\n".join([tr("scrape.nothing"), *plan.left_out()]), okay, True)
+            elif self.ask("question", title, plan.message(), (("scrape.start", True), ("settings.cancel", False)), True):
+                self.scrape_stop = stop
+                self._in_background(lambda report: run_scrape(plan, client, config, report, stop), finished,
+                                    writing=True, banner=tr("scrape.patience"))
+
+        def finished(outcome, error) -> None:
+            self.scrape_stop = None
+            self.golden_panel.show_scraping(False)
+            self.status.set("")
+            if error is not None:
+                self.had_errors = True
+                self.ask("error", title, error, okay, True)
+            else:
+                self.ask("warning" if outcome.error or outcome.disk_error else "info", title, outcome.message(),
+                         okay, True)
+            self._reopen_golden()  # also after an error: the games filled before it are in the database
+
+        self.scrape_stop = stop
+        self._in_background(prepare, planned, banner=tr("scrape.connecting"))
+
+    def _reopen_golden(self) -> None:
+        """The golden copy's page anew, with the states after a change of the database; its folder stays chosen."""
+        if self.golden_panel is None:
+            return
+        row = self.golden_panel.selected()
+        self.close_golden()
+        self._overview_rows = None
+        self.show_overview()
+        if self.overview_panel is None:
+            return
+        self.open_golden()
+        tree = self.golden_panel.tree
+        if row is not None and tree.exists(row.name):
+            tree.selection_set(row.name)
+            tree.focus(row.name)
+            tree.see(row.name)
 
     def close_golden(self) -> None:
         if self.golden_panel is None or self._golden_busy():

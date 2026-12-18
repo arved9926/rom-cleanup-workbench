@@ -1,0 +1,543 @@
+# Rom Cleanup Workbench
+# Copyright (C) 2026 M. Kärcher
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+# even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this program.
+# If not, see <https://www.gnu.org/licenses/>.
+
+"""A run over many games with ScreenScraper (Merkliste 163, docs/screenscraper-plan.md): the account, what the user
+wants filled, which games lack something, the run itself and its report. Nothing here draws anything.
+
+The user's password lies encrypted in a file of its own in the settings folder (Windows: only this user can read
+it; elsewhere the file is readable for the user alone), never in the game repository. The program's own
+credentials come with the packages; they are not in the source.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from rom_cleanup_workbench import parse_tag_groups
+from translations import LANGUAGES, current_language, tr
+from workbench_enrich import DONOR, is_arcade_folder
+from workbench_scrape import DEFAULT_WANTED, FIELDS, MEDIA, SOURCE, fill, find, kept, missing, region_codes, \
+    system_number, translate
+from workbench_screenscraper import BAD_ANSWER, BAD_REQUEST, OFFLINE, Answer, AnswerStore, Client, Limits, Login, \
+    ScreenScraperError, Stopped
+from workbench_state import _load_settings, _save_settings
+
+# The program's credentials ---------------------------------------------------------------------------
+
+DEVELOPER_VARIABLE = "ROM_CLEANUP_WORKBENCH_SCREENSCRAPER"  # for a start from the source: the file with them
+DEVELOPER_FILE = "screenscraper.txt"  # in the packages; lines "devid = ..." and "devpassword = ..."
+
+
+def developer_login() -> Login | None:
+    """The credentials of the program itself; None if this copy of it has none (a start from the source)."""
+    named = os.environ.get(DEVELOPER_VARIABLE, "").strip()
+    bundled = getattr(sys, "_MEIPASS", None)
+    path = Path(named) if named else Path(bundled) / DEVELOPER_FILE if bundled else None
+    if path is None:
+        return None
+    values = {}
+    try:
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            key, equals, value = line.partition("=")
+            if equals and not key.lstrip().startswith("#"):
+                values[key.strip()] = value.strip()
+    except (OSError, ValueError):
+        return None
+    if not values.get("devid") or not values.get("devpassword"):
+        return None
+    return Login(values["devid"], values["devpassword"])
+
+
+# The user's account ----------------------------------------------------------------------------------
+
+ACCOUNT_FILE = "rom_cleanup_workbench_screenscraper.json"
+
+
+def load_account(settings_path: Path) -> Login | None:
+    """The account saved; None without one, or if its password cannot be read (another user's, say)."""
+    values = _load_settings(Path(settings_path).with_name(ACCOUNT_FILE))
+    name, password = values.get("name"), values.get("password")
+    if not isinstance(name, str) or not isinstance(password, str) or not name:
+        return None
+    try:
+        text = _unprotect(base64.b64decode(password)).decode("utf-8")
+    except (OSError, ValueError):
+        return None
+    return Login(name, text) if text else None
+
+
+def save_account(settings_path: Path, account: Login | None) -> None:
+    """None forgets the account."""
+    path = Path(settings_path).with_name(ACCOUNT_FILE)
+    if account is None:
+        path.unlink(missing_ok=True)
+        return
+    password = base64.b64encode(_protect(account.password.encode("utf-8"))).decode("ascii")
+    partial = path.with_name(path.name + ".part")
+    partial.unlink(missing_ok=True)
+    with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
+        json.dump({"name": account.name, "password": password}, handle, indent=2)
+        handle.write("\n")
+    os.replace(partial, path)
+
+
+def _protect(data: bytes) -> bytes:
+    return _windows_protection("CryptProtectData", data) if sys.platform == "win32" else data
+
+
+def _unprotect(data: bytes) -> bytes:
+    return _windows_protection("CryptUnprotectData", data) if sys.platform == "win32" else data
+
+
+def _windows_protection(function: str, data: bytes) -> bytes:
+    """Windows encrypts for the user who is logged on (DPAPI): copied to another computer the file is useless."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_char))]
+
+    buffer = ctypes.create_string_buffer(data, len(data))
+    source, result = Blob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))), Blob()
+    call = getattr(ctypes.WinDLL("crypt32", use_last_error=True), function)
+    if not call(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(result)):  # 1: never ask
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(result.data, result.size)
+    finally:
+        free = ctypes.WinDLL("kernel32").LocalFree
+        free.argtypes = [ctypes.c_void_p]
+        free(ctypes.cast(result.data, ctypes.c_void_p))
+
+
+# What the user wants ---------------------------------------------------------------------------------
+
+_SETTINGS_KEY = "screenscraper"
+
+
+def load_choice(settings_path: Path) -> tuple[frozenset, str | None]:
+    """(the fields and media to fill, the language of the descriptions); None: the program's language."""
+    values = _load_settings(Path(settings_path)).get(_SETTINGS_KEY)
+    values = values if isinstance(values, dict) else {}
+    wanted, language = values.get("wanted"), values.get("language")
+    if isinstance(wanted, list):
+        wanted = frozenset(name for name in (*FIELDS, *MEDIA) if name in wanted)
+    else:
+        wanted = DEFAULT_WANTED
+    return wanted, language if isinstance(language, str) and language in LANGUAGES else None
+
+
+def save_choice(settings_path: Path, wanted, language: str | None) -> None:
+    _save_settings(Path(settings_path), **{_SETTINGS_KEY: {
+        "wanted": [name for name in (*FIELDS, *MEDIA) if name in wanted], "language": language}})
+
+
+def languages_of(language: str | None) -> list[str]:
+    return list(dict.fromkeys([language or current_language(), "en"]))
+
+
+def shown_name(name: str) -> str:
+    """The name of a field or medium, as the settings and the report show it."""
+    return tr(f"game.field.{name}" if name in FIELDS else f"scrape.media.{name}")
+
+
+# Which games lack something ---------------------------------------------------------------------------
+
+# Seconds, seen 2026-12-18 with a normal account (128 KB a second): an answer, then each medium.
+_ANSWER_TIME = 3
+_MEDIUM_TIME = {"boxart": 3, "video": 15, "image": 2, "wheel": 2, "manual": 40}
+_HACK = re.compile(r"hack.*|h\d*[a-z]?|t[+-].*|trad.*", re.IGNORECASE)
+
+
+@dataclass
+class Job:
+    """A game that lacks something ScreenScraper may have."""
+
+    folder: str  # the platform folder its entry belongs to
+    rom: str  # as its entry names it
+    file: str  # as the scan names it
+    path: Path
+    system: int
+    arcade: bool
+    members: list | None
+    sha256: str | None
+    stamp: tuple  # (size, change time) of the file
+    info: dict | None  # what is known of it, with what its other versions hand over
+    gaps: list
+    requests: int  # about so many
+    seconds: int
+    later: tuple = ()  # the order: known releases first, hacks last
+
+
+@dataclass
+class ScrapePlan:
+    root: Path
+    wanted: frozenset
+    languages: list
+    jobs: list = field(default_factory=list)
+    not_ready: list = field(default_factory=list)  # folders never scanned, or changed since
+    no_system: list = field(default_factory=list)  # folders of no system there
+    known_gaps: int = 0  # games with gaps ScreenScraper has nothing for, by the kept answers
+    limits: Limits | None = None
+
+    @property
+    def requests(self) -> int:
+        return sum(job.requests for job in self.jobs)
+
+    def message(self) -> str:
+        """The question before the run."""
+        lines = [tr("scrape.question", count=_number(len(self.jobs)))]
+        seconds = sum(job.seconds for job in self.jobs)
+        lines.append(tr("scrape.cost", requests=_number(self.requests), span=_span(seconds)))
+        if self.limits is not None and self.limits.per_day is not None:
+            free = free_today(self.limits)
+            lines.append(tr("scrape.free", free=_number(free), limit=_number(self.limits.per_day)))
+            if free < self.requests:
+                lines.append(tr("scrape.not_enough"))
+        lacking = Counter(gap for job in self.jobs for gap in job.gaps)
+        lines += ["", tr("scrape.lacking")]
+        lines += [f"  {shown_name(name)}: {_number(lacking[name])}" for name in (*FIELDS, *MEDIA) if lacking[name]]
+        lines += ["", tr("scrape.platforms")]
+        lines += [f"  {_shown(folder)}: {_number(count)}"
+                  for folder, count in sorted(Counter(job.folder for job in self.jobs).items())]
+        return "\n".join(lines + self.left_out())
+
+    def left_out(self) -> list[str]:
+        lines = []
+        if self.known_gaps:
+            lines += ["", tr("scrape.known_gaps", count=_number(self.known_gaps))]
+        if self.not_ready:
+            lines += ["", tr("scrape.not_ready", names=", ".join(map(_shown, self.not_ready)))]
+        if self.no_system:
+            lines += ["", tr("scrape.no_system", names=", ".join(map(_shown, self.no_system)))]
+        return lines
+
+
+def free_today(limits: Limits) -> int:
+    return max(0, (limits.per_day or 0) - limits.today)
+
+
+def _number(value: int) -> str:
+    return f"{value:,}".replace(",", tr("number.thousands"))
+
+
+def _shown(folder: str) -> str:
+    from workbench_db import shown_key
+
+    return shown_key(folder)
+
+
+def _span(seconds: float) -> str:
+    if seconds < 3600:
+        return tr("time.minutes", minutes=max(1, round(seconds / 60)))
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return tr("time.hours", hours=hours, minutes=minutes)
+
+
+def scrape_plan(root: Path, config, wanted, languages: list[str], only: str | None = None, progress=None,
+                now=None) -> ScrapePlan:
+    """The kept games of the collection that lack something of wanted. only: one folder of the golden copy.
+    Reads only the database and asks ScreenScraper nothing. progress(platform, number, count)."""
+    from workbench_db import (
+        CHANGED, NO_GAMES_STATES, NOT_SCANNED, Collection, golden_target, open_platform, folder_path, overview,
+        with_own_settings,
+    )
+
+    root = Path(root)
+    plan = ScrapePlan(root, frozenset(wanted), languages)
+    rows = [row for row in overview(root, config) if not row.merged_into and not row.parent
+            and row.state not in NO_GAMES_STATES and (row.has_games or row.sources)]
+    rows = [row for row in rows if only is None or golden_target(row) == only]
+    for number, row in enumerate(rows, 1):
+        if progress:
+            progress(row.folder, number, len(rows))
+        if row.state in (NOT_SCANNED, CHANGED):
+            plan.not_ready.append(row.folder)
+            continue
+        with Collection(root) as collection:
+            own_config = with_own_settings(config, collection.own_config(row.folder))
+        results = open_platform(root, folder_path(root, row.folder), own_config)
+        with Collection(root) as collection:
+            _plan_platform(plan, collection, [row.folder, *row.sources], results, own_config, now)
+    plan.jobs.sort(key=lambda job: job.later)  # stable: otherwise platform by platform
+    return plan
+
+
+def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, config, now) -> None:
+    from workbench_gamelist import is_side_file
+    from workbench_golden import _heirs
+    from workbench_ports import ports_folder
+    from workbench_db import folder_path
+
+    store = AnswerStore(collection)
+    heirs = _heirs(plan.root, results, members)
+    kept_files = {_path_key(entry.path) for result in results for entry in result.keep}
+    infos = {folder: collection.game_info(folder) for folder in members}
+    by_rom = {folder: {rom.casefold(): info for rom, info in infos[folder].items()} for folder in members}
+    for folder in members:
+        directory = folder_path(plan.root, folder)
+        system = system_number(folder, collection.assigned_system(folder))
+        if system is None or ports_folder(directory):
+            plan.no_system.append(folder)
+            continue
+        arcade = is_arcade_folder(folder)
+        facts = collection.load_facts(folder) or []
+        sheets = [str(PurePosixPath(item.name).with_suffix("")).casefold() for item in facts
+                  if PurePosixPath(item.name).suffix.casefold() in _SHEETS]
+        for item in facts:
+            path = directory / item.name
+            if _path_key(path) not in kept_files or is_side_file(item.name) or _is_track(item.name, sheets):
+                continue
+            info = infos[folder].get(item.name) or by_rom[folder].get(item.name.casefold())
+            if info is not None and (info["kind"] != "game" or (info.get("name") or "").startswith(NO_GAME)):
+                continue
+            rom = info["rom"] if info is not None else item.name
+            info = _with_twins(info, folder, item.name, heirs, by_rom)
+            gaps = missing(info, plan.wanted)
+            if not gaps:
+                continue
+            members_of = [(member.name, member.sha256) for member in item.members] if item.members else None
+            sha256 = item.sha256 or store.file_checksum(folder, item.name, item.size, item.mtime_ns)
+            job = Job(folder, rom, item.name, path, system, arcade, members_of, sha256, (item.size, item.mtime_ns),
+                      info, gaps, 1, _ANSWER_TIME, _order(item.name, config))
+            answer = kept(store, path, system, arcade, members_of, sha256, now)
+            media = [gap for gap in gaps if gap in MEDIA]
+            if answer is not None:
+                if answer.no_game:
+                    media = []
+                    if "name" in ((info or {}).get("edited") or ()):
+                        continue
+                else:
+                    gift = translate(answer.data, gaps, plan.languages, region_codes(item.name, config))
+                    if answer.game is None or not (gift.values or gift.media):
+                        plan.known_gaps += 1
+                        continue
+                    media = list(gift.media)
+                job.requests = job.seconds = 0
+            job.requests += len(media)
+            job.seconds += sum(_MEDIUM_TIME[name] for name in media)
+            plan.jobs.append(job)
+
+
+_SHEETS = {".cue", ".ccd", ".gdi"}  # the game of a disc image; its tracks are files beside it
+_TRACKS = {".bin", ".img", ".sub", ".wav", ".raw", ".iso"}
+
+
+def _is_track(name: str, sheets: list[str]) -> bool:
+    path = PurePosixPath(name)
+    return path.suffix.casefold() in _TRACKS and any(str(path.with_suffix("")).casefold().startswith(sheet)
+                                                     for sheet in sheets)
+
+
+def _path_key(path: Path) -> str:
+    return os.path.normcase(str(path))
+
+
+def _with_twins(info: dict | None, folder: str, name: str, heirs: dict, by_rom: dict) -> dict | None:
+    """What the golden copy will know of a kept file: its versions that go hand over their media, and the same
+    file in another folder its information (workbench_golden._information_jobs)."""
+    from workbench_golden import _fill_from_twin, _other_collection
+
+    marked_files = heirs.get((folder, name.casefold()))
+    if not marked_files:
+        return info
+    known = dict(info or {"kind": "game", "created": True})
+    known["media"] = dict(known.get("media") or {})
+    for other, marked in marked_files:
+        twin = by_rom.get(other, {}).get(marked)
+        if twin is None:
+            continue
+        for category, paths in (twin.get("media") or {}).items():
+            known["media"].setdefault(category, paths)
+        if other != folder and (PurePosixPath(marked).name == PurePosixPath(name).name.casefold()
+                                or _other_collection(other, folder)):
+            _fill_from_twin(known, twin, _other_collection(other, folder))
+    return known
+
+
+def _order(name: str, config) -> tuple:
+    """Games with a region first, hacks and translations last: unknown files have a smaller limit of their own."""
+    tags = [tag for group in parse_tag_groups(PurePosixPath(name).name)[1] for tag in group]
+    hack = any(_HACK.fullmatch(tag.strip()) for tag in tags)
+    return hack, not any(config.is_region(config.canonical(tag)) for tag in tags)
+
+
+# The run ----------------------------------------------------------------------------------------------
+
+NO_GAME = "ZZZ(notgame)"  # how Skraper names a file that is no game; such files leave the golden copy
+_TRIES = 3  # so many games in a row with an error of their own, then the run ends
+_SHOWN = 200  # names per list of the report
+
+
+@dataclass
+class ScrapeOutcome:
+    filled: list = field(default_factory=list)  # (folder, rom) with new information or media
+    media: Counter = field(default_factory=Counter)
+    unknown: list = field(default_factory=list)
+    no_games: list = field(default_factory=list)
+    failed: list = field(default_factory=list)
+    nothing_new: int = 0  # known there, but without what was missing
+    remaining: int = 0
+    stopped: bool = False  # by the user
+    error: str | None = None  # the kind of ScreenScraperError that ended the run
+    disk_error: str | None = None
+    limits: Limits | None = None
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.filled or self.no_games)
+
+    def message(self) -> str:
+        lines = []
+        if self.error is not None:
+            lines += [error_text(self.error), ""]
+        if self.disk_error is not None:
+            lines += [tr("scrape.disk_error", error=self.disk_error), ""]
+        lines.append(tr("scrape.report.filled", count=_number(len(self.filled))))
+        if self.media:
+            lines.append(tr("scrape.report.media", media=", ".join(
+                f"{shown_name(name)} {_number(self.media[name])}" for name in MEDIA if self.media[name])))
+        if self.nothing_new:
+            lines.append(tr("scrape.report.nothing_new", count=_number(self.nothing_new)))
+        if self.remaining:
+            lines.append(tr("scrape.report.remaining", count=_number(self.remaining)))
+        if self.limits is not None and self.limits.per_day is not None:
+            lines.append(tr("scrape.free", free=_number(free_today(self.limits)), limit=_number(self.limits.per_day)))
+        if self.changed:
+            lines += ["", tr("scrape.report.next")]
+        for key, games in (("no_games", self.no_games), ("unknown", self.unknown), ("failed", self.failed)):
+            if games:
+                lines += ["", tr(f"scrape.report.{key}", count=_number(len(games)))]
+                lines += [f"  {_shown(folder)}: {rom}" for folder, rom in games[:_SHOWN]]
+                if len(games) > _SHOWN:
+                    lines.append("  " + tr("scrape.report.more", count=_number(len(games) - _SHOWN)))
+        return "\n".join(lines)
+
+
+def error_text(kind: str) -> str:
+    return tr(f"scrape.error.{kind}")
+
+
+def run_scrape(plan: ScrapePlan, client: Client, config, progress=None, stop=None) -> ScrapeOutcome:
+    """Asks for the games of the plan and fills them, one after the other; each is complete before the next, so
+    that an interrupted run loses nothing. Only the database and the game repository's donor media change.
+    progress(text, done, total)."""
+    from workbench_db import Collection
+    from workbench_golden import TimeLeft
+
+    outcome = ScrapeOutcome(limits=client.limits)
+    left = TimeLeft(sum(job.seconds for job in plan.jobs))
+    done = in_a_row = 0
+    configs: dict = {}
+    with Collection(plan.root) as collection:
+        store = AnswerStore(collection)
+        for job in plan.jobs:
+            if stop is not None and stop.is_set():
+                outcome.stopped = True
+                break
+            if progress:
+                progress(tr("scrape.running", platform=_shown(job.folder), game=PurePosixPath(job.rom).name,
+                            number=_number(done + 1), count=_number(len(plan.jobs)), left=left.text()),
+                         done, len(plan.jobs))
+            if job.folder not in configs:
+                configs[job.folder] = _own_config(collection, job.folder, config)
+            try:
+                _one_game(plan, job, client, collection, store, configs[job.folder], outcome)
+                in_a_row = 0
+            except Stopped:
+                outcome.stopped = True
+                break
+            except ScreenScraperError as error:
+                in_a_row += 1
+                if in_a_row >= _TRIES or not _only_this_game(error, client):
+                    outcome.error = error.kind
+                    break
+                outcome.failed.append((job.folder, job.rom))
+            except OSError as error:  # our disk is full, or the network drive is gone
+                outcome.disk_error = error.strerror or type(error).__name__
+                break
+            done += 1
+            left.add(job.seconds)
+    outcome.remaining = len(plan.jobs) - done
+    return outcome
+
+
+def _own_config(collection, folder: str, config):
+    from workbench_db import with_own_settings
+
+    return with_own_settings(config, collection.own_config(collection.members(folder)[0]))
+
+
+def _only_this_game(error: ScreenScraperError, client: Client) -> bool:
+    """Whether the run can go on: an odd answer about one game, or one the server takes too long for while it
+    still answers otherwise (seen with files that are no game)."""
+    if error.kind in (BAD_ANSWER, BAD_REQUEST):
+        return True
+    if error.kind != OFFLINE:
+        return False
+    try:
+        client.account()
+    except (ScreenScraperError, Stopped):
+        return False
+    return True
+
+
+def _one_game(plan: ScrapePlan, job: Job, client: Client, collection, store: AnswerStore, config,
+              outcome: ScrapeOutcome) -> None:
+    game = (job.folder, job.rom)
+
+    def remember(sha256: str) -> None:
+        store.save_file_checksum(job.folder, job.file, *job.stamp, sha256)
+
+    answer = find(client, store, job.path, job.system, job.arcade, job.members, job.sha256, on_checksum=remember)
+    if answer is None:
+        outcome.failed.append(game)  # the file cannot be read
+    elif answer.no_game:
+        if _mark_no_game(collection, job, answer):
+            outcome.no_games.append(game)
+        else:
+            outcome.nothing_new += 1
+    elif answer.game is None:
+        outcome.unknown.append(game)
+    else:
+        gift = fill(client, collection, job.folder, job.rom, answer, job.system, config, plan.languages, plan.wanted,
+                    job.info)
+        if gift.values or gift.media:
+            outcome.filled.append(game)
+            outcome.media.update(name for name in gift.media if name != "image" or "image" in plan.wanted)
+        else:
+            outcome.nothing_new += 1
+
+
+def _mark_no_game(collection, job: Job, answer: Answer) -> bool:
+    """Names the file as Skraper does, so that the rules drop it ("Not a game according to the scraper") until k
+    brings it back; the old name is kept, and discarding what came from ScreenScraper restores it."""
+    info = job.info or {}
+    if "name" in (info.get("edited") or ()):
+        return False
+    names = [str(entry.get("text") or "") for entry in answer.data.get("noms") or [] if isinstance(entry, dict)]
+    name = next((name for name in names if name), "")
+    if not name.startswith(NO_GAME):
+        name = f"{NO_GAME}:{name}"
+    before = {"name": info["name"]} if info.get("name") and not info.get("created") else None
+    with collection._db:
+        collection.enrich(job.folder, job.rom, {"name": name}, None, [], f"{SOURCE}/{job.system}/{answer.game}", DONOR,
+                          before)
+    return True

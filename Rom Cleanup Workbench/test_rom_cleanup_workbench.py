@@ -17030,7 +17030,7 @@ class ScreenScraperTests(ScreenScraperBase):
         self.assertEqual(collection._db.execute(tables).fetchone()[0], 0)
         self.replies = [(200, self.game(b"one"))]
         self.ss.look_up(self.client(), self.ss.AnswerStore(collection), self.roms / "nes" / "a.nes", 3)
-        self.assertEqual(collection._db.execute(tables).fetchone()[0], 2)
+        self.assertEqual(collection._db.execute(tables).fetchone()[0], 3)
         self.open()  # the database still opens as before
         self.assertEqual(before.changes(CollectionSnapshot(self.roms)), [])
         self.assertNotIn(b"my secret", self.repository.database.joinpath("rom_cleanup_workbench.sqlite").read_bytes())
@@ -17257,3 +17257,388 @@ class ScrapeTests(ScreenScraperBase):
         self.fill(collection, answer=self.answer(notgame="true"))
         self.fill(collection, answer=self.ss.Answer(None, {}, False, self.answer().asked))
         self.assertEqual((self.requests, collection.game_info("nes")), ([], {}))
+
+
+class ScrapeRunBase(ScreenScraperBase):
+    """Merkliste 163, step 4: games with gaps in a small collection."""
+
+    MEDIUM = "https://x/api2/mediaJeu.php?systemeid=3&jeuid=7&media=box-2D(us)"
+
+    def setUp(self):
+        super().setUp()
+        import workbench_db
+        import workbench_scrape_run
+
+        self.run = workbench_scrape_run
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.write("nes", "Title (Japan).nes", b"jap")  # goes: nothing is asked about it
+        self.write("nes", "Other (USA) [h1].nes", b"hack")
+        self.write("snes", "Game (USA).sfc", b"g")
+        (self.roms / "ports").mkdir()
+        self.write("ports", "Port.sh", b"p")
+        workbench_db.overview(self.roms, self.config)
+        workbench_db.scan_all(self.roms, config=self.config)
+        self.wanted = {"publisher", "boxart"}
+
+    def plan(self, **values):
+        return self.run.scrape_plan(self.roms, self.config, values.pop("wanted", self.wanted), ["en"], **values)
+
+    def full(self, content, **values):
+        return self.game(content, **{"editeur": {"id": "1", "text": "Maker"}, "medias": [
+            {"type": "box-2D", "region": "us", "url": self.MEDIUM}], **values})
+
+    def info(self, folder, rom):
+        return self.open().game_info(folder)[rom]
+
+
+class ScrapeRunTests(ScrapeRunBase):
+
+    # the account and the choice
+
+    def test_the_password_is_not_readable_in_the_file(self):
+        settings = self.roms.parent / "settings.json"
+        self.assertIsNone(self.run.load_account(settings))
+        self.run.save_account(settings, self.ss.Login("player", "geheim\u00e4 1"))
+        account = self.run.load_account(settings)
+        self.assertEqual((account.name, account.password), ("player", "geheim\u00e4 1"))
+        self.assertFalse(settings.exists())  # a file of its own
+        path = settings.with_name(self.run.ACCOUNT_FILE)
+        self.assertNotIn("geheim", path.read_text(encoding="utf-8"))
+        if os.name != "nt":
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        path.write_text('{"name": "player", "password": "%%%"}', encoding="utf-8")
+        self.assertIsNone(self.run.load_account(settings))
+        self.run.save_account(settings, None)
+        self.assertFalse(path.exists())
+
+    def test_the_choice_is_kept(self):
+        settings = self.roms.parent / "settings.json"
+        self.assertEqual(self.run.load_choice(settings), (self.run.DEFAULT_WANTED, None))
+        self.run.save_choice(settings, {"genre", "wheel"}, "fr")
+        self.assertEqual(self.run.load_choice(settings), (frozenset({"genre", "wheel"}), "fr"))
+        self.run.save_choice(settings, [], None)
+        self.assertEqual(self.run.load_choice(settings), (frozenset(), None))
+        self.assertEqual((self.run.languages_of("fr"), self.run.languages_of(None)), (["fr", "en"], ["en"]))
+
+    def test_the_access_of_the_program_comes_from_a_file_outside(self):
+        path = self.roms.parent / "access.txt"
+        with mock.patch.dict(os.environ, {self.run.DEVELOPER_VARIABLE: ""}):
+            self.assertIsNone(self.run.developer_login())
+        with mock.patch.dict(os.environ, {self.run.DEVELOPER_VARIABLE: str(path)}):
+            self.assertIsNone(self.run.developer_login())
+            path.write_text("# x\ndevid = me\ndevpassword = a=b\nssid = no\n", encoding="utf-8")
+            login = self.run.developer_login()
+        self.assertEqual((login.name, login.password), ("me", "a=b"))
+
+    # the plan
+
+    def test_only_kept_games_with_gaps_are_planned(self):
+        plan = self.plan()
+        self.assertEqual([(job.folder, job.rom) for job in plan.jobs],
+                         [("nes", "Title (USA).nes"), ("snes", "Game (USA).sfc"), ("nes", "Other (USA) [h1].nes")])
+        self.assertEqual((plan.requests, plan.no_system, self.requests), (6, ["ports"], []))
+        self.assertEqual([job.rom for job in self.plan(only="snes").jobs], ["Game (USA).sfc"])
+        self.assertEqual(self.plan(wanted=set()).jobs, [])
+        text = plan.message()
+        for part in ("Games with gaps: 3", "Publisher: 3", "Box art: 3", "nes: 2", "snes: 1"):
+            self.assertIn(part, text)
+
+    def test_what_another_version_hands_over_is_no_gap(self):
+        collection = self.open()
+        with collection._db:
+            collection.enrich("nes", "Title (Japan).nes", {}, None, [("boxart", "media/a.png")], "Other/x")
+        job = next(job for job in self.plan().jobs if job.rom == "Title (USA).nes")
+        self.assertEqual(job.gaps, ["publisher"])
+
+    def test_folders_to_scan_and_files_that_are_no_game_stay_out(self):
+        self.write("snes", "New (USA).sfc", b"new")
+        self.open().set_no_game("nes", "Title (USA).nes", True)
+        plan = self.plan()
+        self.assertEqual((plan.not_ready, [job.rom for job in plan.jobs]), (["snes"], ["Other (USA) [h1].nes"]))
+        self.assertIn("snes", plan.message())
+
+    def test_the_tracks_of_a_disc_are_no_games(self):
+        sheets = ["disc/game (usa)"]
+        self.assertTrue(self.run._is_track("Disc/Game (USA) (Track 1).bin", sheets))
+        self.assertFalse(self.run._is_track("Disc/Game (USA).cue", sheets))
+        self.assertFalse(self.run._is_track("Other.iso", sheets))
+
+    def test_the_question_says_when_the_day_is_too_short(self):
+        plan = self.plan()
+        plan.limits = self.ss.Limits(per_day=100, today=98)
+        self.assertIn("2 of 100", plan.message())
+        self.assertIn("not enough", plan.message())
+        plan.limits.today = 0
+        self.assertNotIn("not enough", plan.message())
+
+    # the run
+
+    def go(self, plan=None, stop=None, client=None):
+        return self.run.run_scrape(plan or self.plan(), client or self.client(), self.config, None, stop)
+
+    def test_a_run_fills_reports_and_is_not_repeated(self):
+        self.replies = [(200, self.full(b"usa")), (200, self.PNG), (404, self.UNKNOWN),
+                        (200, self.full(b"hack", id="8", medias=[]))]
+        outcome = self.go()
+        self.assertEqual((outcome.filled, dict(outcome.media), outcome.unknown, outcome.remaining, outcome.error),
+                         ([("nes", "Title (USA).nes"), ("nes", "Other (USA) [h1].nes")], {"boxart": 1},
+                          [("snes", "Game (USA).sfc")], 0, None))
+        info = self.info("nes", "Title (USA).nes")
+        self.assertEqual((info["publisher"], sorted(info["media"])), ("Maker", ["boxart", "image"]))
+        for part in ("Games filled: 2", "Box art 1", "F12", "Game (USA).sfc"):
+            self.assertIn(part, outcome.message())
+        self.assertNotIn("Screenshot", outcome.message())  # the box that serves as picture is no second medium
+        plan = self.plan()  # what ScreenScraper does not have is no longer asked for
+        self.assertEqual((plan.jobs, plan.known_gaps), ([], 2))
+
+    def test_the_golden_copy_is_outdated_afterwards(self):
+        import workbench_db
+        import workbench_golden
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+
+        def state():
+            rows = workbench_db.overview(self.roms, self.config)
+            return next(row.golden for row in rows if row.folder == "snes")
+
+        self.assertEqual(state(), "current")
+        self.replies = [(200, self.full(b"g")), (200, self.PNG)]
+        self.go(self.plan(only="snes"))
+        self.assertEqual(state(), "outdated")
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertEqual(state(), "current")
+        golden = self.repository.folder / "Golden Copy" / "snes"
+        self.assertIn("Maker", (golden / "gamelist.xml").read_text(encoding="utf-8"))
+        self.assertEqual(len(list((golden / "Media").glob("*.png"))), 1)
+
+    def test_a_file_that_is_no_game_leaves_the_golden_copy_until_k(self):
+        import workbench_db
+
+        self.replies = [(200, self.game(b"usa", notgame="true", noms=[{"region": "ss", "text": "ZZZ(notgame):#NONGAME"}])),
+                        (404, self.UNKNOWN)]
+        outcome = self.go()
+        self.assertEqual(outcome.no_games, [("nes", "Title (USA).nes")])
+        results = workbench_db.open_platform(self.roms, self.roms / "nes", self.config)
+        marked = {entry.path.name for result in results for entry in result.marked}
+        self.assertIn("Title (USA).nes", marked)
+        self.assertNotIn("Title (USA).nes", [job.rom for job in self.plan().jobs])
+        self.open().discard_enrichment("ScreenScraper", str(self.repository.folder / "Donor Media" / "ScreenScraper"))
+        self.assertEqual(self.info("nes", "Title (USA).nes")["name"], "Title")
+
+    def test_the_end_of_the_day_keeps_what_was_done(self):
+        self.replies = [(200, self.full(b"usa")), (200, self.PNG), (430, b"quota")]
+        outcome = self.go()
+        self.assertEqual((outcome.error, len(outcome.filled), outcome.remaining), (self.ss.DAY_USED, 1, 2))
+        self.assertIn("Tomorrow", outcome.message())
+        self.assertEqual(len(self.plan().jobs), 2)
+
+    def test_stop_ends_before_the_next_game(self):
+        stop = threading.Event()
+        stop.set()
+        outcome = self.go(stop=stop)
+        self.assertEqual((outcome.stopped, outcome.remaining, self.requests), (True, 3, []))
+
+    def test_one_odd_game_does_not_end_the_run_but_three_do(self):
+        odd = (200, b"<html>")
+        self.replies = [odd, (200, self.full(b"g", medias=[])), (404, self.UNKNOWN)]
+        outcome = self.go()
+        self.assertEqual((outcome.error, outcome.failed, len(outcome.filled)),
+                         (None, [("nes", "Title (USA).nes")], 1))
+        self.replies = [odd]
+        self.write("nes", "Third (USA).nes", b"3")
+        self.write("nes", "Fourth (USA).nes", b"4")
+        self.write("nes", "Fifth (USA).nes", b"5")
+        import workbench_db
+
+        workbench_db.scan_all(self.roms, config=self.config)
+        self.assertEqual(self.go().error, self.ss.BAD_ANSWER)
+
+    def test_a_server_that_fails_for_one_game_only(self):
+        fails = (500, b"")
+        self.replies = [fails, fails, (200, {"ssuser": dict(self.USER)}), (404, self.UNKNOWN)]
+        outcome = self.go()
+        self.assertEqual((outcome.error, outcome.failed, len(outcome.unknown)), (None, [("nes", "Title (USA).nes")], 2))
+        self.replies = [fails]
+        outcome = self.go()
+        self.assertEqual((outcome.error, outcome.remaining), (self.ss.OFFLINE, 1))
+
+    def test_a_kept_answer_needs_no_reading_of_the_file(self):
+        import workbench_db
+
+        self.write_zip("snes", "Zipped (USA).zip", {"z.sfc": b"z"})
+        workbench_db.scan_all(self.roms, config=self.config)
+        self.replies = [(404, self.UNKNOWN)]
+        self.go(self.plan(only="snes"))
+        self.requests.clear()
+        with mock.patch("workbench_screenscraper.checksums_of", side_effect=AssertionError("read")):
+            plan = self.plan(only="snes")
+        self.assertEqual((plan.jobs, plan.known_gaps), ([], 2))
+
+    def test_every_error_has_its_text(self):
+        for kind in (*self.ss._KINDS.values(), self.ss.LOGIN, self.ss.OFFLINE, self.ss.BAD_ANSWER):
+            for language in translations.LANGUAGES:
+                translations.set_language(language)
+                self.assertTrue(self.run.error_text(kind))
+
+
+class ScrapeWindowTests(ScrapeRunBase, OverviewWindowBase):
+    """Scrape... on the golden copy's page and ScreenScraper... in the settings."""
+
+    def setUp(self):
+        super().setUp()
+        import workbench_golden
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        access = self.roms.parent / "access.txt"
+        access.write_text("devid=program\ndevpassword=dev secret\n", encoding="utf-8")
+        for patch in (mock.patch.dict(os.environ, {self.run.DEVELOPER_VARIABLE: str(access)}),
+                      mock.patch.object(self.ss.Client.__init__, "__defaults__",
+                                        (self.url, *self.ss.Client.__init__.__defaults__[1:]))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.settings = self.roms.parent / "settings.json"
+
+    def page(self, account=True):
+        if account:
+            self.run.save_account(self.settings, self.ss.Login("player", "my secret"))
+            self.run.save_choice(self.settings, self.wanted, None)
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.open_golden()
+        return window
+
+    def until_idle(self, window):
+        deadline = time.monotonic() + 20
+        while window.scrape_stop is not None and time.monotonic() < deadline:
+            window.root.update()
+            time.sleep(0.01)
+        self.assertIsNone(window.scrape_stop)
+
+    def test_a_run_from_the_button_to_the_report(self):
+        window = self.page()
+        window.golden_panel.tree.selection_set("snes")
+        self.replies = [(200, {"ssuser": dict(self.USER)}), (200, self.full(b"g")), (200, self.PNG)]
+        asked = []
+
+        def ask(_kind, _title, message, buttons, default, **_more):
+            asked.append((message, [key for key, _value in buttons]))
+            return default
+
+        with mock.patch.object(window, "ask", ask):
+            window.golden_panel.scrape_button.invoke()
+            self.assertEqual(window.golden_panel.scrape_button.cget("text"), "Stop")
+            self.assertFalse(window.golden_panel.scrape_button.instate(["disabled"]))
+            self.assertTrue(window.golden_panel.back_button.instate(["disabled"]))
+            self.until_idle(window)
+        self.assertEqual(asked[0][1], ["Only snes", "scrape.all", "settings.cancel"])
+        self.assertIn("Games with gaps: 1", asked[1][0])
+        self.assertIn("97 of 100", asked[1][0])
+        self.assertIn("Games filled: 1", asked[2][0])
+        panel = window.golden_panel
+        self.assertEqual((panel.scrape_button.cget("text"), panel.selected().name), ("Scrape...", "snes"))
+        self.assertEqual(panel.rows["snes"].state, "outdated")
+        self.assertEqual(self.info("snes", "Game (USA).sfc")["publisher"], "Maker")
+
+    def test_cancel_asks_for_no_game(self):
+        window = self.page()
+        self.replies = [(200, {"ssuser": dict(self.USER)})]
+        answers = ["", False]
+        with mock.patch.object(window, "ask", lambda *_args, **_more: answers.pop(0)):
+            window.scrape()
+            self.until_idle(window)
+        self.assertEqual([page for page, _values in self.requests], ["ssuserInfos.php"])
+        self.assertEqual(window.golden_panel.scrape_button.cget("text"), "Scrape...")
+
+    def test_stop_during_the_run(self):
+        window = self.page()
+        self.replies = [(200, {"ssuser": dict(self.USER)}), (404, self.UNKNOWN)]
+        reports = []
+
+        def ask(_kind, _title, message, _buttons, default, **_more):
+            reports.append(message)
+            return default
+
+        real = self.run._one_game
+
+        def one(*args):
+            real(*args)
+            window.scrape_stop.set()  # as the button does, after the first game
+
+        window.golden_panel.tree.selection_remove(*window.golden_panel.tree.selection())
+        with mock.patch.object(window, "ask", ask), mock.patch.object(self.run, "_one_game", one):
+            window.scrape()
+            self.until_idle(window)
+        self.assertIn("Not reached: 2", reports[-1])
+
+    def test_a_wrong_password_is_named(self):
+        window = self.page()
+        self.replies = [(403, "Erreur de login : Vérifier les identifiants utilisateurs !".encode())]
+        messages = []
+        with mock.patch.object(window, "ask", lambda kind, _title, message, _buttons, default, **_more:
+                               messages.append((kind, message)) or default):
+            window.scrape()
+            self.until_idle(window)
+        self.assertEqual(messages[-1][0], "error")
+        self.assertIn("user name", messages[-1][1])
+
+    def test_without_access_the_button_says_so(self):
+        window = self.page()
+        messages = []
+        with mock.patch.dict(os.environ, {self.run.DEVELOPER_VARIABLE: ""}), \
+                mock.patch.object(window, "ask", lambda _kind, _title, message, *_rest: messages.append(message)):
+            window.scrape()
+        self.assertIn("no access", messages[0])
+        self.assertIsNone(window.scrape_stop)
+
+    def test_the_account_is_asked_for_once_and_checked(self):
+        import rom_cleanup_workbench_window as window_module
+
+        window = self.page(account=False)
+        self.replies = [(200, {"ssuser": dict(self.USER)})]
+        seen = []
+
+        panels = []
+        real = window_module.ScreenScraperPanel
+
+        def make(*args):
+            panels.append(real(*args))
+            window.root.after(10, work)
+            return panels[-1]
+
+        def work():
+            panel = panels[-1]
+            panel.name.set("player")
+            panel.save()  # no password: stays open
+            seen.append((panel.result.cget("text"), panel.answer.get()))
+            panel.password.set("my secret")
+            panel.check()
+            seen.append(panel.result.cget("text"))
+            panel.wanted["genre"].set(True)
+            panel.save()
+
+        with mock.patch.object(window_module, "ScreenScraperPanel", make), \
+                mock.patch.object(window, "ask", return_value=None) as ask:
+            window.scrape()
+        self.assertEqual(seen[0], ("Enter a user name and a password.", -1))
+        self.assertIn("97 of 100", seen[1])
+        self.assertEqual(self.run.load_account(self.settings).password, "my secret")
+        self.assertIn("genre", self.run.load_choice(self.settings)[0])
+        ask.assert_called_once()  # then the question which games
+        self.assertEqual(window._questions, [])
+
+    def test_the_settings_lead_to_the_account(self):
+        window = self.page()
+        window.close_golden()
+        window.config_file = rf.ConfigFile(self.roms.parent / "config.json") if hasattr(rf, "ConfigFile") else None
+        if window.config_file is None:
+            self.skipTest("no settings")
+        window.open_settings()
+
+        def look():
+            self.locked = window._list_locked()
+            window._on_escape()
+
+        window.root.after(10, look)
+        self.assertFalse(window.open_screenscraper())
+        self.assertTrue(self.locked)
+        self.assertIsNotNone(window.settings_panel)  # Esc only leaves the account

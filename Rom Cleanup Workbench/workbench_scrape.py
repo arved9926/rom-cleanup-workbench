@@ -17,7 +17,7 @@
 Which system a folder is there, whether an answer belongs to the file at all, which of our fields it can fill
 and which media to load. Like a collection that only gives information and media, ScreenScraper fills gaps:
 nothing that is there is replaced, and what was edited by hand stays. The requests are made by
-workbench_screenscraper. Nothing in the program calls this yet.
+workbench_screenscraper. The runs over many games are in workbench_scrape_run.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from pathlib import Path, PurePosixPath
 from rom_cleanup_workbench import game_key, normalize, parse_tag_groups
 from workbench_enrich import DONOR, is_arcade_folder
 from workbench_platforms import system_of
-from workbench_screenscraper import Answer, AnswerStore, Client, look_up
+from workbench_screenscraper import Answer, AnswerStore, Client, checksums_of, look_up
 
 SOURCE = "ScreenScraper"  # the name of the source in donor_json ("ScreenScraper/<system>/<game>") and its folder
 ARCADE_NUMBER = 75  # "Mame", the parent of every arcade system there: finds the games of all boards
@@ -99,20 +99,57 @@ def _is_no_game(answer: Answer) -> bool:
 
 
 def find(client: Client, store: AnswerStore, path: Path, system: int, arcade: bool = False,
-         members: list[tuple[str, str | None]] | None = None, sha256: str | None = None, now=None) -> Answer | None:
+         members: list[tuple[str, str | None]] | None = None, sha256: str | None = None, now=None,
+         on_checksum=None) -> Answer | None:
     """The answer about a ROM file, if it fits; else one with game None. None: the file cannot be read.
 
     members: (name, sha256) of the files in a ZIP, as the scan knows them. A console game in a ZIP is asked for by
     its content and, if that is not known, once more by the ZIP itself; an arcade game is its ZIP.
+    on_checksum(sha256): called with the file's own checksum if it had to be computed.
     """
     path = Path(path)
+
+    def ask(member: str | None, sha: str | None) -> Answer | None:
+        if sha is None:
+            checksums = checksums_of(path, member)
+            if checksums is None:
+                return None
+            store.save_checksums(checksums)
+            sha = checksums.sha256
+            if member is None and on_checksum is not None:
+                on_checksum(sha)
+        return look_up(client, store, path, system, member=member, sha256=sha, now=now)
+
+    return _choose(_tries(path, arcade, members, sha256), ask)
+
+
+def kept(store: AnswerStore, path: Path, system: int, arcade: bool = False,
+         members: list[tuple[str, str | None]] | None = None, sha256: str | None = None, now=None) -> Answer | None:
+    """What find would say without a single request and without reading the file; None: it has to ask."""
+    def remembered(_member: str | None, sha: str | None) -> Answer:
+        answer = store.answer(sha, system, now) if sha else None
+        if answer is None:
+            raise LookupError
+        return answer
+
+    try:
+        return _choose(_tries(Path(path), arcade, members, sha256), remembered)
+    except LookupError:
+        return None
+
+
+def _tries(path: Path, arcade: bool, members, sha256: str | None) -> list[tuple[str | None, str | None, str]]:
+    """What to ask for, the likeliest first: (the file in the ZIP or None, its checksum, the file's name)."""
     tries = [(None, sha256, path.name)]
     if not arcade and members and len(members) == 1:
-        name, member_sha = members[0]
-        tries.insert(0, (name, member_sha, path.name))
+        tries.insert(0, (*members[0], path.name))
+    return tries
+
+
+def _choose(tries, answer_of) -> Answer | None:
     by_name = unknown = None
     for member, sha, file_name in tries:
-        answer = look_up(client, store, path, system, member=member, sha256=sha, now=now)
+        answer = answer_of(member, sha)
         if answer is None:
             continue
         if answer.same_content:
