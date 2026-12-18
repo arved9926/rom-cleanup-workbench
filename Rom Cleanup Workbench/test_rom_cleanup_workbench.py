@@ -16819,6 +16819,15 @@ class ScreenScraperTests(CollectionDatabaseBase):
                 self.assertEqual(len(self.requests), 1)  # not tried again
         self.assertEqual(self.waits, [])
 
+    def test_a_wrong_password_of_the_user_is_told_apart(self):
+        self.replies = [(403, "Erreur de login : Vérifier les identifiants utilisateurs !".encode("utf-8"))]
+        client = self.client()
+        self.assertEqual(self.failure(client.account), self.ss.LOGIN)
+        self.assertEqual(self.failure(client.account), self.ss.LOGIN)
+        self.assertEqual(len(self.requests), 1)
+        self.replies = [(403, "Erreur de login : Vérifier vos identifiants développeur !".encode("utf-8"))]
+        self.assertEqual(self.failure(self.client().account), self.ss.DEVELOPER)
+
     def test_a_refused_program_does_not_ask_again(self):
         self.replies = [(426, b"blacklisted")]
         client = self.client()
@@ -16911,6 +16920,16 @@ class ScreenScraperTests(CollectionDatabaseBase):
         client.account()
         self.assertEqual(client.find_game(self.some(), 3, "a.nes")["id"], "7")
 
+    def test_the_count_of_the_server_may_run_behind(self):
+        limits = self.ss.Limits(today=29, unknown_today=4)
+        limits.read({"requeststoday": "20", "requestskotoday": "0"})
+        self.assertEqual((limits.today, limits.unknown_today), (29, 4))
+        limits.read({"requeststoday": "40"})
+        self.assertEqual(limits.today, 40)
+        limits = self.ss.Limits(today=900)
+        limits.read({"requeststoday": "0"})  # a new day
+        self.assertEqual(limits.today, 0)
+
     def test_unknown_files_are_counted_between_the_answers(self):
         self.replies = [(200, {"ssuser": dict(self.USER)}), (404, self.UNKNOWN)]
         client = self.client()
@@ -16951,6 +16970,16 @@ class ScreenScraperTests(CollectionDatabaseBase):
         self.replies = [(200, self.game(b"other"))]
         answer = self.ss.look_up(self.client(), self.ss.AnswerStore(self.open()), self.roms / "nes" / "a.nes", 3)
         self.assertEqual((answer.game, answer.same_content), (7, False))
+
+    def test_only_the_same_content_can_be_no_game(self):
+        path = self.roms / "nes" / "a.nes"
+        self.write("nes", "a.nes", b"one")
+        store = self.ss.AnswerStore(self.open())
+        for system, content, no_game in ((3, b"one", True), (4, b"other", False)):
+            self.replies = [(200, self.game(content, notgame="true"))]
+            self.assertEqual(self.ss.look_up(self.client(), store, path, system).no_game, no_game)
+        self.replies = [(200, self.game(b"one", notgame="false"))]
+        self.assertFalse(self.ss.look_up(self.client(), store, path, 5).no_game)
 
     def test_a_file_in_a_zip_is_asked_for_by_its_content(self):
         self.write_zip("nes", "a.zip", {"inner/a.nes": b"one"})
