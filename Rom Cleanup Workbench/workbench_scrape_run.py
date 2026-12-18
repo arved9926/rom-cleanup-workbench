@@ -284,6 +284,22 @@ def scrape_plan(root: Path, config, wanted, languages: list[str], only: str | No
     return plan
 
 
+def prepare_run(root: Path, config, client: Client, wanted, language: str | None, only: str | None,
+                report) -> ScrapePlan | None:
+    """The plan with what the account still allows today; None if stopped. report(text, done, total) tells the
+    progress; ValueError with the text to show if ScreenScraper refuses."""
+    try:
+        client.account()
+    except Stopped:
+        return None
+    except ScreenScraperError as error:
+        raise ValueError(error_text(error.kind)) from None
+    plan = scrape_plan(root, config, wanted, languages_of(language), only, lambda platform, number, count: report(
+        tr("scrape.planning", platform=platform, number=number, count=count), number, count))
+    plan.limits = client.limits
+    return plan
+
+
 def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, config, now) -> None:
     from workbench_gamelist import is_side_file
     from workbench_golden import _heirs

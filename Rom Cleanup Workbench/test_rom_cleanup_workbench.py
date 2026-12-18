@@ -14606,7 +14606,7 @@ class GoldenViewTerminalTests(OverviewTerminalBase):
             self.assertIsInstance(page, self.tui.GoldenOverviewScreen)
             labels = [str(button.label) for button in page.query("#golden-buttons > Button")]
             self.assertEqual(labels, ["Profile: Whole golden copy (p)", "New...", "Edit...", "Delete", "Export...",
-                                      "Back to the collection (g)"])
+                                      "Scrape...", "Back to the collection (g)"])
             page.query_one("#golden-profile").press()
             await self.settle(app, pilot)
             self.assertEqual(page.profile.name, "All")
@@ -18123,3 +18123,423 @@ class ScrapeWindowTests(ScrapeRunBase, OverviewWindowBase):
         self.assertIn("No game has", seen[3])
         self.assertIsNone(self.info("snes", "Game (USA).sfc")["publisher"])
         self.assertEqual(window.golden_panel.rows["snes"].state, "outdated")  # its entry stays, empty
+
+
+class ScrapeTerminalTests(ScrapeRunBase, unittest.IsolatedAsyncioTestCase):
+    """The same in the terminal version: the run, the account, a game by its name, discarding."""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            import rom_cleanup_workbench_tui as tui
+        except ImportError as error:
+            self.skipTest(f"Textual missing: {error}")
+        import workbench_golden
+
+        self.tui = tui
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        access = self.roms.parent / "access.txt"
+        access.write_text("devid=program\ndevpassword=dev secret\n", encoding="utf-8")
+        for patch in (mock.patch.dict(os.environ, {self.run.DEVELOPER_VARIABLE: str(access)}),
+                      mock.patch.object(self.ss.Client.__init__, "__defaults__",
+                                        (self.url, *self.ss.Client.__init__.__defaults__[1:]))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.settings = self.roms.parent / "settings.json"
+
+    analyze, app = OverviewTerminalBase.analyze, OverviewTerminalBase.app
+
+    def account(self):
+        self.run.save_account(self.settings, self.ss.Login("player", "my secret"))
+        self.run.save_choice(self.settings, self.wanted, None)
+
+    async def settle(self, app, pilot):
+        for _ in range(3):
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+    async def golden(self, app, pilot):
+        await self.settle(app, pilot)
+        await pilot.press("g")
+        await self.settle(app, pilot)
+        page = app.screen
+        self.assertIsInstance(page, self.tui.GoldenOverviewScreen)
+        table = page.query_one("#golden-table")
+        table.move_cursor(row=table.get_row_index("snes"))
+        await pilot.pause()
+        return page
+
+    async def test_a_run_from_the_button_to_the_report(self):
+        self.account()
+        self.replies = [(200, {"ssuser": dict(self.USER)}), (200, self.full(b"g")), (200, self.PNG)]
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 45)) as pilot:
+            page = await self.golden(app, pilot)
+            page.query_one("#golden-scrape").press()
+            await self.settle(app, pilot)
+            self.assertEqual(app.screen.labels, ["Only snes", "All platforms", "Cancel"])
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertIn("Games with gaps: 1", app.screen.message)
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertIn("Games filled: 1", app.screen.message)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            self.assertFalse(app.deleting)
+            self.assertEqual((str(page.query_one("#golden-scrape").label), page.rows["snes"].state),
+                             ("Scrape...", "outdated"))
+        self.assertEqual(self.info("snes", "Game (USA).sfc")["publisher"], "Maker")
+
+    async def test_the_button_stops_a_run(self):
+        self.account()
+        self.replies = [(200, {"ssuser": dict(self.USER)})]
+        begun, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+
+        def slow(_plan, _client, _config, report, stop):
+            report("snes: Game", 0, 1)
+            begun.set()
+            go_on.wait(20)
+            outcome = self.run.ScrapeOutcome()
+            outcome.remaining = 1 if stop.is_set() else 0
+            return outcome
+
+        app = self.app(self.roms)
+        with mock.patch.object(self.run, "run_scrape", slow):
+            async with app.run_test(size=(160, 45)) as pilot:
+                page = await self.golden(app, pilot)
+                page.query_one("#golden-scrape").press()
+                await self.settle(app, pilot)
+                await pilot.press("enter")
+                await self.settle(app, pilot)
+                await pilot.press("enter")
+                while not begun.is_set():
+                    await pilot.pause(0.01)
+                button = page.query_one("#golden-scrape")
+                self.assertEqual((str(button.label), button.disabled, page.query_one("#golden-back").disabled),
+                                 ("Stop", False, True))
+                await pilot.press("escape")  # nothing leaves the page meanwhile
+                self.assertIs(app.screen, page)
+                button.press()
+                await pilot.pause()
+                self.assertTrue(button.disabled)
+                go_on.set()
+                await self.settle(app, pilot)
+                self.assertIn("Not reached: 1", app.screen.message)
+
+    async def test_without_an_account_it_is_asked_first(self):
+        self.replies = [(200, {"ssuser": dict(self.USER)})]
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 45)) as pilot:
+            page = await self.golden(app, pilot)
+            page.query_one("#golden-scrape").press()
+            await self.settle(app, pilot)
+            form = app.screen
+            self.assertIsInstance(form, self.tui.ScreenScraperScreen)
+            form.query_one("#scraper-name").value = "player"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            self.assertIs(app.screen, form)  # the password is missing
+            form.query_one("#scraper-password").value = "my secret"
+            form.check()
+            await self.settle(app, pilot)
+            self.assertIn("97 of 100", str(form.query_one("#scraper-result").render()))
+            form.query_one("#scraper-want-genre").value = True
+            form.query_one("#scraper-language").value = "fr"
+            await pilot.press("ctrl+s")
+            await self.settle(app, pilot)
+            self.assertEqual(app.screen.values, ["snes", "", None])  # then the question which games
+            await pilot.press("escape")
+        self.assertEqual(self.run.load_account(self.settings).password, "my secret")
+        wanted, language = self.run.load_choice(self.settings)
+        self.assertIn("genre", wanted)
+        self.assertEqual(language, "fr")
+
+    def found(self, *games):
+        return {"ssuser": dict(self.USER), "jeux": list(games)}
+
+    def entry(self, number, name, maker):
+        return ScrapeWindowTests.entry(self, number, name, maker)
+
+    async def test_a_game_of_the_golden_copy_searched_by_name(self):
+        self.account()
+        self.replies = [(200, self.found(self.entry(8, "First", "A"), self.entry(9, "Second", "B"))), (200, self.PNG)]
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 45)) as pilot:
+            page = await self.golden(app, pilot)
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertIn("MISSING\n  Publisher, Box art", app.screen.text().plain)
+            await pilot.press("s")
+            await self.settle(app, pilot)
+            search = app.screen
+            self.assertIsInstance(search, self.tui.ScreenScraperSearchScreen)
+            self.assertEqual(search.query_one("#search-text").value, "Game")
+            await pilot.press("down")
+            await pilot.pause()
+            self.assertIn("About Second", str(search.query_one("#search-details").render()))
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.GoldenGameScreen)
+            text = app.screen.text().plain
+            self.assertIn("Publisher: B", text)
+            self.assertNotIn("MISSING", text)
+            self.assertEqual(page.rows["snes"].state, "outdated")
+        self.assertEqual(self.info("snes", "Game (USA).sfc")["publisher"], "B")
+
+    async def test_a_game_of_the_list_searched_by_name_and_esc(self):
+        self.account()
+        self.replies = [(200, self.found()), (200, self.found(self.entry(8, "First", "A"))), (200, self.PNG)]
+        app = self.app(self.roms / "snes")
+        async with app.run_test(size=(160, 45)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("enter")
+            await pilot.pause()
+            view = app.screen
+            await pilot.press("s")
+            await self.settle(app, pilot)
+            search = app.screen
+            self.assertIn("Nothing found", str(search.query_one("#search-result").render()))
+            self.assertTrue(search.query_one("#search-take").disabled)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIs(app.screen, view)
+            await pilot.press("s")
+            await self.settle(app, pilot)
+            await pilot.press("ctrl+s")
+            await self.settle(app, pilot)
+            self.assertIs(app.screen, view)
+            self.assertIn("Publisher: A  \u21d0", view.text().plain)
+
+    async def test_discarding_everything(self):
+        self.account()
+        self.replies = [(200, self.full(b"g")), (200, self.PNG)]
+        self.run.run_scrape(self.plan(only="snes"), self.client(), self.config)
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 50)) as pilot:
+            await self.settle(app, pilot)
+            app.push_screen(self.tui.ScreenScraperScreen())
+            await pilot.pause()
+            form = app.screen
+            form.discard()
+            await pilot.pause()
+            self.assertIn("ScreenScraper: 1.", app.screen.message)
+            await pilot.press("left", "enter")
+            await self.settle(app, pilot)
+            self.assertIn("Games cleared: 1", str(form.query_one("#scraper-discarded").render()))
+            form.discard()
+            self.assertIn("No game has", str(form.query_one("#scraper-discarded").render()))
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsNot(app.screen, form)
+        self.assertIsNone(self.info("snes", "Game (USA).sfc")["publisher"])
+
+    async def test_the_settings_lead_to_the_account(self):
+        app = self.app(self.roms)
+        app.config_file = rf.ConfigFile(self.roms.parent / "config.json", self.roms.parent / "config.json")
+        async with app.run_test(size=(120, 50)) as pilot:
+            await self.settle(app, pilot)
+            app.push_screen(self.tui.SettingsScreen(app.config_file))
+            await pilot.pause()
+            app.screen.query_one("#settings-scraper").press()
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.ScreenScraperScreen)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.SettingsScreen)
+
+
+def _png(width=20, height=10):
+    import zlib
+
+    def chunk(kind, data):
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+    rows = (b"\0" + b"\xff\x00\x00" * width) * height
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", width.to_bytes(4, "big") + height.to_bytes(4, "big")
+                                         + b"\x08\x02\0\0\0") + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class NewGameViewTests(OverviewWindowBase):
+    """Merkliste 165: the media as pictures and tiles, what is missing, the next game."""
+
+    LIST = """<gameList>
+      <game><path>./Title (USA).nes</path><name>Title Fight</name><desc>A game.</desc><rating>0.8</rating>
+        <players>1-2</players><publisher>Maker</publisher><boxart>./m/box.png</boxart><image>./m/box.png</image>
+        <video>./m/film.mp4</video><fanart>./m/broken.png</fanart></game>
+      <game><path>./Only (Japan).nes</path><name>Only One</name><screenshot>./m/shot.png</screenshot></game>
+    </gameList>"""
+
+    def setUp(self):
+        super().setUp()
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.write("nes", "Title (Japan).nes", b"jap")
+        self.write("nes", "Only (Japan).nes", b"only")
+        folder = self.roms / "nes"
+        (folder / "m").mkdir()
+        for name, data in (("box.png", _png(20, 40)), ("shot.png", _png()), ("film.mp4", b"film"),
+                           ("broken.png", b"\x89PNG\r\n\x1a\nno")):
+            (folder / "m" / name).write_bytes(data)
+        (folder / "gamelist.xml").write_text(self.LIST, encoding="utf-8")
+        import workbench_db
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_db.scan_all(self.roms, config=self.config)
+
+    def opened(self, name="Title (USA).nes"):
+        window = self.make_window(self.roms / "nes")
+        window.root.geometry("1200x800")
+        window.root.deiconify()
+        window.open_folder(self.roms / "nes")
+        self.wait(window)
+        row = next(row for row, (_result, entry) in window._files.items() if entry.path.name == name)
+        window.tree.selection_set(row)
+        window.tree.focus(row)
+        window._enter_key()
+        return window, window.info_panel
+
+    def until(self, window, done):
+        deadline = time.monotonic() + 20
+        while not done() and time.monotonic() < deadline:
+            window.root.update()
+            time.sleep(0.005)
+        self.assertTrue(done())
+
+    def pictures(self, window, panel):
+        """Waits until every picture of the view is read."""
+        self.until(window, lambda: panel._asked and panel._job is None and panel._asked <= panel.photos.keys())
+        return {key[0].name: photo for key, photo in panel.photos.items()}
+
+    def test_tiles_and_what_is_missing(self):
+        window, panel = self.opened()
+        tiles = {tile.label: tile for tile in panel.view.tiles}
+        self.assertEqual(list(tiles), ["Box art", "Screenshot", "Logo", "Video", "Manual", "fanart"])
+        self.assertEqual(tiles["Box art"].path, self.roms / "nes" / "m" / "box.png")
+        self.assertIsNone(tiles["Screenshot"].path)  # the same file as the box art is shown once
+        self.assertEqual(panel.view.gaps, ["release_date"])
+        self.assertFalse(tiles["Manual"].lacking)  # not chosen in the settings
+        text = panel.plain_text()
+        self.assertIn("MISSING\nReleased\n", text)
+        self.assertIn("★★★★☆  4 / 5", text)
+        self.assertIn("- Title (Japan).nes", text)
+        photos = self.pictures(window, panel)
+        self.assertIsNotNone(photos["box.png"])
+        self.assertIsNone(photos["broken.png"])  # said so on its tile, nothing else happens
+
+    def test_arrows_choose_enter_opens_esc_closes(self):
+        import workbench_golden
+
+        window, panel = self.opened()
+        self.assertEqual(panel.view.tiles[panel.chosen].category, "boxart")
+        panel.step(1)
+        self.assertEqual(panel.view.tiles[panel.chosen].category, "video")  # what is not there is passed over
+        with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:
+            window._enter_key()
+            opened.assert_called_once_with(self.roms / "nes" / "m" / "film.mp4")
+            window._open_golden_folder()
+            opened.assert_called_with(self.roms / "nes")
+        self.assertIs(window.info_panel, panel)
+        panel.step(9)
+        panel.step(-9)
+        self.assertEqual(panel.view.tiles[panel.chosen].category, "boxart")
+        window._on_escape()
+        self.assertIsNone(window.info_panel)
+
+    def test_a_click_chooses_a_tile(self):
+        window, panel = self.opened()
+        self.pictures(window, panel)
+        left, top, right, bottom, _index = next(box for box in panel._boxes if box[4] == 3)
+        event = type("Event", (), {"x": (left + right) // 2, "y": (top + bottom) // 2})()
+        self.assertTrue(panel._clicked(event))
+        self.assertEqual(panel.chosen, 3)
+        left, top, right, bottom, _index = next(box for box in panel._boxes if box[4] == 4)
+        self.assertFalse(panel._clicked(type("Event", (), {"x": left + 2, "y": top + 2})()))  # no manual there
+        self.assertEqual(panel.chosen, 3)
+
+    def test_a_program_named_by_a_gamelist_is_never_started(self):
+        import workbench_gameview
+        import workbench_golden
+
+        path = self.roms / "nes" / "m" / "box.exe"
+        path.write_bytes(b"MZ")
+        with mock.patch.object(workbench_golden, "open_in_file_manager") as opened:
+            text = workbench_gameview.open_medium(workbench_gameview.Tile("boxart", "Box art", path))
+        opened.assert_not_called()
+        self.assertIn("box.exe", text)
+
+    def test_the_next_game_and_the_end_of_the_list(self):
+        window, panel = self.opened("Only (Japan).nes")
+        self.assertEqual((panel.view.title, panel.place.cget("text")), ("Only One", "1 / 2"))
+        self.assertTrue(panel.previous_button.instate(["disabled"]))
+        window.page_game(1)
+        self.assertIs(window.info_panel, panel)
+        self.assertEqual((panel.view.title, panel.place.cget("text")), ("Title Fight", "2 / 2"))
+        window.page_game(1)
+        self.assertIn("No further game", window.status.get())
+        window._on_escape()
+        self.assertEqual(window._highlighted()[1].path.name, "Title (USA).nes")  # the list follows
+
+    def test_the_golden_copy_shows_the_discarded_versions(self):
+        import workbench_golden
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.open_golden()
+        window.open_golden_view("nes", "current")
+        page = window.info_panel
+        page.tree.selection_set("nes/Title (USA).nes")
+        page.open()
+        panel = window.info_panel
+        self.until(window, lambda: "- Title (Japan).nes" in panel.plain_text())
+        self.assertEqual(panel.view.tiles[0].path.parent, page.folder / "Media")
+        self.assertTrue(panel.view.tiles[0].path.is_file())
+        window.page_game(-1)
+        self.assertEqual(panel.view.title, "Only One")
+        self.assertNotIn("Japan).nes   1 KB   discarded", panel.plain_text())
+        self.assertEqual(page.selected().name, "Only One")
+        window._on_escape()
+        self.assertIs(window.info_panel, page)
+
+    def test_pictures_without_pillow(self):
+        import workbench_gameview
+
+        folder = self.roms / "nes" / "m"
+        (folder / "box.jpg").write_bytes(b"\xff\xd8\xff")
+        with mock.patch.dict(sys.modules, {"PIL": None}):
+            self.assertEqual(workbench_gameview.load_picture(folder / "box.png", 10, 10), _png(20, 40))
+            self.assertIsNone(workbench_gameview.load_picture(folder / "box.jpg", 10, 10))
+        self.assertIsNone(workbench_gameview.load_picture(folder / "missing.png", 10, 10))
+
+
+class NewGameViewTerminalTests(OverviewTerminalBase):
+    async def test_the_next_game_and_the_folder(self):
+        import workbench_golden
+
+        (self.roms / "nes" / "Only (Japan).nes").write_bytes(b"o")
+        app = self.app(self.roms / "nes")
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("enter")
+            await pilot.pause()
+            view = app.screen
+            self.assertIn("Only (Japan).nes", view.text().plain)
+            self.assertIn("MISSING", view.text().plain)
+            await pilot.press("pagedown")
+            await pilot.pause()
+            self.assertIs(app.screen, view)
+            self.assertIn("- Title (Japan).nes", view.text().plain)
+            await pilot.press("pagedown")  # the last one
+            await pilot.pause()
+            self.assertIn("- Title (Japan).nes", view.text().plain)
+            with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:
+                await pilot.press("o")
+            opened.assert_called_once_with(self.roms / "nes")
+            await pilot.press("pageup", "enter")
+            await pilot.pause()
+            self.assertIsNot(app.screen, view)
+            self.assertEqual(app._highlighted()[1].path.name, "Only (Japan).nes")

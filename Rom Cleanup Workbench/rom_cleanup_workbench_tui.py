@@ -26,6 +26,7 @@ the folder, with the same keys as the window.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -1545,6 +1546,9 @@ class InfoScreen(Screen):
 
     BINDINGS = [Binding("escape,q,Q", "close", show=False), Binding("enter", "close_kind('game')", show=False),
                 Binding("g,G", "close_kind('report')", show=False), Binding("e,E", "edit", show=False),
+                Binding("pageup", "page(-1)", show=False, priority=True),
+                Binding("pagedown", "page(1)", show=False, priority=True),
+                Binding("s,S", "search", show=False), Binding("o,O", "open_folder", show=False),
                 Binding("f1,question_mark", "show_keys", show=False)]
 
     def __init__(self, kind: str, title: str, subtitle: str, blocks: list):
@@ -1555,16 +1559,49 @@ class InfoScreen(Screen):
         self.blocks = blocks
 
     def compose(self) -> ComposeResult:
-        green = self.accent()
-        head = Text(self._plain(self.title_text), style=f"bold {green}")
+        with Horizontal(id="keys-head"):
+            yield Static(self._head(), id="keys-title")
+            yield Static(self._plain(tr("report.close_hint" if self.kind == "report"
+                                           else "game.view.tui_hint")), id="keys-hint", markup=False)
+        with VerticalScroll(id="info-body"):
+            yield Static(self.text(self.accent()), id="info-text")
+
+    def _head(self) -> Text:
+        head = Text(self._plain(self.title_text), style=f"bold {self.accent()}")
         if self.subtitle:
             head.append("   " + self._plain(self.subtitle), style="#888888")
-        with Horizontal(id="keys-head"):
-            yield Static(head, id="keys-title")
-            yield Static(tr({"game": "game.close_hint", "golden_game": "golden.game.close_hint"}.get(
-                self.kind, "report.close_hint")), id="keys-hint", markup=False)
-        with VerticalScroll(id="info-body"):
-            yield Static(self.text(green), id="info-text")
+        return head
+
+    def show(self, title: str, subtitle: str, blocks: list) -> None:
+        """Another game, or the same one with more known about it (Merkliste 165)."""
+        other = (title, subtitle) != (self.title_text, self.subtitle)
+        self.title_text, self.subtitle, self.blocks = title, subtitle, blocks
+        if not self.is_attached:
+            return
+        self.query_one("#keys-title", Static).update(self._head())
+        self.query_one("#info-text", Static).update(self.text(self.accent()))
+        if other:
+            self.query_one("#info-body", VerticalScroll).scroll_home(animate=False)
+
+    def action_page(self, step: int) -> None:
+        """Page Up and Page Down: the previous or next game of the list; the report scrolls by a page."""
+        if self.kind == "report":
+            body = self.query_one("#info-body", VerticalScroll)
+            (body.scroll_page_down if step > 0 else body.scroll_page_up)(animate=False)
+        elif not self.page(step):
+            self.app.notify(tr("game.view.no_more"), timeout=3)
+
+    def page(self, step: int) -> bool:
+        return self.app.page_game(self, step)
+
+    def action_search(self) -> None:
+        """s: the game at ScreenScraper, by its name."""
+        if self.kind == "game":
+            self.app.search_listed(self)
+
+    def action_open_folder(self) -> None:
+        if self.kind == "game":
+            self.app.open_game_folder()
 
     def accent(self) -> str:
         """The colour of the title and the headings: green; the golden copy's view in yellow."""
@@ -1574,7 +1611,9 @@ class InfoScreen(Screen):
 
     def _plain(self, text: str) -> str:
         if getattr(self.app, "ascii", False):
-            return text.replace("◀", "<").replace("★", "*").replace("–", "-")
+            for sign, plain in (("◀", "<"), ("★", "*"), ("–", "-"), ("✎", "(e)"), ("⇐", "<="), ("·", "-"),
+                                ("↑", " Up"), ("↓", " Down")):
+                text = text.replace(sign, plain)
         return text
 
     def text(self, green: str = "") -> Text:
@@ -1636,6 +1675,7 @@ class GoldenScreen(Screen):
         self.page = page
         self.folder = page.folder
         self.golden = golden
+        self.versions = None  # the platform's files in the collection, once a game's view asked for them
         self.games = {f"{game.folder}/{game.file}": game for game in page.games}
         self.sort_column, self.sort_descending = "name", False
         self.order: list = []
@@ -1749,13 +1789,71 @@ class GoldenScreen(Screen):
 
     def action_open(self) -> None:
         """Enter: the highlighted game, as the game view of a platform shows one."""
-        from workbench_golden import golden_game_blocks
-
         game = self.selected()
         if game is None:
             return
-        title, subtitle, blocks = golden_game_blocks(game, self.golden)
-        self.app.push_screen(GoldenGameScreen(title, subtitle, blocks, self.folder, game, self))
+        self._open_game(game)
+        if self.versions is None and self.root_folder is not None and self.page.platform is not None \
+                and self.app.config_loader is not None:
+            self._look_for_versions()
+
+    def _open_game(self, game) -> None:
+        self.app.push_screen(GoldenGameScreen(*self.game_blocks(game), self.folder, game, self))
+
+    def game_blocks(self, game) -> tuple:
+        from workbench_gameview import versions_of
+        from workbench_golden import golden_game_blocks
+
+        versions = versions_of(self.root_folder, game, self.versions) if self.versions else None
+        return golden_game_blocks(game, self.golden, self.app.wanted(), versions)
+
+    def _look_for_versions(self) -> None:
+        """The other files of the platform's games in the collection, once per page, in the background."""
+        from workbench_gameview import versions_by_file
+
+        self.versions = {}
+        root, platform, loader = self.root_folder, self.page.platform, self.app.config_loader
+
+        def work() -> None:
+            try:
+                found = versions_by_file(root, platform, loader())
+            except (OSError, ValueError):  # the view does without them
+                return
+            self.app.call_from_thread(show, found)
+
+        def show(found) -> None:
+            self.versions = found
+            view = self.app.screen
+            if isinstance(view, GoldenGameScreen) and view.owner is self:
+                view.show(*self.game_blocks(view.game))
+
+        self.app.run_worker(work, thread=True, group="versions", exit_on_error=False)
+
+    def page_game(self, view: "GoldenGameScreen", step: int) -> bool:
+        key = f"{view.game.folder}/{view.game.file}"
+        at = self.order.index(key) + step if key in self.order else -1
+        if not 0 <= at < len(self.order):
+            return False
+        table = self.query_one("#golden-games", DataTable)
+        table.move_cursor(row=table.get_row_index(self.order[at]))
+        view.game = self.games[self.order[at]]
+        view.show(*self.game_blocks(view.game))
+        return True
+
+    def search_game(self, game, view: "GoldenGameScreen") -> None:
+        """s in a game's view: the gaps come from the game picked at ScreenScraper. Its gamelist.xml gets it at the
+        next F12, the page shows it at once, as with e."""
+        def filled(gift) -> None:
+            game.info.update(gift.values)
+            for category, path in gift.media.items():
+                game.media.setdefault(category, []).append(Path(path).as_posix())
+            self.changed = True
+            self.fill()
+            view.dismiss()
+            self._open_game(game)
+            self.app.refresh_golden_states({game.source_folder})
+
+        self.app.search_screenscraper(game.source_folder, game.source_rom, filled)
 
     def action_edit(self) -> None:
         """e: the form for the highlighted game's information (Merkliste 32)."""
@@ -1790,11 +1888,8 @@ class GoldenScreen(Screen):
             self.app.notify(tr("game.edit.saved", count=len(changed)) if changed else tr("game.edit.unchanged"),
                             timeout=3)
             if view is not None:  # its view again, with what was saved
-                from workbench_golden import golden_game_blocks
-
                 view.dismiss()
-                title, subtitle, blocks = golden_game_blocks(game, self.golden)
-                self.app.push_screen(GoldenGameScreen(title, subtitle, blocks, self.folder, game, self))
+                self._open_game(game)
 
         self.app.push_screen(EditScreen(game.file, info if info is not None else dict(game.info), save), closed)
 
@@ -1896,6 +1991,13 @@ class GoldenGameScreen(InfoScreen):
     def action_open_folder(self) -> None:
         GoldenScreen.action_open_folder(self)
 
+    def page(self, step: int) -> bool:
+        return self.owner is not None and self.owner.page_game(self, step)
+
+    def action_search(self) -> None:
+        if self.game is not None and self.owner is not None:
+            self.owner.search_game(self.game, self)
+
 
 class GoldenOverviewScreen(PlatformFilter, Screen):
     """g in the overview: the golden copy in yellow, one row per folder (where it came from, game files, size,
@@ -1917,7 +2019,8 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
 
     # The buttons of the page, as the window has them above the table (Merkliste 103); the keys stay.
     BUTTONS = {"golden-profile": "next_profile", "golden-new": "new_profile", "golden-edit": "edit_profile",
-               "golden-delete": "delete_profile", "golden-export": "export", "golden-back": "close"}
+               "golden-delete": "delete_profile", "golden-export": "export",
+               "golden-scrape": "scrape", "golden-back": "close"}
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = self.BUTTONS.get(event.button.id)
@@ -1936,6 +2039,7 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
         self.profile = None  # None: the whole golden copy
         self.selection = None  # what the profile takes (workbench_profiles.select)
         self.busy = False  # a profile's games are chosen: no key acts meanwhile (Merkliste 37, 38)
+        self.scrape_stop = None  # set while ScreenScraper is asked: the button stops it
 
     def _yellow(self) -> str:
         return "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
@@ -1956,6 +2060,7 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
             yield Button(tr("profile.edit"), id="golden-edit", compact=True)
             yield Button(tr("profile.delete"), id="golden-delete", compact=True)
             yield Button(tr("profile.export"), id="golden-export", compact=True)
+            yield Button(tr("scrape.button"), id="golden-scrape", compact=True)
             yield Button(tr("golden.back_button"), id="golden-back", compact=True)
         yield from self.filter_row()
         yield Static("", id="golden-summary")
@@ -2145,10 +2250,110 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
         self.busy = busy
         try:
             for button in self.query("#golden-buttons > Button"):
-                button.disabled = busy
+                button.disabled = busy and not (button.id == "golden-scrape" and self.scrape_stop is not None)
         except Exception:  # noqa: BLE001 - not composed (yet)
             pass
 
+    def action_scrape(self) -> None:
+        """Scrape... (Merkliste 163): what the kept games lack comes from ScreenScraper, after a question that
+        names the games and the requests; during the run the button stops it."""
+        if self.scrape_stop is not None:
+            self.scrape_stop.set()
+            self.query_one("#golden-scrape", Button).disabled = True
+            self._working(tr("scrape.stopping"))
+            return
+        if self.busy or self.app.deleting:
+            return
+        self.app.screenscraper_logins(self._scrape_scope)
+
+    def _scrape_scope(self, logins) -> None:
+        row = self.selected()
+        one = [(tr("scrape.only", folder=row.name), row.name)] if row is not None else []
+        self.app.ask("question", "ScreenScraper", tr("scrape.scope"),
+                     [*one, ("scrape.all", ""), ("settings.cancel", None)], row.name if row is not None else "",
+                     lambda only: self._scrape(logins, only) if only is not None else None)
+
+    def _scrape(self, logins, only: str) -> None:
+        from workbench_scrape_run import load_choice, prepare_run, run_scrape
+        from workbench_screenscraper import Client
+
+        app, title, root = self.app, "ScreenScraper", self.root_folder
+        try:
+            config = app.config_loader()
+        except (OSError, ValueError) as error:
+            app.show_message("error", tr("window.analysis_failed_title"), str(error))
+            return
+        wanted, language = load_choice(app.settings_path)
+        stop = threading.Event()
+        client = Client(*logins, stop=stop)
+
+        def planned(plan, error) -> None:
+            if error is not None:
+                app.show_message("error", title, error)
+            elif plan is None or stop.is_set():
+                return
+            elif not plan.jobs:
+                app.show_message("info", title, "\n".join([tr("scrape.nothing"), *plan.left_out()]))
+            else:
+                app.ask("question", title, plan.message(), (("scrape.start", True), ("settings.cancel", False)), True,
+                        lambda yes: start(plan) if yes else None)
+
+        def start(plan) -> None:
+            folders = {job.folder for job in plan.jobs}
+            self._at_work(stop, tr("scrape.patience"), lambda report: run_scrape(plan, client, config, report, stop),
+                          lambda outcome, error: finished(folders, outcome, error))
+
+        def finished(folders, outcome, error) -> None:
+            if outcome is not None:  # after an error all of them: the games filled before it are in the database
+                folders = {folder for folder, _rom in [*outcome.filled, *outcome.no_games]}
+            app.refresh_golden_states(folders)
+            if error is not None:
+                app.show_message("error", title, error)
+            else:
+                app.show_message("warning" if outcome.error or outcome.disk_error else "info", title, outcome.message())
+
+        self._at_work(stop, tr("scrape.connecting"), lambda report: prepare_run(
+            root, config, client, wanted, language, only or None, report), planned)
+
+    def _working(self, text: str) -> None:
+        if self.is_attached:
+            self.query_one("#status", Static).update(Text(text, style="bold white on #b00020"))
+
+    def _at_work(self, stop, banner: str, work, finished) -> None:
+        """work(report) in a thread; the status line shows how far it is, the button stops it, all else waits."""
+        app, last = self.app, 0.0
+        button = self.query_one("#golden-scrape", Button)
+        self.scrape_stop = stop
+        app.deleting = True  # nothing closes the program or changes the collection meanwhile
+        button.label = tr("scrape.stop")
+        self._set_busy(True)
+        self._working(banner)
+        self.set_focus(button)
+
+        def report(text: str, done: int, total: int) -> None:
+            nonlocal last
+            now = time.monotonic()
+            if (done in (0, total) or now - last >= DELETE_REDRAW) and not stop.is_set():
+                last = now
+                app.call_from_thread(self._working, text)
+
+        def run() -> None:
+            try:
+                result, error = work(report), None
+            except Exception as problem:  # noqa: BLE001 - the page must not stay locked, whatever happens
+                result, error = None, str(problem) or type(problem).__name__
+            app.call_from_thread(done, result, error)
+
+        def done(result, error) -> None:
+            self.scrape_stop = None
+            app.deleting = False
+            button.label = tr("scrape.button")
+            self._set_busy(False)
+            self.query_one("#status", Static).update(self._status_text())
+            self.set_focus(self.query_one("#golden-table", DataTable))
+            finished(result, error)
+
+        app.run_worker(run, thread=True, group="scraper", exit_on_error=False)
 
 
     def _status_text(self) -> str:
@@ -2601,6 +2806,319 @@ class EditScreen(Screen):
         self.dismiss(None)
 
 
+class ScreenScraperScreen(Screen):
+    """The account at ScreenScraper, what it may fill and the language of the descriptions, as in the window
+    (Merkliste 163). Ctrl+S saves, Esc goes back; True if it was saved."""
+
+    BINDINGS = [Binding("ctrl+s", "save", show=False, priority=True), Binding("escape", "cancel", show=False)]
+
+    def __init__(self, note: str | None = None):
+        super().__init__()
+        self.note = note
+
+    def compose(self) -> ComposeResult:
+        from workbench_scrape import FIELDS, MEDIA
+        from workbench_scrape_run import load_account, load_choice, shown_name
+
+        self.saved = load_account(self.app.settings_path)
+        wanted, language = load_choice(self.app.settings_path)
+        green = _green(self.app)
+        with Horizontal(id="keys-head"):
+            yield Static(Text("ScreenScraper", style=f"bold {green}"), id="keys-title")
+            yield Static(tr("game.edit.tui_hint"), id="keys-hint", markup=False)
+        with VerticalScroll(id="edit-body"):
+            if self.note:
+                yield Static(Text(self.note, style="#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"),
+                             classes="scraper-text")
+            yield Static(Text(tr("scrape.account_heading"), style=f"bold {green}"), classes="scraper-text")
+            for name, key, value in (("name", "scrape.user", self.saved.name if self.saved else ""),
+                                     ("password", "scrape.password", "")):
+                yield Static(tr(key), markup=False)
+                yield Input(value, id=f"scraper-{name}", password=name == "password", select_on_focus=False,
+                            compact=True)
+            kept = tr("scrape.password_kept") + " " if self.saved else ""
+            yield Static(kept + tr("scrape.password_place"), classes="scraper-text scraper-note", markup=False)
+            with Horizontal(classes="scraper-row"):
+                yield Button(tr("scrape.check"), id="scraper-check", compact=True)
+                yield Static("", id="scraper-result", markup=False)
+            yield Static(Text(tr("scrape.wanted"), style=f"bold {green}"), classes="scraper-text")
+            with Container(id="scraper-wanted"):
+                for name in (*FIELDS, *MEDIA):
+                    box = DotSwitch(shown_name(name), name in wanted, id=f"scraper-want-{name}", compact=True)
+                    yield _plain_radio(box) if getattr(self.app, "ascii", False) else box
+            yield Static(tr("scrape.language"), classes="scraper-text", markup=False)
+            yield Select([(tr("scrape.language_program"), ""), *((name, code) for code, name in LANGUAGE_NAMES.items())],
+                         value=language or "", allow_blank=False, id="scraper-language", compact=True)
+            if self.app.collection_root is not None:
+                yield Static(Text(tr("scrape.discard.heading"), style=f"bold {green}"), classes="scraper-text")
+                with Horizontal(classes="scraper-row"):
+                    yield Button(tr("scrape.discard.button"), id="scraper-discard", compact=True)
+                    yield Static("", id="scraper-discarded", markup=False)
+            with Horizontal(id="edit-buttons"):
+                yield Button(tr("settings.save"), id="scraper-save", compact=True)
+                yield Button(tr("settings.cancel"), id="scraper-cancel", compact=True)
+
+    def on_mount(self) -> None:
+        self.query_one("#scraper-name", Input).focus()
+
+    def account(self):
+        """What the fields say; an empty password is the one saved, as long as the name is the same."""
+        from workbench_screenscraper import Login
+
+        name = self.query_one("#scraper-name", Input).value.strip()
+        password = self.query_one("#scraper-password", Input).value
+        if not password and self.saved is not None and name.casefold() == self.saved.name.casefold():
+            password = self.saved.password
+        return Login(name, password) if name and password else None
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        {"scraper-save": self.action_save, "scraper-cancel": self.action_cancel, "scraper-check": self.check,
+         "scraper-discard": self.discard}[event.button.id]()
+
+    def _show(self, text: str, where: str = "#scraper-result") -> None:
+        if self.is_attached:
+            self.query_one(where, Static).update(text)
+
+    def check(self) -> None:
+        from workbench_scrape_run import developer_login, error_text, free_today
+        from workbench_screenscraper import Client, ScreenScraperError
+
+        account, developer = self.account(), developer_login()
+        if account is None or developer is None:
+            self._show(tr("scrape.incomplete" if account is None else "scrape.no_access"))
+            return
+        self._show(tr("scrape.connecting"))
+
+        def work() -> None:
+            try:
+                limits = Client(developer, account, timeout=20).account()
+                text = tr("scrape.checked")
+                if limits.per_day is not None:
+                    text += " " + tr("scrape.free", free=_count(free_today(limits)), limit=_count(limits.per_day))
+            except ScreenScraperError as error:
+                text = error_text(error.kind)
+            self.app.call_from_thread(self._show, text)
+
+        self.app.run_worker(work, thread=True, group="scraper", exit_on_error=False)
+
+    def discard(self) -> None:
+        """Everything that came from ScreenScraper goes again, after a question."""
+        from workbench_scrape_run import discard_scraped, scraped_games
+
+        root, where = self.app.collection_root, "#scraper-discarded"
+        try:
+            games = scraped_games(root)
+        except (OSError, ValueError) as error:
+            self._show(str(error), where)
+            return
+        if not games:
+            self._show(tr("scrape.discard.nothing"), where)
+            return
+
+        def work() -> None:
+            try:
+                discard_scraped(root)
+                text = tr("scrape.discard.done", count=_count(len(games)))
+            except Exception as error:  # noqa: BLE001 - the page must not stay locked
+                text = str(error) or type(error).__name__
+            self.app.call_from_thread(done, text)
+
+        def done(text: str) -> None:
+            self.app.deleting = False
+            self.app.scraped_discarded()
+            self._show(text, where)
+
+        def answered(yes) -> None:
+            if yes:
+                self.app.deleting = True
+                self._show(tr("scrape.discard.running"), where)
+                self.app.run_worker(work, thread=True, group="scraper", exit_on_error=False)
+
+        self.app.ask("question", "ScreenScraper", tr("scrape.discard.question", count=_count(len(games))),
+                     (("scrape.discard.yes", True), ("settings.cancel", False)), False, answered)
+
+    def action_save(self) -> None:
+        from workbench_scrape import FIELDS, MEDIA
+        from workbench_scrape_run import save_account, save_choice
+
+        if self.app.deleting:
+            return
+        account = self.account()
+        if account is None and any(self.query_one(f"#scraper-{name}", Input).value.strip()
+                                   for name in ("name", "password")):
+            self._show(tr("scrape.incomplete"))
+            return
+        try:
+            save_account(self.app.settings_path, account)  # both fields emptied: forgets the account
+            save_choice(self.app.settings_path,
+                        [name for name in (*FIELDS, *MEDIA) if self.query_one(f"#scraper-want-{name}").value],
+                        self.query_one("#scraper-language", Select).value or None)
+        except OSError as error:
+            self._show(str(error))
+            return
+        self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        if not self.app.deleting:
+            self.dismiss(False)
+
+
+class ScreenScraperSearchScreen(Screen):
+    """Games of ScreenScraper by name, to pick the right one for a game, as in the window (Merkliste 163);
+    dismiss() hands what was filled, or None."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False), Binding("ctrl+s", "take", show=False, priority=True)]
+
+    def __init__(self, client, one, stop):
+        super().__init__()
+        self.client, self.one, self.stop = client, one, stop
+        self.hits: list = []
+        self.working = False
+
+    def compose(self) -> ComposeResult:
+        from workbench_scrape_run import search_text, shown_name
+
+        title = tr("scrape.search.title", name=self.one.rom.rsplit("/", 1)[-1])
+        with Horizontal(id="keys-head"):
+            yield Static(Text(title, style=f"bold {_green(self.app)}"), id="keys-title")
+        yield Static(tr("scrape.search.lacks", names=", ".join(map(shown_name, self.one.gaps))),
+                     classes="scraper-text scraper-note", markup=False)
+        with Horizontal(classes="scraper-row"):
+            yield Input(search_text(self.one), id="search-text", select_on_focus=False, compact=True)
+            yield Button(tr("scrape.search.search"), id="search-go", compact=True)
+        yield Static("", id="search-result", markup=False)
+        yield DataTable(id="search-hits", cursor_type="row", zebra_stripes=False)
+        with VerticalScroll(id="search-about"):
+            yield Static("", id="search-details", markup=False)
+        with Horizontal(id="edit-buttons"):
+            yield Button(tr("scrape.search.take"), id="search-take", compact=True)
+            yield Button(tr("settings.cancel"), id="search-cancel", compact=True)
+
+    def on_mount(self) -> None:
+        table = self.query_one("#search-hits", DataTable)
+        for key in ("game.field.name", "scrape.search.year", "game.field.publisher", "game.field.players"):
+            table.add_column(tr(key))
+        self._show_details()
+        self.search()
+
+    def _show(self, text: str) -> None:
+        self.query_one("#search-result", Static).update(text)
+
+    def _ask(self, text: str, work, done) -> None:
+        """work() in a thread while text is shown; done(result) follows unless it failed or Esc stopped it."""
+        from workbench_scrape_run import error_text
+        from workbench_screenscraper import ScreenScraperError, Stopped
+
+        if self.working:
+            return
+        self.working = True
+        self.stop.clear()
+        self._show(text)
+        self._show_details()
+
+        def run() -> None:
+            result = problem = None
+            try:
+                result = work()
+            except Stopped:
+                problem = tr("scrape.search.stopped")
+            except ScreenScraperError as error:
+                problem = error_text(error.kind)
+            except Exception as error:  # noqa: BLE001 - the page must not stay locked
+                problem = str(error) or type(error).__name__
+            self.app.call_from_thread(finished, result, problem)
+
+        def finished(result, problem) -> None:
+            self.working = False
+            self.stop.clear()
+            if not self.is_attached:
+                return
+            if problem is not None:
+                self._show(problem)
+                self._show_details()
+            else:
+                done(result)
+
+        self.app.run_worker(run, thread=True, group="scraper", exit_on_error=False)
+
+    def search(self) -> None:
+        from workbench_scrape_run import search_games
+
+        text = self.query_one("#search-text", Input).value.strip()
+        if text:
+            self._ask(tr("scrape.search.running"), lambda: search_games(self.client, self.one, text), self._found)
+
+    def _found(self, hits) -> None:
+        self.hits = hits
+        table = self.query_one("#search-hits", DataTable)
+        table.clear()
+        for hit in hits:
+            table.add_row(Text(hit.name), Text(hit.year), Text(hit.publisher), Text(hit.players))
+        self._show(tr("scrape.search.found", count=len(hits)) if hits else tr("scrape.search.none"))
+        self.set_focus(table if hits else self.query_one("#search-text", Input))
+        self._show_details()
+
+    def _hit(self):
+        row = self.query_one("#search-hits", DataTable).cursor_row
+        return self.hits[row] if 0 <= row < len(self.hits) else None
+
+    def _show_details(self) -> None:
+        from workbench_scrape_run import shown_name
+
+        hit, lines = self._hit(), []
+        gift = [*hit.gift.values, *hit.gift.media] if hit is not None else []
+        self.query_one("#search-take", Button).disabled = self.working or not gift
+        if hit is not None:
+            lines.append(f"{tr('scrape.search.fills')} {', '.join(map(shown_name, gift))}" if gift
+                         else tr("scrape.search.nothing"))
+            if gift and hit.replaces:
+                lines.append(tr("scrape.search.replaces"))
+            if hit.about:
+                lines += ["", hit.about]
+        self.query_one("#search-details", Static).update("\n".join(lines))
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        event.stop()
+        self._show_details()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        event.stop()
+        self.action_take()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.search()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        {"search-go": self.search, "search-take": self.action_take, "search-cancel": self.action_cancel}[
+            event.button.id]()
+
+    def action_take(self) -> None:
+        from workbench_scrape_run import take_hit
+
+        hit = self._hit()
+        if hit is None or not (hit.gift.values or hit.gift.media):
+            return
+
+        def taken(gift) -> None:
+            if gift.values or gift.media:
+                self.dismiss(gift)
+            else:
+                self._show(tr("scrape.search.nothing"))
+                self._show_details()
+
+        self._ask(tr("scrape.search.loading"), lambda: take_hit(self.client, self.one, hit), taken)
+
+    def action_cancel(self) -> None:
+        """Esc: stops the request under way, else goes back."""
+        if self.working:
+            self.stop.set()
+        else:
+            self.dismiss(None)
+
+
 def _green(app) -> str:
     """The green of the kept files: in 16 colors the standard green."""
     return "#00aa00" if getattr(app, "colors16", False) else "#3fb950"
@@ -2714,6 +3232,7 @@ class SettingsScreen(Screen):
                         button = RadioButton(name, value=code == self.language, id=f"language-{code}")
                         yield _plain_radio(button) if getattr(self.app, "ascii", False) else button
                 yield Static(tr("settings.language_hint"), id="language-hint", markup=False)
+                yield Button("ScreenScraper...", id="settings-scraper", compact=True)
                 # prefer_zip: which of the two remains when a game exists as a plain file and as a ZIP.
                 yield Static(tr("settings.prefer"), id="prefer-label", markup=False)
                 with RadioSet(id="prefer"):
@@ -2828,6 +3347,7 @@ class SettingsScreen(Screen):
             "settings-save": self.action_save, "settings-cancel": self.action_cancel,
             "region-up": lambda: self.action_move_region(-1), "region-down": lambda: self.action_move_region(1),
             "region-remove": self.action_remove_region, "region-add": self.add_region,
+            "settings-scraper": lambda: self.app.push_screen(ScreenScraperScreen()),
         }
         actions[event.button.id]()
 
@@ -3040,6 +3560,23 @@ class WorkbenchApp(App):
     #scope > RadioButton { background: #000000; margin-right: 2; }
     #scope-hint { height: auto; margin: 0 0 1 2; color: #aaaaaa; }
     #settings-hint { height: auto; margin-top: 1; }
+    #settings-scraper { margin-top: 1; width: auto; padding: 0 1; }
+    .scraper-text { height: auto; margin-top: 1; }
+    .scraper-note { color: #aaaaaa; }
+    .scraper-row { height: auto; margin-top: 1; }
+    .scraper-row > Button { background: #3a3a3a; color: #ffffff; width: auto; min-width: 6; padding: 0 1;
+                            margin-right: 2; }
+    .scraper-row > Button:focus { background: #0a4a8a; text-style: bold; }
+    .scraper-row > Static { width: 1fr; height: auto; }
+    .scraper-row > Input { width: 1fr; margin-right: 2; }
+    #scraper-name, #scraper-password { width: 40; }
+    #scraper-language { width: 30; }
+    #scraper-wanted { layout: grid; grid-size: 3; grid-columns: auto; grid-gutter: 0 3; height: auto; }
+    ScreenScraperSearchScreen { padding: 0 1; }
+    #search-result { height: auto; margin: 1 0; }
+    #search-hits { height: 2fr; }
+    #search-about { height: 1fr; margin-top: 1; }
+    #search-details { height: auto; }
 
     /* 16 colors and the Linux console (class -colors16, see wants_16_colors). The values are
        exactly the 16 standard colors (VGA), so that Rich turns each into its own ANSI color and
@@ -3161,6 +3698,7 @@ class WorkbenchApp(App):
         self.directory = directory
         self.config_file = config_file
         self.settings_path = settings_path
+        self._read_again = False  # what ScreenScraper gave was discarded in the settings
         # An explicit choice at startup takes precedence over the saved state, as in the window.
         self.scope = scope or load_scope(settings_path)
         self.review = None
@@ -4470,7 +5008,13 @@ class WorkbenchApp(App):
             # A broken file is not overwritten: It may contain entries the settings do not know.
             self.show_message("error", tr("settings.error_title"), str(error))
             return
-        self.push_screen(screen, lambda _result: self._focus_now(self.query_one("#games", GameTable)))
+        self.push_screen(screen, self._settings_closed)
+
+    def _settings_closed(self, _result) -> None:
+        self._focus_now(self.query_one("#games", GameTable))
+        if self._read_again and self.directory is not None:
+            self.start_analysis()  # files that were no game count again
+        self._read_again = False
 
     def open_general_settings(self, select: str | None = None) -> None:
         """s in the overview: the general settings (Merkliste 102). Afterwards the overview again, computed anew
@@ -4571,8 +5115,10 @@ class WorkbenchApp(App):
 
     def action_move_game(self, step: int) -> None:
         """Jumps to the neighboring game and selects its first file, so that D and P work at once."""
-        if not self._list_shown():
-            return
+        if self._list_shown():
+            self._neighbor_game(step)
+
+    def _neighbor_game(self, step: int) -> None:
         keys = self._keys()
         current = self.cursor_key()
         game = _game_of(current) if current else None
@@ -4660,10 +5206,151 @@ class WorkbenchApp(App):
     def action_report(self) -> None:
         self._open_info("report")
 
+    def wanted(self):
+        """What counts as missing in a game's view: the choice in the ScreenScraper settings."""
+        from workbench_scrape_run import load_choice
+
+        return load_choice(self.settings_path)[0]
+
+    def _game_blocks(self) -> tuple | None:
+        from workbench_view import game_blocks
+
+        highlighted = self._highlighted()
+        if highlighted is None:
+            return None
+        return game_blocks(*highlighted, self.game_info, lambda entry: format_kb(entry.size()), self.directory,
+                           self.wanted())
+
+    def page_game(self, view: "InfoScreen", step: int) -> bool:
+        """Page Up and Page Down in the game view: the previous or next game of the list; False at its end."""
+        before = self.cursor_key()
+        self._neighbor_game(step)
+        if self.cursor_key() == before:
+            return False
+        blocks = self._game_blocks()
+        if blocks is not None:
+            view.show(*blocks)
+        return True
+
+    # ScreenScraper ----------------------------------------------------------------------------
+
+    def screenscraper_logins(self, then) -> None:
+        """then((the program's login, the user's)); asks for the account first if there is none."""
+        from workbench_scrape_run import developer_login, load_account
+
+        developer = developer_login()
+        if developer is None:
+            self.show_message("info", "ScreenScraper", tr("scrape.no_access"))
+            return
+        account = load_account(self.settings_path)
+        if account is not None:
+            then((developer, account))
+            return
+
+        def saved(_yes) -> None:
+            account = load_account(self.settings_path)
+            if account is not None:
+                then((developer, account))
+
+        self.push_screen(ScreenScraperScreen(tr("scrape.no_account")), saved)
+
+    def search_screenscraper(self, folder: str, rom: str, filled) -> None:
+        """The user picks the game at ScreenScraper; filled(gift) follows if it gave something."""
+        from workbench_scrape_run import languages_of, load_choice, one_game, shown_name
+        from workbench_screenscraper import Client
+
+        def search(logins) -> None:
+            wanted, language = load_choice(self.settings_path)
+            try:
+                one = one_game(self.collection_root, folder, rom, wanted, languages_of(language), self.config_loader())
+            except (OSError, ValueError) as error:
+                self.show_message("error", "ScreenScraper", str(error))
+                return
+            if one.system is None:
+                self.show_message("info", "ScreenScraper", tr("scrape.no_system", names=_shown_key(folder)))
+            elif not one.gaps:
+                self.show_message("info", "ScreenScraper", tr("scrape.search.complete"))
+            else:
+                stop = threading.Event()
+                self.push_screen(ScreenScraperSearchScreen(Client(*logins, stop=stop), one, stop),
+                                 lambda gift: done(gift, wanted) if gift is not None else None)
+
+        def done(gift, wanted) -> None:
+            filled(gift)
+            names = [*gift.values, *(name for name in gift.media if name != "image" or "image" in wanted)]
+            self.notify(tr("scrape.search.filled", names=", ".join(map(shown_name, names))), timeout=6)
+
+        self.screenscraper_logins(search)
+
+    def search_listed(self, view: "InfoScreen") -> None:
+        """s in the game view of the list; the view stays open and shows what came."""
+        from workbench_db import Collection, info_of, load_game_info
+
+        highlighted = self._highlighted()
+        if highlighted is None or self.config_loader is None:
+            return
+        path = highlighted[1].path
+        if (info_of(self.game_info, path) or {}).get("kind") == "no_game":
+            self.notify(tr("game.no_game"), timeout=3)
+            return
+        with Collection(self.collection_root) as collection:
+            folder, rom = collection.place_of(self.directory, path)
+
+        def filled(_gift) -> None:
+            self.game_info = load_game_info(self.directory)
+            self._redraw_keeping_place()
+            blocks = self._game_blocks()
+            if blocks is not None:
+                view.show(*blocks)
+
+        self.search_screenscraper(folder, rom, filled)
+
+    def scraped_discarded(self) -> None:
+        """Everything from ScreenScraper is gone: the overview and an open platform are read anew."""
+        self._overview_rows = None
+        self._read_again = True
+
+    def refresh_golden_states(self, folders) -> None:
+        """The states of these platforms after a change of the database, on the golden copy's page and in the
+        overview behind it; both stay as they are otherwise."""
+        from workbench_db import refresh_rows
+
+        overview = next((screen for screen in self.screen_stack if isinstance(screen, OverviewScreen)), None)
+        golden = next((screen for screen in self.screen_stack if isinstance(screen, GoldenOverviewScreen)), None)
+        if overview is None or not folders:
+            return
+        self._overview_rows = None
+        try:
+            config, rows = self.config_loader(), list(overview.rows.values())
+            for folder in sorted(folders):
+                rows = refresh_rows(self.collection_root, config, rows, self.collection_root / folder)
+        except (OSError, ValueError) as error:  # the report must come in any case
+            self.notify(str(error), severity="error", timeout=8)
+            return
+        for row in rows:
+            if row is not overview.rows.get(row.folder):
+                overview.set_row(row)
+        if golden is not None:
+            for row in golden.rows.values():
+                now = overview.rows.get(row.platform)
+                if now is not None and row.state != "scraped":
+                    row.state = now.golden
+            golden.fill()
+
+    def open_game_folder(self) -> None:
+        from workbench_golden import open_in_file_manager
+
+        highlighted = self._highlighted()
+        if highlighted is not None:
+            folder = highlighted[1].path.parent
+            error = open_in_file_manager(folder)
+            self.notify(tr("golden.view.open_failed", folder=folder, error=error) if error
+                        else tr("golden.view.opened", folder=folder), timeout=4)
+
     def _open_info(self, kind: str) -> None:
         """i: everything known about the highlighted game; g: the platform's gamelist report."""
         from workbench_db import gamelist_report
-        from workbench_view import game_blocks, report_blocks
+        from workbench_view import report_blocks
 
         if self.review is None:
             return
@@ -4671,12 +5358,11 @@ class WorkbenchApp(App):
             self._set_status(tr("game.only_collection"))
             return
         if kind == "game":
-            highlighted = self._highlighted()
-            if highlighted is None:
+            shown = self._game_blocks()
+            if shown is None:
                 self._set_status(tr("game.no_selection"))
                 return
-            title, subtitle, blocks = game_blocks(*highlighted, self.game_info, lambda entry: format_kb(entry.size()),
-                                                  self.directory)
+            title, subtitle, blocks = shown
         else:
             title, subtitle = tr("report.title", platform=self.directory.name), ""
             blocks = report_blocks(gamelist_report(self.directory))

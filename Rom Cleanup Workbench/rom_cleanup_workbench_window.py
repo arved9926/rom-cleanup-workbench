@@ -3908,8 +3908,8 @@ class ReviewWindow:
     def scrape(self) -> None:
         """Scrape... on the golden copy's page (Merkliste 163): what the kept games lack comes from ScreenScraper,
         after a question that names the games and the requests; during the run the button stops it."""
-        from workbench_scrape_run import error_text, languages_of, load_choice, run_scrape, scrape_plan
-        from workbench_screenscraper import Client, ScreenScraperError, Stopped
+        from workbench_scrape_run import load_choice, prepare_run, run_scrape
+        from workbench_screenscraper import Client
 
         if self.scrape_stop is not None:
             self.scrape_stop.set()
@@ -3936,19 +3936,6 @@ class ReviewWindow:
         wanted, language = load_choice(self.settings_path)
         stop, jobs = threading.Event(), []
         client = Client(*logins, stop=stop)
-
-        def prepare(report):
-            try:
-                client.account()
-            except Stopped:
-                return None
-            except ScreenScraperError as error:
-                raise ValueError(error_text(error.kind)) from None
-            plan = scrape_plan(root, config, wanted, languages_of(language), only or None,
-                               lambda platform, number, count: report(tr(
-                                   "scrape.planning", platform=platform, number=number, count=count), number, count))
-            plan.limits = client.limits
-            return plan
 
         def planned(plan, error) -> None:
             self.scrape_stop = None
@@ -3987,7 +3974,8 @@ class ReviewWindow:
                 self.golden_panel.tree.focus_set()
 
         self.scrape_stop = stop
-        self._in_background(prepare, planned, banner=tr("scrape.connecting"))
+        self._in_background(lambda report: prepare_run(root, config, client, wanted, language, only or None, report),
+                            planned, banner=tr("scrape.connecting"))
 
     def _refresh_golden_states(self, config, folders) -> None:
         """The states of these platforms after a change of the database, on the golden copy's page and in the
