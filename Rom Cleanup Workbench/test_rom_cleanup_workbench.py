@@ -16669,3 +16669,334 @@ class PackagedProgramTests(unittest.TestCase):
     def test_the_variable_wins_also_for_the_package(self):
         with tempfile.TemporaryDirectory() as chosen:
             self.assertEqual(self.folder("linux", {"ROM_CLEANUP_WORKBENCH_CONFIG": chosen}), Path(chosen))
+
+
+class ScreenScraperTests(CollectionDatabaseBase):
+    """Merkliste 163, step 1: asking ScreenScraper, against a server of our own on this computer. Never the real one."""
+
+    USER = {"maxthreads": "1", "maxrequestspermin": "1000", "maxrequestsperday": "100", "maxrequestskoperday": "20",
+            "requeststoday": "3", "requestskotoday": "1"}
+    UNKNOWN = "Erreur : Rom/Iso/Dossier non trouvée !".encode("utf-8")
+
+    def setUp(self):
+        super().setUp()
+        import http.server
+        import urllib.parse
+
+        import workbench_screenscraper
+
+        self.ss = workbench_screenscraper
+        self.requests = []  # (page, parameters)
+        self.replies = []  # (status, body or dict) in order; the last one stays
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                parts = urllib.parse.urlsplit(self.path)
+                test.requests.append((parts.path.strip("/"), dict(urllib.parse.parse_qsl(parts.query))))
+                status, body = test.replies.pop(0) if len(test.replies) > 1 else test.replies[0]
+                if isinstance(body, dict):
+                    body = json.dumps({"header": {}, "response": body}).encode("utf-8")
+                self.send_response(status)
+                if status == 302:
+                    self.send_header("Location", body.decode())
+                    body = b""
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}/"
+        self.now = 0.0
+        self.waits = []
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
+        return False
+
+    def client(self, **values):
+        values = {"url": self.url, "clock": lambda: self.now, "wait": self.wait, **values}
+        return self.ss.Client(self.ss.Login("program", "dev secret"), self.ss.Login("player", "my secret"), **values)
+
+    def game(self, content=b"", **values):
+        address = ("https://api.screenscraper.fr/api2/mediaJeu.php?devid=program&devpassword=dev%20secret&softname=x"
+                   "&ssid=player&sspassword=my%20secret&systemeid=3&jeuid=7&media=box-2D(us)")
+        return {"ssuser": dict(self.USER), "jeu": {
+            "id": "7", "noms": [{"region": "us", "text": "Title"}, {"region": "jp", "text": "タイトル"}],
+            "medias": [{"type": "box-2D", "url": address}],
+            "roms": [{"romsha1": hashlib.sha1(content).hexdigest().upper()}], **values}}
+
+    def failure(self, call) -> str:
+        with self.assertRaises(self.ss.ScreenScraperError) as caught:
+            call()
+        return caught.exception.kind
+
+    def some(self):
+        return self.ss.Checksums("a", "b", "c", "d", 4)
+
+    # checksums
+
+    def test_checksums_have_the_known_values(self):
+        self.write("nes", "check.nes", b"123456789")
+        self.write_zip("nes", "check.zip", {"inner.nes": b"123456789"})
+        found = self.ss.checksums_of(self.roms / "nes" / "check.nes")
+        self.assertEqual((found.crc, found.md5, found.sha1, found.size),
+                         ("cbf43926", "25f9e794323b453885f5181f1b624d0b", "f7c3bc1d808e04732adf679965ccc34ca7ae3441", 9))
+        self.assertEqual(found.sha256, hashlib.sha256(b"123456789").hexdigest())
+        self.assertEqual(self.ss.checksums_of(self.roms / "nes" / "check.zip", "inner.nes"), found)
+        self.assertNotEqual(self.ss.checksums_of(self.roms / "nes" / "check.zip"), found)  # the ZIP itself
+
+    def test_the_crc_keeps_its_leading_zeros(self):
+        self.write("nes", "empty.nes", b"")
+        self.assertEqual(self.ss.checksums_of(self.roms / "nes" / "empty.nes").crc, "00000000")
+
+    def test_unreadable_files_have_no_checksums(self):
+        self.write("nes", "broken.zip", b"PK no archive")
+        self.write_zip("nes", "good.zip", {"a.nes": b"a"})
+        self.assertIsNone(self.ss.checksums_of(self.roms / "nes" / "gone.nes"))
+        self.assertIsNone(self.ss.checksums_of(self.roms / "nes" / "broken.zip", "a.nes"))
+        self.assertIsNone(self.ss.checksums_of(self.roms / "nes" / "good.zip", "b.nes"))
+
+    # asking
+
+    def test_a_game_is_asked_for_with_everything_the_api_wants(self):
+        self.replies = [(200, self.game())]
+        game = self.client().find_game(self.some(), 3, "folder/Title & more (USA).nes")
+        self.assertEqual(game["id"], "7")
+        [(page, values)] = self.requests
+        self.assertEqual(page, "jeuInfos.php")
+        self.assertEqual(values, {
+            "devid": "program", "devpassword": "dev secret", "softname": "RomCleanupWorkbench", "ssid": "player",
+            "sspassword": "my secret", "output": "json", "crc": "b", "md5": "c", "sha1": "d", "romtaille": "4",
+            "systemeid": "3", "romtype": "rom", "romnom": "Title & more (USA).nes"})
+
+    def test_answers_come_without_the_credentials(self):
+        self.replies = [(200, self.game())]
+        game = self.client().find_game(self.some(), 3, "a.nes")
+        self.assertNotIn("secret", json.dumps(game))
+        self.assertNotIn("player", json.dumps(game))
+        self.assertEqual(game["medias"][0]["url"],
+                         "https://api.screenscraper.fr/api2/mediaJeu.php?systemeid=3&jeuid=7&media=box-2D(us)")
+        self.assertEqual(self.ss.without_credentials("x?a=1&amp;ssid=me&amp;sspassword=you"), "x?a=1&amp;")
+
+    def test_search_by_name(self):
+        self.replies = [(200, {"ssuser": {}, "jeux": [{"id": "7"}, {"id": "8"}]})]
+        self.assertEqual([game["id"] for game in self.client().search("Title", 3)], ["7", "8"])
+        self.assertEqual(self.requests[0][1]["recherche"], "Title")
+        self.replies = [(200, {"jeux": [{}]})]
+        self.assertEqual(self.client().search("Title", 3), [])
+        self.replies = [(404, self.UNKNOWN)]
+        self.assertEqual(self.client().search("Title", 3), [])
+
+    def test_the_account_tells_its_limits(self):
+        self.replies = [(200, {"ssuser": {**self.USER, "maxthreads": "?", "maxrequestskoperday": None}})]
+        limits = self.client().account()
+        self.assertEqual((limits.threads, limits.per_minute, limits.per_day, limits.unknown_per_day, limits.today),
+                         (None, 1000, 100, None, 3))
+        other = self.ss.Limits()
+        other.read({"maxrequestsperdmin": 60})  # the other spelling of the description
+        self.assertEqual(other.per_minute, 60)
+
+    # errors
+
+    def test_every_status_has_its_meaning(self):
+        for status, kind in ((400, self.ss.BAD_REQUEST), (401, self.ss.BUSY), (403, self.ss.DEVELOPER),
+                             (423, self.ss.CLOSED), (426, self.ss.BLOCKED), (430, self.ss.DAY_USED),
+                             (431, self.ss.UNKNOWN_USED), (418, self.ss.BAD_ANSWER)):
+            with self.subTest(status=status):
+                self.requests.clear()
+                self.replies = [(status, b"no")]
+                self.assertEqual(self.failure(lambda: self.client().find_game(self.some(), 3, "a.nes")), kind)
+                self.assertEqual(len(self.requests), 1)  # not tried again
+        self.assertEqual(self.waits, [])
+
+    def test_a_refused_program_does_not_ask_again(self):
+        self.replies = [(426, b"blacklisted")]
+        client = self.client()
+        for _ in range(3):
+            self.assertEqual(self.failure(lambda: client.find_game(self.some(), 3, "a.nes")), self.ss.BLOCKED)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_too_fast_waits_and_tries_again(self):
+        self.replies = [(429, b"slow"), (429, b"slow"), (200, self.game())]
+        self.assertEqual(self.client().find_game(self.some(), 3, "a.nes")["id"], "7")
+        self.assertEqual(self.waits, [5, 15])
+        self.replies, self.waits[:] = [(429, b"slow")], []
+        self.assertEqual(self.failure(lambda: self.client().find_game(self.some(), 3, "a.nes")), self.ss.TOO_FAST)
+        self.assertEqual(self.waits, [5, 15, 30, 60])
+
+    def test_a_failing_server_is_tried_once_more(self):
+        self.replies = [(502, b"gateway"), (200, self.game())]
+        self.assertEqual(self.client().find_game(self.some(), 3, "a.nes")["id"], "7")
+        self.assertEqual(self.waits, [5])
+
+    def test_without_a_connection(self):
+        import socket
+
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            client = self.client(url=f"http://127.0.0.1:{free.getsockname()[1]}/")
+            with mock.patch.object(self.ss, "TIMEOUT", 2):
+                self.assertEqual(self.failure(client.account), self.ss.OFFLINE)
+
+    def test_something_else_than_an_answer(self):
+        for body in (b"<html>hello</html>", b"[]", b"{}", {"jeu": []}, {"jeu": {"id": ""}}, {}):
+            with self.subTest(body=body):
+                self.replies = [(200, body)]
+                self.assertEqual(self.failure(lambda: self.client().find_game(self.some(), 3, "a.nes")),
+                                 self.ss.BAD_ANSWER)
+
+    def test_no_error_shows_an_address_or_a_password(self):
+        import traceback
+
+        for status in (400, 403, 404, 418, 430, 502):
+            self.replies = [(status, b"x")]
+            try:
+                self.client().find_game(self.some(), 3, "a.nes")
+            except self.ss.ScreenScraperError:
+                text = traceback.format_exc()
+            for secret in ("secret", "player", "127.0.0.1", "devid="):
+                self.assertNotIn(secret, text)
+        self.assertNotIn("secret", repr(self.ss.Login("player", "my secret")))
+
+    def test_credentials_go_nowhere_else(self):
+        with self.assertRaises(ValueError):
+            self.client(url="http://api.screenscraper.fr/api2/")
+        self.replies = [(302, b"http://localhost:1/else")]
+        self.assertEqual(self.failure(lambda: self.client().account()), self.ss.BAD_ANSWER)
+        self.assertEqual(len(self.requests), 1)
+
+    # limits
+
+    def test_no_more_requests_in_a_minute_than_allowed(self):
+        self.replies = [(200, {"ssuser": {**self.USER, "maxrequestspermin": "2"}})]
+        client = self.client()
+        sent = []
+        for _ in range(6):
+            client.account()
+            sent.append(self.now)
+        for first, third in zip(sent, sent[2:]):
+            self.assertGreaterEqual(third - first, 60)
+
+    def test_one_request_a_second_before_the_limits_are_known(self):
+        self.replies = [(200, {})]
+        client = self.client()
+        for _ in range(3):
+            client.account()
+        self.assertEqual(self.now, 2)
+
+    def test_used_up_days_are_not_asked_against(self):
+        for used, kind in (({"requeststoday": "100"}, self.ss.DAY_USED), ({"requestskotoday": "20"}, self.ss.UNKNOWN_USED)):
+            with self.subTest(kind=kind):
+                self.requests.clear()
+                self.replies = [(200, {"ssuser": {**self.USER, **used}})]
+                client = self.client()
+                client.account()
+                self.assertEqual(self.failure(lambda: client.find_game(self.some(), 3, "a.nes")), kind)
+                self.assertEqual({page for page, _values in self.requests}, {"ssuserInfos.php"})
+
+    def test_a_new_day_goes_on(self):
+        self.replies = [(200, {"ssuser": {**self.USER, "requeststoday": "100"}}),
+                        (200, {"ssuser": {**self.USER, "requeststoday": "1"}}), (200, self.game())]
+        client = self.client()
+        client.account()
+        self.assertEqual(client.find_game(self.some(), 3, "a.nes")["id"], "7")
+
+    def test_unknown_files_are_counted_between_the_answers(self):
+        self.replies = [(200, {"ssuser": dict(self.USER)}), (404, self.UNKNOWN)]
+        client = self.client()
+        client.account()
+        for _ in range(2):
+            self.assertEqual(self.failure(lambda: client.find_game(self.some(), 3, "a.nes")), self.ss.NOT_FOUND)
+        self.assertEqual((client.limits.today, client.limits.unknown_today), (5, 3))
+
+    def test_stop_ends_a_wait(self):
+        self.replies = [(429, b"slow")]
+        stop = threading.Event()
+        client = self.client(stop=stop, wait=lambda seconds: stop.set() or True)
+        with self.assertRaises(self.ss.Stopped):
+            client.account()
+        with self.assertRaises(self.ss.Stopped):
+            client.account()
+        self.assertEqual(len(self.requests), 1)
+
+    # the kept answers
+
+    def test_a_game_is_asked_for_only_once(self):
+        self.write("nes", "a.nes", b"one")
+        self.replies = [(200, self.game(b"one"))]
+        path = self.roms / "nes" / "a.nes"
+        store = self.ss.AnswerStore(self.open())
+        first = self.ss.look_up(self.client(), store, path, 3)
+        self.assertEqual((first.game, first.same_content), (7, True))
+        self.assertEqual(first.data["noms"][1], {"region": "jp", "text": "タイトル"})  # every name is kept
+        self.assertNotIn("roms", first.data)
+        path.unlink()  # with the checksum of the scan the file is not even read
+        again = self.ss.look_up(self.client(), self.ss.AnswerStore(self.open()), path, 3,
+                                sha256=hashlib.sha256(b"one").hexdigest())
+        self.assertEqual((again.game, again.data, again.same_content), (7, first.data, True))
+        self.assertEqual(len(self.requests), 1)
+
+    def test_a_hit_by_name_only_is_told_apart(self):
+        self.write("nes", "a.nes", b"one")
+        self.replies = [(200, self.game(b"other"))]
+        answer = self.ss.look_up(self.client(), self.ss.AnswerStore(self.open()), self.roms / "nes" / "a.nes", 3)
+        self.assertEqual((answer.game, answer.same_content), (7, False))
+
+    def test_a_file_in_a_zip_is_asked_for_by_its_content(self):
+        self.write_zip("nes", "a.zip", {"inner/a.nes": b"one"})
+        self.replies = [(200, self.game(b"one"))]
+        self.ss.look_up(self.client(), self.ss.AnswerStore(self.open()), self.roms / "nes" / "a.zip", 3, "inner/a.nes")
+        self.assertEqual((self.requests[0][1]["romnom"], self.requests[0][1]["sha1"]),
+                         ("a.nes", hashlib.sha1(b"one").hexdigest()))
+
+    def test_unknown_files_are_kept_for_a_while(self):
+        from datetime import datetime, timedelta
+
+        self.write("nes", "a.nes", b"one")
+        self.replies = [(404, self.UNKNOWN)]
+        path, store, day = self.roms / "nes" / "a.nes", self.ss.AnswerStore(self.open()), datetime(2026, 12, 18)
+        for days, asked in ((0, 1), (89, 1), (90, 2)):
+            answer = self.ss.look_up(self.client(), store, path, 3, now=day + timedelta(days=days))
+            self.assertIsNone(answer.game)
+            self.assertEqual(len(self.requests), asked)
+
+    def test_a_failure_is_never_kept_as_unknown(self):
+        self.write("nes", "a.nes", b"one")
+        store = self.ss.AnswerStore(self.open())
+        for status in (401, 404, 430, 431, 502):  # 404 of another page: not ScreenScraper's words
+            self.replies = [(status, b"<h1>Not Found</h1>")]
+            self.failure(lambda: self.ss.look_up(self.client(), store, self.roms / "nes" / "a.nes", 3))
+        self.replies = [(200, self.game(b"one"))]
+        self.assertEqual(self.ss.look_up(self.client(), store, self.roms / "nes" / "a.nes", 3).game, 7)
+
+    def test_a_file_changed_since_the_scan(self):
+        self.write("nes", "a.nes", b"new")
+        self.replies = [(200, self.game(b"new"))]
+        store = self.ss.AnswerStore(self.open())
+        for _ in range(2):
+            self.ss.look_up(self.client(), store, self.roms / "nes" / "a.nes", 3, sha256="of the old content")
+        self.assertIsNone(store.answer("of the old content", 3))
+        self.assertEqual(len(self.requests), 1)
+
+    def test_the_tables_come_only_when_needed_and_the_collection_stays(self):
+        self.write("nes", "a.nes", b"one")
+        before = CollectionSnapshot(self.roms)
+        collection = self.open()
+        tables = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'scraper%'"
+        self.assertEqual(collection._db.execute(tables).fetchone()[0], 0)
+        self.replies = [(200, self.game(b"one"))]
+        self.ss.look_up(self.client(), self.ss.AnswerStore(collection), self.roms / "nes" / "a.nes", 3)
+        self.assertEqual(collection._db.execute(tables).fetchone()[0], 2)
+        self.open()  # the database still opens as before
+        self.assertEqual(before.changes(CollectionSnapshot(self.roms)), [])
+        self.assertNotIn(b"my secret", self.repository.database.joinpath("rom_cleanup_workbench.sqlite").read_bytes())
