@@ -16,7 +16,7 @@
 
 The only module that goes to the internet, and only when called: nothing in the program calls it yet (the
 button comes in a later step). It knows how to ask, how fast and how often, and what an error means; what the
-fields of an answer mean to our database is not its matter.
+fields of an answer mean to our database is the matter of workbench_scrape.
 
 ScreenScraper wants every credential in the address of the request. So no address ever appears in an error
 here, and answers are kept without them (their media addresses repeat the credentials).
@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import re
 import threading
 import time
@@ -46,7 +47,7 @@ from rom_cleanup_workbench import _CHUNK_SIZE, _ZIP_DEFECT_ERRORS, _ZIP_READ_ERR
 
 API_URL = "https://api.screenscraper.fr/api2/"
 SOFTNAME = "RomCleanupWorkbench"
-TIMEOUT = 60  # seconds; the server is often slow
+TIMEOUT = 150  # seconds; an answer about a file that is no game took 70 (it lists thousands of files)
 MAX_ANSWER = 32 * 1024 * 1024  # bytes; more is no answer about a game
 COUNT_LAG = 50  # requests; the server's count of today runs behind by tens (seen 2026-12-18)
 UNKNOWN_DAYS = 90  # so long a file ScreenScraper does not know is not asked for again
@@ -69,6 +70,10 @@ _KINDS = {400: BAD_REQUEST, 401: BUSY, 403: DEVELOPER, 423: CLOSED, 426: BLOCKED
           431: UNKNOWN_USED}
 _FINAL = (DEVELOPER, LOGIN, BLOCKED)  # asking again cannot help: the client refuses every further request
 _WAITS = {TOO_FAST: (5, 15, 30, 60), OFFLINE: (5,)}  # seconds before each new try
+# How a medium begins -> its file's suffix. Anything else is no medium: errors come as text with status 200.
+_MEDIA = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF8", ".gif"), (b"%PDF-", ".pdf"))
+_MEDIA_PAGES = ("mediaJeu.php", "mediaVideoJeu.php", "mediaManuelJeu.php")
+MAX_MEDIUM = 512 * 1024 * 1024  # bytes
 _CREDENTIALS = re.compile(r"\b(?:devid|devpassword|softname|ssid|sspassword)=[^&#\s\"'<>]*(?:&(?:amp;)?)?")
 
 
@@ -83,6 +88,10 @@ class ScreenScraperError(Exception):
 
 class Stopped(Exception):
     """The user stopped the run while it waited."""
+
+
+class _DiskError(Exception):
+    """Writing a medium failed here; carries the OSError past the handling of network errors."""
 
 
 @dataclass(frozen=True)
@@ -230,16 +239,83 @@ class Client:
         return [without_credentials(game) for game in games
                 if isinstance(game, dict) and _number(game.get("id")) is not None]
 
+    def medium(self, address: str, target: Path) -> Path | None:
+        """Loads a medium of an answer (its "url") to target, plus the suffix of what came; None if there is none.
+
+        Of the address only the page and the medium's own parameters count: the credentials go to our server
+        alone. The file appears under its name only when it is complete."""
+        parts = urllib.parse.urlsplit(address)
+        page = parts.path.rsplit("/", 1)[-1]
+        given = dict(urllib.parse.parse_qsl(parts.query))
+        values = {key: given[key] for key in ("systemeid", "jeuid", "media") if key in given}
+        if page not in _MEDIA_PAGES or len(values) != 3:
+            return None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(target.name + ".part")
+        try:
+            with self._lock:
+                self._check_day(unknown=False)
+                try:
+                    start = self._ask(page, values, lambda reply: self._save(reply, partial))
+                except ScreenScraperError as error:
+                    if error.kind == NOT_FOUND:
+                        return None
+                    raise
+            suffix = next((suffix for magic, suffix in _MEDIA if start.startswith(magic)),
+                          ".mp4" if start[4:8] == b"ftyp" else None)
+            if suffix is None:
+                if start.strip() == b"NOMEDIA":
+                    return None
+                raise ScreenScraperError(BAD_ANSWER)
+            final = target.with_name(target.name + suffix)
+            os.replace(partial, final)
+            return final
+        finally:
+            partial.unlink(missing_ok=True)
+
+    def _save(self, reply, partial: Path) -> bytes:
+        """Writes a reply to a file; its first bytes. A connection that ends early is an error."""
+        start, size = b"", 0
+        try:
+            handle = open(partial, "wb")
+        except OSError as error:  # our disk, not the network
+            raise _DiskError() from error
+        with handle:
+            while chunk := reply.read(64 * 1024):
+                if self._stop.is_set():
+                    raise Stopped()
+                start = start or chunk[:16]
+                size += len(chunk)
+                if size > MAX_MEDIUM:
+                    raise ScreenScraperError(BAD_ANSWER)
+                try:
+                    handle.write(chunk)
+                except OSError as error:
+                    raise _DiskError() from error
+        expected = reply.headers.get("Content-Length")
+        if expected and expected.isdigit() and int(expected) != size:
+            raise ScreenScraperError(OFFLINE)
+        return start
+
+    def _check_day(self, unknown: bool = True) -> None:
+        """Asks nothing more once the day is used up; unknown: whether the limit of unknown files counts too."""
+        def used_up():
+            kind = self.limits.used_up()
+            return kind if unknown or kind == DAY_USED else None
+
+        if used_up():  # by our own count; it may be a new day: the server knows
+            self.account()
+            if kind := used_up():
+                raise ScreenScraperError(kind)
+
     def _ask_for_game(self, page: str, values: dict) -> dict:
         with self._lock:
-            if self.limits.used_up():  # by our own count; it may be a new day: the server knows
-                self.account()
-                if kind := self.limits.used_up():
-                    raise ScreenScraperError(kind)
+            self._check_day()
             return self._ask(page, values)
 
-    def _ask(self, page: str, values: dict) -> dict:
-        """The block "response" of an answer. Waits and tries again where that can help."""
+    def _ask(self, page: str, values: dict, read=None):
+        """The block "response" of an answer, or what read makes of the reply. Waits and tries again where that
+        can help."""
         with self._lock:
             tries: dict[str, int] = {}
             while True:
@@ -247,7 +323,7 @@ class Client:
                     raise ScreenScraperError(self._final.kind, self._final.status)
                 self._keep_pace()
                 try:
-                    return self._send(page, values)
+                    return self._send(page, values, read or self._read_answer)
                 except ScreenScraperError as error:
                     if error.kind in _FINAL:
                         self._final = error
@@ -279,7 +355,7 @@ class Client:
             self._pause(delay)
         self._sent.append(self._clock())
 
-    def _send(self, page: str, values: dict) -> dict:
+    def _send(self, page: str, values: dict, read):
         query = urllib.parse.urlencode({
             "devid": self._developer.name, "devpassword": self._developer.password, "softname": SOFTNAME,
             "ssid": self._user.name, "sspassword": self._user.password, "output": "json", **values})
@@ -288,11 +364,16 @@ class Client:
         # "from None" and no text of the original error: it may name the address with the passwords
         try:
             with self._opener.open(request, timeout=TIMEOUT) as reply:
-                data = reply.read(MAX_ANSWER + 1)
+                return read(reply)
+        except _DiskError as error:
+            raise error.__cause__ from None
         except urllib.error.HTTPError as error:
             raise self._refused(error) from None
         except (OSError, http.client.HTTPException, ValueError):
             raise ScreenScraperError(OFFLINE) from None
+
+    def _read_answer(self, reply) -> dict:
+        data = reply.read(MAX_ANSWER + 1)
         if len(data) > MAX_ANSWER:
             raise ScreenScraperError(BAD_ANSWER)
         try:
