@@ -15,6 +15,7 @@
 import contextlib
 import gc
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -17512,6 +17513,31 @@ class ScrapeRunTests(ScrapeRunBase):
             path.write_text("# x\ndevid = me\ndevpassword = a=b\nssid = no\n", encoding="utf-8")
             login = self.run.developer_login()
         self.assertEqual((login.name, login.password), ("me", "a=b"))
+
+    def test_the_packages_hold_the_access_masked(self):
+        folder = self.roms.parent
+        source = Path(__file__).parent / "installer" / "developer_access.py"
+        spec = importlib.util.spec_from_file_location("developer_access", source)
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        path = folder / "access.txt"
+        path.write_text("devid = somebody\ndevpassword = a=b\u00e4c\nssid = player\nsspassword = own\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {build.VARIABLE: ""}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(build.module(folder), ([], []))
+        with mock.patch.dict(os.environ, {build.VARIABLE: str(path)}):
+            (made,), (name,) = build.module(folder)
+        self.assertEqual((build.VARIABLE, name), (self.run.DEVELOPER_VARIABLE, self.run.DEVELOPER_MODULE))
+        text = (Path(made) / f"{name}.py").read_text(encoding="utf-8")
+        for value in ("somebody", "a=b", "player", "own"):
+            self.assertNotIn(value, text)
+        with mock.patch.dict(os.environ, {build.VARIABLE: ""}), mock.patch.object(sys, "path", [made, *sys.path]):
+            self.addCleanup(sys.modules.pop, name, None)
+            importlib.invalidate_caches()
+            login = self.run.developer_login()
+        self.assertEqual((login.name, login.password), ("somebody", "a=b\u00e4c"))
+        path.write_text("devid = somebody\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {build.VARIABLE: str(path)}), self.assertRaises(SystemExit):
+            build.module(folder)
 
     # the plan
 
