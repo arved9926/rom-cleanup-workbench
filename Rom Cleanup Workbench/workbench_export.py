@@ -133,6 +133,8 @@ class ExportPlan:
     orphans: list = field(default_factory=list)  # [(folder, clone)]: taken clones whose parent set is missing
     unsupported: list = field(default_factory=list)  # [(folder, game)]: an extension the frontend does not start
     leave_out: list = field(default_factory=list)  # information and media the profile does not transfer (164)
+    cluster: int = 1  # bytes the target's drive gives out at a time: a file of 1 byte takes that many (175)
+    leftovers: list = field(default_factory=list)  # folders with what a killed export was copying (PART_NAME)
 
     @property
     def files(self) -> int:
@@ -536,22 +538,41 @@ def _check_space(plan: ExportPlan, listings: _Listings, offer: bool = False, pro
     them other platform folders of the target (offer, Merkliste 129)."""
     from translations import tr
 
+    from workbench_golden import PART_NAME
+
     drive = os.path.splitdrive(plan.target)[0].casefold()
+    plan.cluster = cluster = _cluster_size(plan.target)
 
     def size_of(path: Path) -> int:
         stat = listings.stat(path)
-        return stat.st_size if stat is not None else 0
+        return on_disk(stat.st_size, cluster) if stat is not None else 0
 
     def freed(path: Path) -> int:  # a file on another drive (ES-DE's folder) makes no room here
         return size_of(path) if os.path.splitdrive(path)[0].casefold() == drive else 0
 
-    used = -sum(freed(path) for path in plan.deletions)
-    plan.needed, written = 0, set()
+    everything = {*plan.wanted, *plan.deletions, *(path for platform in plan.platforms for path in platform.wanted)}
+    plan.leftovers = sorted(folder for folder in {path.parent for path in everything}
+                            if listings.is_file(folder / PART_NAME))
+    used = -sum(freed(path) for path in plan.deletions) - sum(freed(folder / PART_NAME) for folder in plan.leftovers)
+    # What is written besides the games and media, at its full size: the texts, the gamelists with the one before
+    # kept beside each, the lists of the files, and the room the folders take for the names of new files.
+    besides = sum(on_disk(len(text.encode("utf-8")), cluster) - freed(path) for path, text in plan.texts)
+    besides += sum(on_disk(len(text.encode("utf-8")), cluster) + freed(path)
+                   - freed(path.with_name(path.name + ".bak")) for path, text in plan.gamelists)
+    if plan.profile is not None:
+        besides += sum(max(0, on_disk(len(data), cluster) - freed(folder / EXPORT_LIST))
+                       for folder, data in _export_lists(plan))
+    besides += _names_size(everything - set(plan.deletions), listings, cluster)
+    used += besides
+    plan.needed, written = max(0, used), set()
+    copied = 0
     for platform in plan.platforms:
         jobs = [(plan.root / platform.folder / relative, plan.target / platform.target / destination)
                 for relative, destination in platform.copies]
         for source, target in jobs + [(source, target) for source, target, _convert in platform.media]:
-            used += size_of(source) - freed(target)
+            size = size_of(source)
+            used += size - freed(target)
+            copied += size
             plan.needed = max(plan.needed, used)
             written.add(os.path.normcase(target))
     if plan.free is None or plan.needed <= plan.free:
@@ -566,11 +587,11 @@ def _check_space(plan: ExportPlan, listings: _Listings, offer: bool = False, pro
     wanted.update(os.path.normcase(path) for platform in plan.platforms for path in platform.wanted)
     folders = [plan.target / name for name in sorted({platform.target for platform in plan.platforms})]
     # Emptying takes everything in the folders, also the export's own files there: they are copied again.
-    plan.cleared_free, plan.cleared_needed = plan.free, plan.size
+    plan.cleared_free, plan.cleared_needed = plan.free, copied + max(0, besides)
     for folder in folders:
         if not _inside(folder, plan.target):
             continue
-        for path, size in _sizes(folder):
+        for path, size in _sizes(folder, cluster):
             plan.cleared_free += size
             key = os.path.normcase(path)
             if key in wanted and key not in written:
@@ -609,7 +630,7 @@ def _offer_others(plan: ExportPlan, offer: bool, progress=None) -> bool:
     for number, name in enumerate(folders, 1):
         if progress:
             progress(tr("export.checking_target", platform=name, done=number, total=len(folders)), number, len(folders))
-        size = sum(size for path, size in _sizes(plan.target / name) if os.path.normcase(path) not in going)
+        size = sum(size for path, size in _sizes(plan.target / name, plan.cluster) if os.path.normcase(path) not in going)
         if size:
             plan.others.append((name, size))
     plan.others.sort(key=lambda other: (-other[1], other[0].casefold()))
@@ -634,7 +655,7 @@ def _space_report(plan: ExportPlan) -> str:
     from translations import tr
 
     lines = [tr("export.space_missing", missing=_megabytes(plan.missing))]
-    sizes = [(name, sum(size for _path, size in _sizes(plan.target / name))) for name in _folders_in(plan.target)]
+    sizes = [(name, sum(size for _path, size in _sizes(plan.target / name, plan.cluster))) for name in _folders_in(plan.target)]
     sizes = sorted(((name, size) for name, size in sizes if size), key=lambda entry: (-entry[1], entry[0].casefold()))
     if sizes:
         shown = [f"{name}: {_megabytes(size)}" for name, size in sizes[:_FOLDERS_SHOWN]]
@@ -660,8 +681,48 @@ def _used_space(folder: Path) -> int | None:
     return None
 
 
-def _sizes(folder: Path):
-    """(path, size) of every file below folder; links are not followed, like when it is emptied."""
+def on_disk(size: int, cluster: int) -> int:
+    """What a file of that size takes on a drive that gives out cluster bytes at a time."""
+    return -(-size // cluster) * cluster
+
+
+def _cluster_size(folder: Path) -> int:
+    """The bytes the folder's drive gives out at a time (32 KB on a card of 32 GB, up to 128 KB on larger ones);
+    1 if it does not say (Merkliste 175)."""
+    for candidate in (folder, *folder.parents):
+        if not candidate.exists():
+            continue
+        try:
+            if os.name != "nt":
+                status = os.statvfs(candidate)
+                return status.f_frsize if 0 < status.f_frsize <= 1024 * 1024 else 1  # NFS may name more
+            import ctypes
+
+            drive = os.path.splitdrive(os.path.abspath(candidate))[0] + "\\"
+            sectors, size, free, total = (ctypes.c_ulong() for _ in range(4))
+            if ctypes.windll.kernel32.GetDiskFreeSpaceW(drive, ctypes.byref(sectors), ctypes.byref(size),
+                                                        ctypes.byref(free), ctypes.byref(total)):
+                return max(1, sectors.value * size.value)
+        except (OSError, AttributeError, ValueError):
+            pass
+        return 1
+    return 1
+
+
+def _names_size(paths, listings: _Listings, cluster: int) -> int:
+    """The room the folders take for the names of the files that are new there: FAT and exFAT keep 13 to 15
+    characters of a name in 32 bytes, and a folder grows by whole clusters. Nothing where that is not known."""
+    if cluster == 1:
+        return 0
+    folders: dict[Path, int] = {}
+    for path in paths:
+        if not listings.is_file(path):
+            folders[path.parent] = folders.get(path.parent, 0) + 32 * (3 + len(path.name) // 13)
+    return sum(on_disk(size, cluster) for size in folders.values())
+
+
+def _sizes(folder: Path, cluster: int = 1):
+    """(path, room it takes) of every file below folder; links are not followed, like when it is emptied."""
     try:
         entries = list(os.scandir(folder))
     except OSError:
@@ -669,9 +730,9 @@ def _sizes(folder: Path):
     for entry in entries:
         try:
             if entry.is_dir(follow_symlinks=False):
-                yield from _sizes(entry.path)
+                yield from _sizes(entry.path, cluster)
             else:
-                yield entry.path, entry.stat(follow_symlinks=False).st_size
+                yield entry.path, on_disk(entry.stat(follow_symlinks=False).st_size, cluster)
         except OSError:
             continue
 
@@ -723,11 +784,14 @@ def merge_gamelist(existing: str, new: str | None, folder: Path, own) -> str:
             replacement = fresh[key]
             for tag in DEVICE_TAGS:
                 value = element.find(tag)
-                if value is not None:
-                    old = replacement.find(tag)
-                    if old is not None:
-                        replacement.remove(old)
+                if value is None:
+                    continue
+                old = replacement.find(tag)
+                if old is None:
                     replacement.append(value)
+                    kept = True
+                elif (old.text or "").strip() != (value.text or "").strip():
+                    replacement[list(replacement).index(old)] = value  # in its place: the order stays (178)
                     kept = True
             merged.append(replacement)
             used.add(key)
@@ -924,7 +988,7 @@ def foreign_subfolders(directory: Path) -> set[str]:
 def _named_files(directory: Path, entries: list[dict]):
     """Whether a file of the platform folder belongs to an entry of its gamelist.xml: the game itself, the
     files its .cue, .gdi or .m3u names, or a file inside a game that is a folder."""
-    from workbench_profiles import _referenced
+    from workbench_profiles import belonging
 
     files, folders = set(), []
     for item in entries:
@@ -933,7 +997,7 @@ def _named_files(directory: Path, entries: list[dict]):
             folders.append(rom.casefold() + "/")
         elif item["kind"] == "game":
             files.add(rom.casefold())
-            files.update(relative.casefold() for relative in _referenced(directory, rom))
+            files.update(relative.casefold() for relative in belonging(directory, rom))
     return lambda relative: (relative.casefold() in files
                              or any(relative.casefold().startswith(prefix) for prefix in folders))
 
@@ -1154,9 +1218,9 @@ def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dic
         path = base / "text" / (stem + ".txt")
         plan.wanted.add(path)
         try:
-            if path.read_text(encoding="utf-8") == description:
+            if path.read_bytes() == description.encode("utf-8"):  # with its line ends (Merkliste 177)
                 return
-        except (OSError, UnicodeDecodeError):
+        except OSError:
             pass
         plan.texts.append((path, description))
 
@@ -1211,6 +1275,35 @@ class ExportOutcome:
         return text
 
 
+def _export_lists(plan: ExportPlan) -> list:
+    """[(folder, content)]: the lists of what an export places, for the next one: one in each of its folders."""
+    import json
+
+    wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
+    folders = [plan.target] + ([plan.esde] if plan.backend in (ANBERNIC_ANDROID, MUOS) else [])
+    return [(folder, json.dumps(sorted(Path(os.path.relpath(path, folder)).as_posix() for path in wanted
+                                       if _inside(path, folder)), indent=1).encode("utf-8")) for folder in folders]
+
+
+def _write_lists(plan: ExportPlan, outcome: ExportOutcome) -> None:
+    from workbench_golden import put_in_place
+
+    folders = []
+    for folder, data in _export_lists(plan):
+        folders.append(folder)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            put_in_place(folder / EXPORT_LIST, lambda part, data=data: part.write_bytes(data))
+        except (OSError, ValueError) as error:
+            outcome.errors.append(f"{folder / EXPORT_LIST}: {error}")
+    old = plan.target.parent / EXPORT_LIST  # the one list of an export before Merkliste 35
+    if old.is_file() and plan.target.parent not in folders and plan.esde.parent == plan.target.parent:
+        try:
+            old.unlink()
+        except OSError as error:
+            outcome.errors.append(f"{old}: {error}")
+
+
 def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
     """Copies the planned files, always as real copies. The golden copy is only read. A file that cannot be
     copied is named and the others go on. progress(text, done, total) counts the files."""
@@ -1228,8 +1321,12 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
             outcome.removed += 1
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
-    from workbench_golden import TimeLeft
+    from workbench_golden import TimeLeft, copy_whole, drop_part, put_in_place
 
+    for folder in plan.leftovers:
+        drop_part(folder)
+    if plan.profile is not None:
+        _write_lists(plan, outcome)  # before the files: an export cut short still knows its own (Merkliste 175)
     total, done = plan.files, 0
     left = TimeLeft(plan.size)
     made: set[Path] = set()  # folders that are there: asked once, not per file (an SD card answers slowly)
@@ -1251,10 +1348,10 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                     from PIL import Image
 
                     with Image.open(source) as picture:
-                        picture.save(target, "PNG")
+                        put_in_place(target, lambda part, picture=picture: picture.save(part, "PNG"))
                     outcome.converted += 1
                     continue
-                shutil.copy2(source, target)
+                copy_whole(source, target)
                 outcome.copied += 1
                 left.add(target.stat().st_size)
             except Exception as error:  # OSError, or a picture Pillow cannot read
@@ -1263,7 +1360,7 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
         done += 1
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            put_in_place(path, lambda part, text=text: part.write_bytes(text.encode("utf-8")))  # LF everywhere (177)
             outcome.copied += 1
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
@@ -1281,24 +1378,4 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
             outcome.gamelists += 1
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
-    if plan.profile is not None:  # the lists of what this export placed, for the next one: one in each folder
-        import json
-
-        wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
-        folders = [plan.target] + ([plan.esde] if plan.backend in (ANBERNIC_ANDROID, MUOS) else [])
-        for folder in folders:
-            try:
-                folder.mkdir(parents=True, exist_ok=True)
-                (folder / EXPORT_LIST).write_text(json.dumps(sorted(
-                    Path(os.path.relpath(path, folder)).as_posix() for path in wanted if _inside(path, folder)),
-                    indent=1),
-                    encoding="utf-8")
-            except (OSError, ValueError) as error:
-                outcome.errors.append(f"{folder / EXPORT_LIST}: {error}")
-        old = plan.target.parent / EXPORT_LIST  # the one list of an export before Merkliste 35
-        if old.is_file() and plan.target.parent not in folders and plan.esde.parent == plan.target.parent:
-            try:
-                old.unlink()
-            except OSError as error:
-                outcome.errors.append(f"{old}: {error}")
     return outcome

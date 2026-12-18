@@ -159,18 +159,20 @@ def has_leading_number(game: str) -> bool:
     return bool(_LEADING_NUMBER_RE.match(normalize(_SEPARATOR_RE.sub(" ", game))))
 
 
-# Evidently a list number: with a leading zero ("057 Robocop") or a separator after it ("057 - Robocop",
-# "283. Dynamite Bowl", "283_Dynamite Bowl"); never "3-D WorldRunner", a hyphen before a single letter.
-_LIST_NUMBER_RE = re.compile(r"^(?:0\d*\s|\d+\s*(?:[._]|-(?![^\W\d_]\b)))")
+# Evidently a list number: with a leading zero ("057 Robocop", "057 - Robocop") or with a point or a single
+# underscore after it ("283. Dynamite Bowl", "283_Dynamite Bowl"). A hyphen alone says nothing: "10-Yard Fight" and
+# "1943 - The Battle of Midway" are titles, and so is "007 - NightFire" in spite of its zeros (Merkliste 174); in a
+# folder numbered through those numbers go all the same (workbench_golden.list_number_width).
+_LIST_NUMBER_RE = re.compile(r"^(?!007(?!\d))(?:0\d*\s|0\d+-(?![^\W\d_]\b)|\d+\s*\.|0\d+_|\d+_(?=[^_]*\s[^_]*$))")
 
 
 def list_numbered(entries: list["Entry"]) -> list["Entry"]:
     """The files of a game whose number in front of the name is a list number, not part of the title.
 
     They are if the same game also has a file without the number ("283 Dynamite Bowl" next to
-    "Dynamite Bowl (J)"), or if one of the numbers looks like one (leading zero or a separator
-    after it: "073 Batman" next to "112 Batman"). Otherwise the number belongs to the title:
-    "1080 Snowboarding", "720 Degrees".
+    "Dynamite Bowl (J)"), or if one of the numbers looks like one (a leading zero, a point or an
+    underscore after it: "073 Batman" next to "112 Batman"). Otherwise the number belongs to the
+    title: "1080 Snowboarding", "720 Degrees", "10-Yard Fight".
     """
     numbered = [entry for entry in entries if has_leading_number(entry.game)]
     if len(numbered) < len(entries) or any(_LIST_NUMBER_RE.match(entry.game) for entry in numbered):
@@ -951,6 +953,17 @@ def save_file_stem(path: Path) -> str | None:
     return name[:match.start()] if match else None
 
 
+def _bare_name(entry: Entry, listed: list[Entry]) -> str:
+    """The file's name without its list number: one of listed (list_numbered), or of a folder numbered through,
+    where decide_parts took the number off entry.game."""
+    name = entry.path.name
+    bare = _FILE_NUMBER_RE.sub("", name, count=1) or name
+    if bare != name and (any(entry is other for other in listed)
+                         or parse_filename(name)[0] != entry.game == parse_filename(bare)[0]):
+        return bare
+    return name
+
+
 def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupResult:
     """Decides for all files of a game: keep or delete.
 
@@ -1126,13 +1139,24 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
     # A save file stays only next to a kept file of exactly its name; any other one can never be
     # used (another region, another dump such as "(U) [!]"), so it is marked.
     kept_names = {entry.path.stem.casefold() for entry in keep}
+    own = [save for save in saves if save_file_stem(save.path).casefold() in kept_names]
+    # Without a list number in front, which the golden copy drops: "1942 (USA).srm" is the save of
+    # "057 1942 (USA).nes", unless that one has its own (Merkliste 176).
+    listed = ([] if any(entry.path.suffix.casefold() in _INDEX_SUFFIXES for entry in keep)  # those keep their number
+              else list_numbered(keep + marked + saves))
+    bare_names = {Path(_bare_name(entry, listed)).stem.casefold() for entry in keep}
+    taken = {_bare_name(save, listed).casefold() for save in own}
     for save in saves:
-        stem = save_file_stem(save.path)
-        if stem.casefold() in kept_names:
+        if any(save is other for other in own):
             keep.append(save)
-        else:
-            save.notes.append(Note("save_orphan", name=stem))
-            marked.append(save)
+            continue
+        bare = _bare_name(save, listed)
+        if save_file_stem(Path(bare)).casefold() in bare_names and bare.casefold() not in taken:
+            taken.add(bare.casefold())
+            keep.append(save)
+            continue
+        save.notes.append(Note("save_orphan", name=save_file_stem(save.path)))
+        marked.append(save)
     keep.extend(suspected)
     marked.sort(key=sort_key)
     title = game_title((keep or marked)[0], keep + marked)

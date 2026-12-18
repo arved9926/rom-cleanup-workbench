@@ -475,6 +475,45 @@ def _referenced(folder: Path, rom: str) -> list[str]:
     return [str(base / PurePosixPath(name.replace("\\", "/"))) for name in names]
 
 
+def belonging(folder: Path, rom: str) -> list[str]:
+    """Every file of a game of several files, without rom itself: what it names, and what those name in turn (an
+    .m3u its .cue files, each .cue its tracks), relative to the folder (Merkliste 179)."""
+    found, waiting, seen = [], [rom], {rom.casefold()}
+    while waiting:
+        for name in _referenced(folder, waiting.pop(0)):
+            if name.casefold() not in seen:
+                seen.add(name.casefold())
+                found.append(name)
+                waiting.append(name)
+    return found
+
+
+def games_parts(folder: Path, files) -> dict[str, list[str]]:
+    """The games of several files among files (relative to the folder): the .m3u, without one the .cue or .gdi ->
+    the files it names, as files spells them. A list another one names is no game of its own."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    known = {file.casefold(): file for file in files}
+    lists = [file for file in files if PurePosixPath(file).suffix.casefold() in (".m3u", ".cue", ".gdi")]
+    if not lists:
+        return {}
+    with ThreadPoolExecutor(max_workers=16) as pool:  # a network drive answers side by side (Merkliste 52)
+        named = dict(zip(lists, pool.map(lambda file: belonging(folder, file), lists)))
+    parts = {file: [known[name.casefold()] for name in names if name.casefold() in known]
+             for file, names in named.items()}
+    order = {".m3u": 0}
+    taken: set[str] = set()
+    result = {}
+    for file in sorted(lists, key=lambda file: (order.get(PurePosixPath(file).suffix.casefold(), 1), file.casefold())):
+        if file in taken:
+            continue
+        own = [name for name in parts[file] if name not in taken and name not in result]
+        if own:
+            result[file] = own
+            taken.update(own)
+    return result
+
+
 # Clones and their parents --------------------------------------------------------------------------------------
 
 _DAT_SUFFIXES = (".dat", ".xml")
@@ -624,8 +663,11 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
         if infos is not None:
             infos[name] = entries
         year = release_year(name)
-        # The .bin of a .cue (and the discs of an .m3u) have entries of their own: they go with the game.
-        named = {relative for item in entries for relative in _referenced(golden / name, item["rom"].removeprefix("./"))}
+        # The .bin of a .cue and the discs of an .m3u go with the game. A golden copy built before 0.50.1 has
+        # entries of their own for them.
+        files_of = {rom: belonging(golden / name, rom)
+                    for rom in (item["rom"].removeprefix("./") for item in entries if item["kind"] == "game")}
+        named = {relative for files in files_of.values() for relative in files}
         for item in entries:
             if item["kind"] not in ("game", "folder"):
                 continue
@@ -637,7 +679,7 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
             if item["kind"] == "folder" or rom not in own:
                 game_files = [relative for relative in own if relative.startswith(rom.rstrip("/") + "/")]
             else:
-                game_files = [rom] + [relative for relative in _referenced(golden / name, rom) if relative in own]
+                game_files = [rom] + [relative for relative in files_of[rom] if relative in own]
             if not game_files:
                 continue
             by_category = {category: [path.removeprefix("./") for path in paths if path.removeprefix("./") in own]
