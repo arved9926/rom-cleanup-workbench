@@ -1692,6 +1692,8 @@ def _read_entries(gamelist: Path) -> dict | None:
                 value = _value(child.tag, text)
                 if value is not None:
                     info[FIELDS[child.tag]] = value
+            elif child.tag == "genreid":
+                info["extra"] = [["genreid", text, {}]]
             elif child.tag in MEDIA_TAGS or text.startswith(f"./{MEDIA_FOLDER}/"):
                 media.setdefault(child.tag, []).append(text)
         entries[rom] = (info, media)
@@ -1915,7 +1917,9 @@ def edit_golden_game(root: Path, game: GoldenGame, form: dict) -> list[str]:
     with Collection(root) as collection:
         changed = collection.save_edits(game.source_folder, game.source_rom, values)
     for column in changed:
-        if column in values and column != "genreid":
+        if column == "genreid":
+            game.info["extra"] = [["genreid", str(values[column]), {}]] if values.get(column) else []
+        elif column in values:
             if values[column] in (None, ""):
                 game.info.pop(column, None)
             else:

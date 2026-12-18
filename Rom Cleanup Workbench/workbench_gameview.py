@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from translations import tr
 
 # In the order of the view; the rest (sort name, play time, ...) stands further down.
-_FIRST = ("rating", "release_date", "players", "publisher", "developer", "genre", "region", "lang")
+_FIRST = ("genre", "rating", "release_date", "players", "publisher", "developer", "region", "lang")
 _LAST = ("sortname", "favorite", "hidden", "kidgame", "playcount", "playtime", "last_played", "xml_id")
 # The tiles that are always there, with the media that serve them, the best first.
 _TILES = (("boxart", ("boxart", "box", "cover")),
@@ -96,11 +96,16 @@ def _gaps(info: dict | None, wanted) -> list[str]:
 
 
 def _facts(info: dict, marks: dict, columns, created: bool = False) -> list:
-    from workbench_view import FIELD_LABELS, _value
+    from workbench_genres import view_label
+    from workbench_view import FIELD_LABELS, _value, genre_of
 
     labels, blocks = dict(FIELD_LABELS), []
     for column in columns:
         value = _value(column, info.get(column))
+        if column == "genre":  # with the genre of Recalbox's list, above the description, which may be long
+            value = view_label(value, genre_of(info))
+            if column not in marks and "genreid" in marks:
+                marks = dict(marks, genre=marks["genreid"])
         if value is not None and not (created and column == "name"):
             blocks.append(("field", tr(labels[column]), value + (f"  {marks[column]}" if column in marks else "")))
     return blocks
@@ -139,6 +144,7 @@ def _media_lines(media: dict) -> list:
 def game_view(result, entry, info_by_rom: dict, size_text, directory=None, wanted=()) -> GameView:
     """The view of a file of the list. result: the game; entry: the highlighted file; info_by_rom: what the
     database knows (workbench_db.game_info); size_text(entry): its size as shown; wanted: what counts as a gap."""
+    from workbench_genres import genre_name
     from workbench_view import _origin, golden_twins, info_of, shown_name
 
     info = info_of(info_by_rom, entry.path)
@@ -176,10 +182,9 @@ def game_view(result, entry, info_by_rom: dict, size_text, directory=None, wante
         blocks.append(("note", tr("game.golden_once", name=shown_name(once, directory))))
     further = _facts(known, view.marks, _LAST) if is_game else []
     for tag, text, _attributes in known.get("extra") or []:
-        from workbench_genres import describe
-
         value = " ".join(str(text).split())
-        further.append(("field", tag, describe(value) if tag == "genreid" else value))
+        if tag != "genreid" or genre_name(value) is None:  # a genre of the list stands at the top
+            further.append(("field", tag, value))
     if further:
         blocks += [("heading", tr("game.section.extra")), *further]
     blocks += _media_lines(media)

@@ -69,14 +69,16 @@ def main_genre(value) -> str | None:
     return name.split(" (")[0].split("（")[0] if name else None
 
 
-def describe(value) -> str:
-    """For the game view: "1538 – Sport Simulation (Sports)"; the number alone if it is unknown."""
-    name = genre_name(value)
-    if name is None:
-        return str(value)
-    number = int(value)
-    parent = main_genre(number) if number & 0xFF else None
-    return f"{number} – {name}" + (f" ({parent})" if parent else "")
+def view_label(text, value) -> str | None:
+    """The genre as the game view shows it: the text of <genre> and what the number of <genreid> adds to it,
+    "Maze / Digging · Sports simulation (Sports)"; None without either."""
+    text, name = " ".join(str(text or "").split()), list_label(value)
+    if not name or name.casefold() in text.casefold():
+        return text or None
+    parent = main_genre(value)
+    if parent and parent != name:
+        name += f" ({parent})"
+    return f"{text} · {name}" if text else name
 
 
 def short_name(number: int) -> str:
