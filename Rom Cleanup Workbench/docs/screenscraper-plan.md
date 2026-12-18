@@ -1,6 +1,6 @@
 # ScreenScraper anbinden – Konzept
 
-Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Bauabschnitt 1 ist gebaut, Abschnitt 3 (Prüfung am echten ScreenScraper) ist erledigt. Im Programm ist davon noch nichts zu sehen.
+Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Die Bauabschnitte 1 bis 3 sind fertig. Im Programm ist davon noch nichts zu sehen.
 
 ## Ziel
 
@@ -58,14 +58,14 @@ In der Spielansicht tragen geholte Felder wie heute das `⇐`; die graue Zeile n
 | --- | --- | --- |
 | `synopsis` | `description` | erste vorhandene Sprache aus der Liste des Nutzers, Vorgabe: Sprache des Programms, dann Englisch |
 | `note` (0–20) | `rating` (0–1) | geteilt durch 20 |
-| `dates` | `release_date` | nach der Region der Datei, sonst die früheste; oft ist nur das Jahr bekannt |
+| `dates` | `release_date` | nach der Region der Datei, sonst die früheste; ist nur das Jahr bekannt, gilt der 1. Januar |
 | `developpeur`, `editeur`, `joueurs` | `developer`, `publisher`, `players` | |
 | `genres` | `genre` | eigene Nummern, nicht die `genreid` von Recalbox (siehe `workbench_genres.py`); wir nehmen nur den Text |
 | `noms` | nur gemerkt, in `scraper_answers` | alle Namen mit ihrer Region; der eigene Name bleibt, die Verwendung ist noch offen |
-| Screenshot | `image`, wenn keines da ist, sonst `screenshot` | |
+| Screenshot | `image` | nur, wenn das Spiel noch kein solches Bild hat |
 | Schachtel 2D | `boxart` | nach der Region der Datei; hat das Spiel gar kein Bild, dient dieselbe Datei auch als `image` |
 | Logo (`wheel`) | `wheel` | |
-| Video | `video` | es gibt das Original und eine kleinere Fassung (`video-normalized`); Vorschlag: die kleinere |
+| Video | `video` | es gibt das Original und eine kleinere Fassung (`video-normalized`); genommen wird die kleinere |
 | Anleitung | `manual` | große PDF-Dateien |
 
 Was davon geholt wird, bestimmt die Auswahl unter „Was als Lücke gilt“.
@@ -91,7 +91,7 @@ ScreenScraper erwartet alle Zugangsdaten in der Adresse der Abfrage. Adressen d�
 
 Die Grenzen hängen vom Konto ab und kommen mit den Antworten (`maxthreads`, `maxrequestspermin`, `maxrequestsperday`, `maxrequestskoperday`). Das Programm rechnet damit und rät nicht. Feste Zahlen nennt die API-Seite keine.
 
-**Geprüft 2026-12-18 mit einem normalen Konto:** 20.000 Abfragen am Tag, davon höchstens 2.000 für unbekannte Spiele, eine Abfrage zur Zeit, Medien mit 128 KB/s. **Jedes geladene Medium zählt als Abfrage.** Ein Spiel mit Boxart und Video kostet also drei. Die meisten Antworten kamen nach 1 bis 7 Sekunden. Der Zähler des Servers hinkt um einige Abfragen nach, deshalb zählt das Programm selbst mit.
+**Geprüft 2026-12-18 mit einem normalen Konto:** 20.000 Abfragen am Tag, davon höchstens 2.000 für unbekannte Spiele, eine Abfrage zur Zeit, Medien mit 128 KB/s. **Jedes geladene Medium zählt als Abfrage.** Ein Spiel mit Boxart und Video kostet also drei. Die meisten Antworten kamen nach 1 bis 7 Sekunden, bei `notgame` dauerte es manchmal über 70. Der Zähler des Servers hinkt um einige Abfragen nach, deshalb zählt das Programm selbst mit.
 
 Die Dauer bestimmen die Videos: Das Original hat im Mittel 4,6 MB (etwa 36 Sekunden), die kleinere Fassung 1,9 MB (etwa 15 Sekunden).
 
@@ -118,11 +118,12 @@ ScreenScraper wird behandelt wie eine Sammlung, die `Nur Informationen und Medie
 
 - **Füllen:** `Collection.enrich` (`workbench_db.py`) füllt Felder und merkt sich die Herkunft, hier `ScreenScraper/<System>/<Spielnummer>`.
 - **Zurücknehmen:** `discard_enrichment` entfernt alles aus einer Quelle wieder. Damit geht `Alles von ScreenScraper verwerfen` ohne neue Logik.
-- **Medien:** direkt nach `Game-Repository/Donor Media/ScreenScraper/<System>/`, mit der Herkunft `donor`. `F12` kopiert sie von dort.
+- **Medien:** direkt nach `Game-Repository/Donor Media/ScreenScraper/<System>/`, mit der Herkunft `donor`. Benannt nach der Spielnummer, damit mehrere Versionen eines Spiels dieselbe Datei nutzen und sie nur einmal geladen wird. `F12` kopiert sie von dort.
 
 Neu:
 
-- **`workbench_screenscraper.py`**: Abfragen, Quoten, Fehler und Übersetzung der Antworten in unsere Felder. Nur Standardbibliothek (`urllib`, `json`), keine neue Abhängigkeit. Es ist das erste Modul, das ins Internet geht; alle Netzzugriffe bleiben in dieser einen Datei.
+- **`workbench_scrape.py`**: Zuordnung der Systeme, Prüfung, ob eine Antwort zur Datei passt, Übersetzung in unsere Felder und Füllen der Lücken.
+- **`workbench_screenscraper.py`**: Abfragen, Quoten und Fehler. Nur Standardbibliothek (`urllib`, `json`), keine neue Abhängigkeit. Es ist das erste Modul, das ins Internet geht; alle Netzzugriffe bleiben in dieser einen Datei.
 - **Tabelle `scraper_checksums`**: SHA-256 → CRC32, MD5, SHA-1, Größe.
 - **Tabelle `scraper_answers`**: Inhalt und System → Spielnummer oder „nicht gefunden“, Datum und die ganze Antwort mit allen Namen (ohne Zugangsdaten und ohne die Liste aller bekannten ROMs). So lassen sich die Felder später neu übersetzen, ohne noch einmal zu fragen. „Nicht gefunden“ gilt 90 Tage, dann darf erneut gefragt werden.
 - Beide Tabellen entstehen erst bei der ersten Abfrage. Bis dahin bleibt die Datenbank, wie sie ist, und Version 0.45 kann sie weiter öffnen.
@@ -137,13 +138,13 @@ Neu:
 | Nr. | Inhalt | Braucht Zugangsdaten |
 | --- | --- | --- |
 | 1 | Abfragemodul mit Quoten und Fehlern, Prüfsummen, Tabellen, nachgestellter Server – **gebaut 2026-12-18** | nein |
-| 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien, zweite Abfrage bei ZIP-Dateien | ja; **als Nächstes** |
+| 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien, zweite Abfrage bei ZIP-Dateien | ja; **gebaut 2026-12-18**, an Kopien von acht Spielen mit dem echten ScreenScraper geprüft |
 | 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Wortlaut der Fehler, Zählweise der Quote – **erledigt 2026-12-18** | **ja** |
 | 4 | Einstellungen mit Konto und Auswahl, `Scrapen...` im Fenster, Bericht | ja |
 | 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` | ja |
 | 6 | Terminal-Version, mehrere Abfragen gleichzeitig, sechs Sprachen, Handbücher, READMEs | ja |
 
-Reihenfolge: 1, 3, 2, dann 4 bis 6.
+Als Nächstes: 4. Dabei auch die beiden neuen Module in die Paketlisten in `installer/` aufnehmen.
 
 ## Nicht vorgesehen
 

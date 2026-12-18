@@ -16671,11 +16671,12 @@ class PackagedProgramTests(unittest.TestCase):
             self.assertEqual(self.folder("linux", {"ROM_CLEANUP_WORKBENCH_CONFIG": chosen}), Path(chosen))
 
 
-class ScreenScraperTests(CollectionDatabaseBase):
-    """Merkliste 163, step 1: asking ScreenScraper, against a server of our own on this computer. Never the real one."""
+class ScreenScraperBase(CollectionDatabaseBase):
+    """Merkliste 163: a server of our own on this computer that plays ScreenScraper. Never the real one."""
 
     USER = {"maxthreads": "1", "maxrequestspermin": "1000", "maxrequestsperday": "100", "maxrequestskoperday": "20",
             "requeststoday": "3", "requestskotoday": "1"}
+    PNG = b"\x89PNG\r\n\x1a\n" + b"picture" * 20
     UNKNOWN = "Erreur : Rom/Iso/Dossier non trouvée !".encode("utf-8")
 
     def setUp(self):
@@ -16742,6 +16743,10 @@ class ScreenScraperTests(CollectionDatabaseBase):
 
     def some(self):
         return self.ss.Checksums("a", "b", "c", "d", 4)
+
+
+class ScreenScraperTests(ScreenScraperBase):
+    """Merkliste 163, step 1: checksums, requests, errors, limits and the kept answers."""
 
     # checksums
 
@@ -17029,3 +17034,226 @@ class ScreenScraperTests(CollectionDatabaseBase):
         self.open()  # the database still opens as before
         self.assertEqual(before.changes(CollectionSnapshot(self.roms)), [])
         self.assertNotIn(b"my secret", self.repository.database.joinpath("rom_cleanup_workbench.sqlite").read_bytes())
+
+    # media
+
+    ADDRESS = "https://neoclone.screenscraper.fr/api2/mediaJeu.php?systemeid=3&jeuid=7&media=box-2D(us)"
+
+    def test_a_medium_is_loaded_by_its_parameters_only(self):
+        target = self.roms.parent / "media" / "cover"
+        self.replies = [(200, self.PNG)]
+        path = self.client().medium(self.ADDRESS + "&evil=1", target)
+        self.assertEqual((path.name, path.read_bytes()), ("cover.png", self.PNG))
+        [(page, values)] = self.requests  # our server, not the one the address names
+        self.assertEqual((page, values["media"], values["jeuid"], "evil" in values),
+                         ("mediaJeu.php", "box-2D(us)", "7", False))
+        self.assertEqual([path.name for path in target.parent.iterdir()], ["cover.png"])
+        self.assertIsNone(self.client().medium("https://elsewhere/x.php?systemeid=3&jeuid=7&media=a", target))
+        self.assertIsNone(self.client().medium("https://elsewhere/mediaJeu.php?jeuid=7", target))
+        self.assertEqual(len(self.requests), 1)
+
+    def test_what_is_no_medium_leaves_no_file(self):
+        target = self.roms.parent / "media" / "cover"
+        self.replies = [(200, b"NOMEDIA")]
+        self.assertIsNone(self.client().medium(self.ADDRESS, target))
+        self.replies = [(200, b"<html>sorry</html>")]
+        self.assertEqual(self.failure(lambda: self.client().medium(self.ADDRESS, target)), self.ss.BAD_ANSWER)
+        self.replies = [(430, b"quota")]
+        self.assertEqual(self.failure(lambda: self.client().medium(self.ADDRESS, target)), self.ss.DAY_USED)
+        self.assertEqual(list(target.parent.iterdir()), [])
+
+    def test_the_limit_of_unknown_files_does_not_stop_media(self):
+        self.replies = [(200, self.PNG)]
+        client = self.client()
+        client.limits.unknown_per_day, client.limits.unknown_today = 5, 5
+        self.assertIsNotNone(client.medium(self.ADDRESS, self.roms.parent / "a"))
+        client.limits.per_day, client.limits.today = 5, 5
+        self.replies = [(200, {"ssuser": {"requeststoday": "5"}})]
+        self.assertEqual(self.failure(lambda: client.medium(self.ADDRESS, self.roms.parent / "b")), self.ss.DAY_USED)
+
+    def test_a_full_disk_is_no_network_error(self):
+        self.replies = [(200, self.PNG)]
+        (self.roms.parent / "cover.part").mkdir()  # cannot be written
+        with self.assertRaises(OSError), mock.patch.object(Path, "unlink"):
+            self.client().medium(self.ADDRESS, self.roms.parent / "cover")
+        self.assertEqual((len(self.requests), self.waits), (1, []))
+
+
+class ScrapeTests(ScreenScraperBase):
+    """Merkliste 163, step 2: the systems, what an answer means to our fields, and its media."""
+
+    JEU = {
+        "id": "7", "notgame": "false",
+        "noms": [{"region": "ss", "text": "Title 2"}, {"region": "jp", "text": "Taitoru"}],
+        "synopsis": [{"langue": "en", "text": "A &quot;good&quot; game.\r\nReally."}, {"langue": "de", "text": "Gut."}],
+        "note": {"text": "15"}, "joueurs": {"text": "1-2"}, "editeur": {"id": "1", "text": "Tom &amp; Co"},
+        "developpeur": {"id": "2", "text": "Dev"},
+        "dates": [{"region": "us", "text": "1994-11-01"}, {"region": "eu", "text": "1995"},
+                  {"region": "jp", "text": "1993-02"}],
+        "genres": [{"id": "10", "parentid": "5", "noms": [{"langue": "en", "text": "Sports / Wrestling"},
+                                                           {"langue": "de", "text": "Sport / Wrestling"}]},
+                   {"id": "5", "parentid": "0", "noms": [{"langue": "en", "text": "Sports"}]}],
+        "medias": [{"type": kind, "region": region, "format": "png",
+                    "url": f"https://x/api2/{page}?systemeid=3&jeuid=7&media={kind}({region})"}
+                   for kind, region, page in (
+                       ("box-2D", "ss", "mediaJeu.php"), ("box-2D", "jp", "mediaJeu.php"),
+                       ("box-2D", "us", "mediaJeu.php"), ("ss", "wor", "mediaJeu.php"),
+                       ("video", "", "mediaVideoJeu.php"), ("video-normalized", "", "mediaVideoJeu.php"),
+                       ("wheel", "eu", "mediaJeu.php"), ("manuel", "us", "mediaManuelJeu.php"))],
+    }
+
+    def setUp(self):
+        super().setUp()
+        import workbench_scrape
+
+        self.scrape = workbench_scrape
+        self.all = [*workbench_scrape.FIELDS, *workbench_scrape.MEDIA]
+
+    def answer(self, same=True, **values):
+        from datetime import datetime
+
+        return self.ss.Answer(7, {**self.JEU, **values}, same, datetime(2026, 12, 18))
+
+    # systems
+
+    def test_systems_have_their_number(self):
+        import workbench_platforms
+
+        for folder, number in (("snes", 4), ("SFC", 4), ("famicom/# PT-BR #", 3), ("+35XXPro|A2600", 26), ("GENESIS", 1),
+                               ("cps1", 75), ("hbmame", 75), ("mame/mame2003-plus", 75), ("neogeo", 142), ("pico", 250),
+                               ("ports", None), ("collections", None), ("my own folder", None)):
+            self.assertEqual(self.scrape.system_number(folder), number, folder)
+        self.assertEqual(self.scrape.system_number("my own folder", "nes"), 3)
+        self.assertEqual([name for name in workbench_platforms.CATALOG if self.scrape.system_number(name) is None],
+                         ["ports"])
+
+    # which answer fits
+
+    def test_a_hit_by_name_needs_our_name(self):
+        fits = self.scrape.fits
+        self.assertTrue(fits(self.answer(), "something else.nes"))
+        self.assertTrue(fits(self.answer(False), "Title II (USA).nes"))  # II is 2 by our rules
+        self.assertFalse(fits(self.answer(False), "Title 3 (USA).nes"))
+        self.assertFalse(fits(self.answer(False, notgame="true"), "Title 2.nes"))
+        self.assertTrue(fits(self.answer(False, rom={"romfilename": "mtrap.zip"}), "MTRAP.zip"))
+
+    def test_a_zip_is_asked_for_by_its_content_then_by_itself(self):
+        self.write_zip("nes", "Title 2.zip", {"inner.nes": b"one"})
+        path, whole = self.roms / "nes" / "Title 2.zip", self.roms.joinpath("nes", "Title 2.zip").read_bytes()
+        members = [("inner.nes", hashlib.sha256(b"one").hexdigest())]
+        for replies, asked, game, same in (
+                ([(200, self.game(b"one"))], 1, 7, True),
+                ([(404, self.UNKNOWN), (200, self.game(whole))], 2, 7, True),
+                ([(404, self.UNKNOWN)], 2, None, False),
+                ([(200, self.game(b"other", notgame="true"))], 2, None, False)):
+            with self.subTest(game=game, asked=asked):
+                self.requests.clear()
+                self.replies = list(replies)
+                collection = self.open()
+                store = self.ss.AnswerStore(collection)
+                with collection._db:
+                    collection._db.execute("DELETE FROM scraper_answers")
+                answer = self.scrape.find(self.client(), store, path, 3, members=members)
+                self.assertEqual((answer.game, answer.same_content, answer.no_game, len(self.requests)),
+                                 (game, same, False, asked))
+
+    def test_an_arcade_zip_is_asked_for_itself(self):
+        self.write_zip("nes", "mtrap.zip", {"a.bin": b"one"})
+        self.replies = [(200, self.game(b"other", rom={"romfilename": "mtrap.zip"}))]
+        answer = self.scrape.find(self.client(), self.ss.AnswerStore(self.open()), self.roms / "nes" / "mtrap.zip", 75,
+                                  arcade=True, members=[("a.bin", None)])
+        self.assertEqual((answer.game, [values["romnom"] for _page, values in self.requests]), (7, ["mtrap.zip"]))
+
+    # the fields
+
+    def test_the_fields_of_an_answer(self):
+        gift = self.scrape.translate(self.JEU, self.all, ["de", "en"], ["eu", "us", "wor"])
+        self.assertEqual(gift.values, {
+            "description": "Gut.", "rating": 0.75, "players": "1-2", "publisher": "Tom & Co", "developer": "Dev",
+            "release_date": "1995-01-01", "genre": "Sport / Wrestling"})
+        self.assertEqual({category: (medium["type"], medium["region"]) for category, medium in gift.media.items()}, {
+            "boxart": ("box-2D", "us"), "video": ("video-normalized", ""), "image": ("ss", "wor"),
+            "wheel": ("wheel", "eu"), "manual": ("manuel", "us")})
+        other = self.scrape.translate(self.JEU, self.all, ["ja", "en"], ["fr"])
+        self.assertEqual(other.values["description"], 'A "good" game.\nReally.')
+        self.assertEqual(other.values["release_date"], "1993-02-01")  # the earliest
+        self.assertEqual(other.media["boxart"]["region"], "jp")  # any before ScreenScraper's own
+
+    def test_only_gaps_are_filled(self):
+        gift = self.scrape.translate(self.JEU, ["rating", "boxart"], ["en"], ["us"])
+        self.assertEqual((list(gift.values), list(gift.media)), (["rating"], ["boxart"]))
+
+    def test_odd_answers_give_nothing(self):
+        for data in ({}, {"note": {"text": "?"}, "dates": [{"text": "soon"}], "synopsis": {}, "medias": None, "genres": 3},
+                     {"note": {"text": "21"}, "joueurs": None, "editeur": "x", "medias": [None, {"type": "box-2D"}],
+                      "dates": [{"region": "us", "text": "0000-00-00"}]}):
+            gift = self.scrape.translate(data, self.all, ["en"], ["us"])
+            self.assertEqual((gift.values, gift.media), ({}, {}))
+
+    def test_the_regions_of_the_file_come_first(self):
+        self.assertEqual(self.scrape.region_codes("Title (Japan).nes", self.config)[0], "jp")
+        self.assertEqual(self.scrape.region_codes("Title (E).nes", self.config)[0], "eu")
+        self.assertEqual(self.scrape.region_codes("Title.nes", self.config)[:2], ["us", "eu"])
+        self.assertIn("wor", self.scrape.region_codes("Title.nes", self.config))
+
+    def test_what_is_missing(self):
+        missing = self.scrape.missing
+        self.assertEqual(set(missing(None)), self.scrape.DEFAULT_WANTED)
+        info = {"description": "x", "rating": 0.0, "edited": {"publisher"}, "media": {"box": ["a"], "mix": ["b"]}}
+        self.assertEqual(missing(info), ["players", "release_date", "video"])
+        self.assertEqual(missing(info, {"image", "wheel"}), ["wheel"])
+
+    # filling
+
+    def fill(self, collection, rom="Title 2 (USA).nes", **values):
+        client = self.client()
+        client.limits.per_minute = 1000
+        return self.scrape.fill(client, collection, "nes", rom, values.pop("answer", self.answer()), 3, self.config,
+                                ["en"], **values)
+
+    def test_a_game_is_filled_and_can_be_taken_back(self):
+        collection = self.open()
+        with collection._db:
+            collection.enrich("nes", "Title 2 (USA).nes", {"publisher": "Mine"}, None, [], "Other/x")
+        self.replies = [(200, self.PNG)]
+        gift = self.fill(collection, wanted={"description", "publisher", "boxart"})
+        self.assertEqual(list(gift.values), ["description"])
+        info = collection.game_info("nes")["Title 2 (USA).nes"]
+        self.assertEqual((info["publisher"], info["donor"]["description"]), ("Mine", "ScreenScraper/3/7"))
+        [path] = info["media"]["boxart"]
+        self.assertEqual(info["media"]["image"], [path])  # no picture at all: the box serves as one
+        self.assertEqual(Path(path).parent, self.scrape.media_folder(collection) / "3")
+        self.assertEqual(collection.donor_media_to_keep(), [])
+        # once more there is nothing to do, and another version of the game takes the same file
+        self.assertEqual(self.fill(collection, wanted={"description", "publisher", "boxart"}), self.scrape.Gift())
+        self.fill(collection, rom="Title 2 (USA) (Rev 1).nes", wanted={"boxart"})
+        self.assertEqual(len(self.requests), 1)
+        collection.discard_enrichment("ScreenScraper", str(self.scrape.media_folder(collection)))
+        info = collection.game_info("nes")["Title 2 (USA).nes"]
+        self.assertEqual((info["publisher"], info["description"], info["media"]), ("Mine", None, {}))
+        self.assertFalse(Path(path).exists())
+
+    def test_a_game_with_a_picture_keeps_it(self):
+        collection = self.open()
+        with collection._db:
+            collection.enrich("nes", "Title 2 (USA).nes", {}, None, [("screenshot", "media/a.png")], "Other/x")
+        self.replies = [(200, self.PNG)]
+        self.fill(collection, wanted={"boxart"})
+        self.assertEqual(set(collection.game_info("nes")["Title 2 (USA).nes"]["media"]), {"screenshot", "boxart"})
+
+    def test_an_interrupted_game_is_unchanged(self):
+        collection = self.open()
+        self.replies = [(200, self.PNG), (430, b"quota")]
+        self.assertEqual(self.failure(lambda: self.fill(collection)), self.ss.DAY_USED)
+        self.assertEqual(collection.game_info("nes"), {})
+        self.replies = [(200, b"\0\0\0\x20ftypisom")]  # the next day: only the video is still asked for
+        self.requests.clear()
+        self.assertEqual(set(self.fill(collection).media), {"boxart", "video", "image"})
+        self.assertEqual([page for page, _values in self.requests], ["mediaVideoJeu.php"])
+
+    def test_no_game_and_unknown_fill_nothing(self):
+        collection = self.open()
+        self.replies = [(200, self.PNG)]
+        self.fill(collection, answer=self.answer(notgame="true"))
+        self.fill(collection, answer=self.ss.Answer(None, {}, False, self.answer().asked))
+        self.assertEqual((self.requests, collection.game_info("nes")), ([], {}))
