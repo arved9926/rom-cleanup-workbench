@@ -1,6 +1,6 @@
 # ScreenScraper anbinden – Konzept
 
-Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Die Bauabschnitte 1 bis 5 sind fertig: Im Fenster gibt es die Einstellungen, den Knopf `Scrapen...`, die Suche nach Namen und das Verwerfen.
+Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Alle sechs Bauabschnitte sind fertig, im Fenster und in der Terminal-Version: die Einstellungen, der Knopf `Scrapen...`, die Suche nach Namen und das Verwerfen. Veröffentlicht ist es noch nicht; Handbuch und README gibt es bisher auf Deutsch.
 
 ## Ziel
 
@@ -117,7 +117,7 @@ Es gibt eine eigene Grenze für **nicht gefundene** Spiele. Das kann die engere 
 | kein Netz, Serverfehler | nach 5 Sekunden noch einmal versuchen; antwortet der Server sonst noch, dieses Spiel überspringen, sonst anhalten; nichts als „nicht gefunden“ merken |
 | unverständliche Antwort | Spiel überspringen und im Bericht nennen; nach drei solchen Spielen nacheinander anhalten |
 
-Begonnen wird mit einer Abfrage zur Zeit. Mehr, soweit das Konto es erlaubt, kommt erst in einem späteren Abschnitt.
+Erlaubt das Konto mehrere Abfragen gleichzeitig, nutzt das Programm sie, höchstens vier. Mit dem echten ScreenScraper ließ sich das nicht prüfen, weil das Konto nur eine zur Zeit erlaubt; die Tests prüfen es am nachgestellten Server.
 
 ## Technisch
 
@@ -137,7 +137,7 @@ Neu:
 - Beide Tabellen entstehen erst bei der ersten Abfrage. Bis dahin bleibt die Datenbank, wie sie ist, und Version 0.45 kann sie weiter öffnen.
 - **Medien** werden erst unter einem vorläufigen Namen geladen und dann umbenannt. Geprüft wird, ob wirklich ein Bild oder Video ankam; `NOMEDIA` ist Text.
 - **Datenbank:** je Spiel eine kurze Transaktion, kein Schreiben während einer Abfrage.
-- **Paket:** Das Windows- und das Linux-Paket müssen Zertifikate für `https` mitbringen; das ist beim ersten Testpaket zu prüfen.
+- **Paket:** Für `https` gelten die Zertifikate des Systems. Windows stellt sie bereit; unter Linux sucht das Programm sie an den Stellen der üblichen Distributionen, nicht nur dort, wo Ubuntu sie ablegt.
 
 **Tests** laufen gegen einen kleinen nachgestellten Server auf dem eigenen Rechner, nie gegen ScreenScraper.
 
@@ -150,9 +150,9 @@ Neu:
 | 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Wortlaut der Fehler, Zählweise der Quote – **erledigt 2026-12-18** | **ja** |
 | 4 | Einstellungen mit Konto und Auswahl, `Scrapen...` im Fenster, Bericht – **gebaut 2026-12-18**, im Fenster mit kopierten Spielen und dem echten ScreenScraper geprüft | ja |
 | 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` – **gebaut 2026-12-18**, im Fenster mit kopierten Spielen und dem echten ScreenScraper geprüft | ja |
-| 6 | Terminal-Version, mehrere Abfragen gleichzeitig, Handbücher, READMEs; Pakete mit Entwickler-Zugang bauen und prüfen | ja |
+| 6 | Terminal-Version, mehrere Abfragen gleichzeitig, Handbuch und README auf Deutsch, Testpakete mit Entwickler-Zugang – **gebaut 2026-12-18**; tar.gz und AppImage in der Terminal-Version mit dem echten ScreenScraper geprüft | ja |
 
-Als Nächstes: 6. Die Texte des Fensters liegen schon in allen sechs Sprachen vor, und die drei neuen Module stehen in den Paketlisten in `installer/`.
+Es fehlen noch: Handbuch und README in den anderen fünf Sprachen (vor dem nächsten Push) und das Ausprobieren des Windows-Pakets von Hand.
 
 ## Nicht vorgesehen
 
