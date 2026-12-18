@@ -3346,7 +3346,7 @@ class ReviewWindow:
             messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
             return
         wanted, language = load_choice(self.settings_path)
-        stop = threading.Event()
+        stop, jobs = threading.Event(), []
         client = Client(developer, account, stop=stop)
 
         def prepare(report):
@@ -3374,6 +3374,7 @@ class ReviewWindow:
                 self.ask("info", title, "\n".join([tr("scrape.nothing"), *plan.left_out()]), okay, True)
             elif self.ask("question", title, plan.message(), (("scrape.start", True), ("settings.cancel", False)), True):
                 self.scrape_stop = stop
+                jobs.extend(plan.jobs)
                 self._in_background(lambda report: run_scrape(plan, client, config, report, stop), finished,
                                     writing=True, banner=tr("scrape.patience"))
 
@@ -3381,33 +3382,52 @@ class ReviewWindow:
             self.scrape_stop = None
             self.golden_panel.show_scraping(False)
             self.status.set("")
+            # also after an error: the games filled before it are in the database
+            folders = {job.folder for job in jobs} if outcome is None else \
+                {folder for folder, _rom in [*outcome.filled, *outcome.no_games]}
+            try:
+                self._refresh_golden_states(config, folders)
+            except Exception as problem:  # the report must come in any case
+                self.status.set(str(problem) or type(problem).__name__)
             if error is not None:
                 self.had_errors = True
                 self.ask("error", title, error, okay, True)
             else:
                 self.ask("warning" if outcome.error or outcome.disk_error else "info", title, outcome.message(),
                          okay, True)
-            self._reopen_golden()  # also after an error: the games filled before it are in the database
+            if self.golden_panel is not None:
+                self.golden_panel.tree.focus_set()
 
         self.scrape_stop = stop
         self._in_background(prepare, planned, banner=tr("scrape.connecting"))
 
-    def _reopen_golden(self) -> None:
-        """The golden copy's page anew, with the states after a change of the database; its folder stays chosen."""
-        if self.golden_panel is None:
+    def _refresh_golden_states(self, config, folders) -> None:
+        """The states of these platforms after a change of the database, on the golden copy's page and in the
+        overview behind it. The page stays open, with its profile: computing the whole overview anew showed the
+        collection for a long time after a run."""
+        from workbench_db import refresh_rows
+
+        golden, overview_panel, root = self.golden_panel, self.overview_panel, self.collection_root
+        if golden is None or overview_panel is None or not folders:
             return
-        row = self.golden_panel.selected()
-        self.close_golden()
-        self._overview_rows = None
-        self.show_overview()
-        if self.overview_panel is None:
-            return
-        self.open_golden()
-        tree = self.golden_panel.tree
-        if row is not None and tree.exists(row.name):
-            tree.selection_set(row.name)
-            tree.focus(row.name)
-            tree.see(row.name)
+
+        def work(report):
+            rows = list(overview_panel.rows.values())
+            for number, folder in enumerate(sorted(folders)):
+                report(folder, number, len(folders))
+                rows = refresh_rows(root, config, rows, root / folder)
+            return rows
+
+        before = dict(overview_panel.rows)
+        for row in self._wait_with_banner(tr("overview.loading"), work, counted=True):
+            if row is not before.get(row.folder):
+                overview_panel.set_row(row)
+        for row in golden.rows.values():
+            now = overview_panel.rows.get(row.platform)
+            if now is not None and row.state != "scraped":
+                row.state = now.golden
+        golden.show(golden.selection)
+        golden.tree.focus_set()
 
     def close_golden(self) -> None:
         if self.golden_panel is None or self._golden_busy():
