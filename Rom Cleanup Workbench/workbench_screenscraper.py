@@ -31,6 +31,8 @@ import http.client
 import json
 import os
 import re
+import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -52,6 +54,9 @@ TIMEOUT = 150  # seconds; an answer about a file that is no game took 70 (it lis
 MAX_ANSWER = 32 * 1024 * 1024  # bytes; more is no answer about a game
 AT_ONCE = 4  # requests at the same time at most, also where an account may send more
 COUNT_LAG = 50  # requests; the server's count of today runs behind by tens (seen 2026-12-18)
+CERTIFICATES = (  # the system's certificates: Debian and Arch, Fedora, openSUSE, Alpine
+    "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem")
 UNKNOWN_DAYS = 90  # so long a file ScreenScraper does not know is not asked for again
 
 # What went wrong. All but NOT_FOUND end a run; nothing but NOT_FOUND may be kept as an answer.
@@ -182,6 +187,18 @@ class Limits:
         return None
 
 
+def secure_context() -> ssl.SSLContext:
+    """Checks the server's certificate, always. The Linux package is built on Ubuntu, and its OpenSSL looks for the
+    system's certificates only where Ubuntu has them; other distributions keep them elsewhere."""
+    context = ssl.create_default_context()
+    found = ssl.get_default_verify_paths()
+    if sys.platform != "win32" and found.cafile is None and found.capath is None:
+        bundle = next((name for name in CERTIFICATES if Path(name).is_file()), None)
+        if bundle is not None:
+            context.load_verify_locations(bundle)
+    return context
+
+
 class _SameHost(urllib.request.HTTPRedirectHandler):
     """The address holds passwords: a redirect may lead neither to another server nor away from https."""
 
@@ -216,7 +233,7 @@ class Client:
         self._slots = threading.Condition()
         self._under_way = 0
         self._alone: dict = {}  # what is being asked or loaded -> [its lock, how many threads want it]
-        self._opener = urllib.request.build_opener(_SameHost)
+        self._opener = urllib.request.build_opener(_SameHost, urllib.request.HTTPSHandler(context=secure_context()))
 
     def account(self) -> Limits:
         """Checks the credentials and asks what the account may do (ssuserInfos)."""
