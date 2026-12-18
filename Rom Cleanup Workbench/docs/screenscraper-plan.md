@@ -82,7 +82,7 @@ Was davon geholt wird, bestimmt die Auswahl unter „Was als Lücke gilt“.
 
 **Die Entwickler-Zugangsdaten** (`devid`, `devpassword`) gehören zum Programm, nicht zum Nutzer. Unser Quelltext ist öffentlich, deshalb:
 
-- Sie stehen **nie im Git**. Der Bau der Pakete liest sie aus einer Datei außerhalb des Repositorys, die die Umgebungsvariable `ROM_CLEANUP_WORKBENCH_SCREENSCRAPER` nennt, und übernimmt daraus nur `devid` und `devpassword`.
+- Sie stehen **nie im Git**. Der Bau der Pakete liest sie aus einer Datei außerhalb des Repositorys, die die Umgebungsvariable `ROM_CLEANUP_WORKBENCH_SCREENSCRAPER` nennt, und übernimmt daraus nur `devid` und `devpassword`. Seit 0.50.1 stecken sie im Programm selbst und nicht als Text (`installer/developer_access.py`); in 0.50 lagen sie als Textdatei im Paket.
 - Auch in den fertigen Paketen sind sie nicht wirklich geheim, denn wer sucht, findet sie. ScreenScraper ist mit diesem Weg ausdrücklich einverstanden.
 - Wer das Programm aus dem Quelltext startet, hat die Funktion nicht, es sei denn, dieselbe Umgebungsvariable nennt eine Datei mit eigenen Zugangsdaten.
 

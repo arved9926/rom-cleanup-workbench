@@ -18,6 +18,7 @@ rom_cleanup_workbench_settings.json
 # The user's account at ScreenScraper, and any file with the program's own access to it.
 rom_cleanup_workbench_screenscraper.json*
 screenscraper*.txt
+workbench_access.py
 
 # Lock files of Word and LibreOffice while a document is open
 ~$*

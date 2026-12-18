@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import html
+import importlib
 import json
 import os
 import re
@@ -46,19 +47,19 @@ from workbench_state import _load_settings, _save_settings
 # The program's credentials ---------------------------------------------------------------------------
 
 DEVELOPER_VARIABLE = "ROM_CLEANUP_WORKBENCH_SCREENSCRAPER"  # for a start from the source: the file with them
-DEVELOPER_FILE = "screenscraper.txt"  # in the packages; lines "devid = ..." and "devpassword = ..."
+DEVELOPER_MODULE = "workbench_access"  # only in the packages: made by installer/developer_access.py
 
 
 def developer_login() -> Login | None:
-    """The credentials of the program itself; None if this copy of it has none (a start from the source)."""
+    """The credentials of the program itself; None if this copy of it has none (a start from the source).
+
+    The file the variable names holds lines "devid = ..." and "devpassword = ..."."""
     named = os.environ.get(DEVELOPER_VARIABLE, "").strip()
-    bundled = getattr(sys, "_MEIPASS", None)
-    path = Path(named) if named else Path(bundled) / DEVELOPER_FILE if bundled else None
-    if path is None:
-        return None
+    if not named:
+        return _packed_login()
     values = {}
     try:
-        for line in path.read_text(encoding="utf-8-sig").splitlines():
+        for line in Path(named).read_text(encoding="utf-8-sig").splitlines():
             key, equals, value = line.partition("=")
             if equals and not key.lstrip().startswith("#"):
                 values[key.strip()] = value.strip()
@@ -67,6 +68,17 @@ def developer_login() -> Login | None:
     if not values.get("devid") or not values.get("devpassword"):
         return None
     return Login(values["devid"], values["devpassword"])
+
+
+def _packed_login() -> Login | None:
+    """The credentials the packages bring along, masked (Merkliste 172)."""
+    try:
+        packed = importlib.import_module(DEVELOPER_MODULE)
+    except ImportError:
+        return None
+    pairs = zip(bytes.fromhex(packed.DATA), bytes.fromhex(packed.MASK))
+    name, _, password = bytes(a ^ b for a, b in pairs).decode("utf-8").partition("\n")
+    return Login(name, password)
 
 
 # The user's account ----------------------------------------------------------------------------------
