@@ -7081,7 +7081,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("shift+up", "ctrl+s")
             await pilot.pause()
             self.assertTrue(app.question_open())
-            self.assertIn("Save the settings and analyze again?", self.text(app.screen, "#question-text"))
+            self.assertIn("Save the settings and scan again?", self.text(app.screen, "#question-text"))
             await pilot.press("enter")  # No
             await pilot.pause()
             self.assertEqual(app.config_file.path.read_text(encoding="utf-8"), original)
@@ -7192,7 +7192,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             from textual.widgets import Button, RadioButton
             self.assertEqual(self.text(screen, "#settings-title"), "Einstellungen")
             self.assertEqual([str(button.label) for button in screen.query(Button)],
-                             ["Speichern", "Abbrechen", "Hoch", "Runter", "Entfernen", "Hinzufügen"])
+                             ["Speichern", "Abbrechen", "Hoch", "Runter", "Entfernen", "Hinzufügen", "ScreenScraper..."])
             self.assertEqual([str(button.label) for button in screen.query(RadioButton)],
                              ["English", "Deutsch", "Italiano", "Español", "Français", "日本語",
                               "Normale Datei behalten", "ZIP-Datei behalten",
@@ -13604,6 +13604,36 @@ class GoldenViewTests(OverviewWindowBase):
         self.write("famicom", "Only (Japan).nes", b"only")  # goes into nes by itself
         workbench_db.overview(self.roms, self.config)
         workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+
+    def test_a_narrow_window_wraps_the_buttons_of_the_golden_copy_instead_of_cutting_them_off(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.open_golden()
+        panel = window.golden_panel
+        buttons = panel.controls[1:]
+        for _ in range(5):
+            window.root.update()
+        row = panel.button_row
+        needed = sum(button.winfo_reqwidth() + 8 for button in buttons)
+        self.assertEqual(row.lines(needed), [buttons])
+        self.assertLess(row.winfo_width(), needed)  # too narrow for one line
+        self.assertEqual([button for line in row.lines(row.winfo_width()) for button in line], buttons)
+        for button in buttons:
+            self.assertGreaterEqual(button.winfo_x(), 0, button.cget("text"))
+            self.assertLessEqual(button.winfo_x() + button.winfo_reqwidth(), row.winfo_width(), button.cget("text"))
+            self.assertLessEqual(button.winfo_y() + button.winfo_reqheight(), row.winfo_height(), button.cget("text"))
+
+    def test_the_labels_of_the_profile_form_make_room_for_its_fields(self):
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window.open_golden()
+        window.new_profile()
+        for _ in range(5):
+            window.root.update()
+        form = window.profile_form
+        right = form.area.canvas.winfo_width()
+        for widget in form._beside:
+            self.assertLessEqual(widget.winfo_x() + widget.winfo_reqwidth(), right)
 
     def test_the_page_names_folder_files_origin_renames_and_media(self):
         import workbench_golden

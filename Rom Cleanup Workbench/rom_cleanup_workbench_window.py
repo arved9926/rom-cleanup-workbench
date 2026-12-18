@@ -979,23 +979,26 @@ class GoldenPanel:
         ttk.Label(heading, text=str(golden), foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
         controls = ttk.Frame(frame)
         controls.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
-        ttk.Label(controls, text=tr("profile.label")).pack(side="left", padx=(0, 8))
+        controls.columnconfigure(2, weight=1)
+        ttk.Label(controls, text=tr("profile.label")).grid(row=0, column=0, sticky="nw", padx=(0, 8), pady=(6, 0))
         self.choice = ttk.Combobox(controls, state="readonly", width=32)
-        self.choice.pack(side="left")
+        self.choice.grid(row=0, column=1, sticky="nw", padx=(0, 8), pady=(4, 0))
         self.choice.bind("<<ComboboxSelected>>", lambda _event: window.choose_profile(
             self.choice.current() - 1 if self.choice.current() > 0 else None))
         self.controls = [self.choice]  # greyed out while the program works (Merkliste 38)
+        row = self.button_row = _FlowRow(controls)  # what does not fit moves to a further line
+        row.grid(row=0, column=2, sticky="ew")
         for key, command in (("profile.new", window.new_profile), ("profile.edit", window.edit_profile),
                              ("profile.delete", window.delete_profile), ("profile.export", window.export_profile)):
-            button = ttk.Button(controls, text=tr(key), command=command)
-            button.pack(side="left", padx=(8, 0))
+            button = ttk.Button(row, text=tr(key), command=command)
+            row.add(button)
             self.controls.append(button)
         # What is missing comes from ScreenScraper (Merkliste 163); while it runs the button stops it.
-        self.scrape_button = ttk.Button(controls, text=tr("scrape.button"), command=window.scrape)
-        self.scrape_button.pack(side="left", padx=(24, 0))
+        self.scrape_button = ttk.Button(row, text=tr("scrape.button"), command=window.scrape)
+        row.add(self.scrape_button)
         self.controls.append(self.scrape_button)
-        self.back_button = ttk.Button(controls, text=tr("golden.back_button"), command=window.close_golden)
-        self.back_button.pack(side="right")
+        self.back_button = ttk.Button(row, text=tr("golden.back_button"), command=window.close_golden)
+        row.add(self.back_button)
         self.controls.append(self.back_button)
         self._backend_label = backend_label
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
@@ -1434,31 +1437,35 @@ class ProfileForm:
         self.size = tk.StringVar(frame, f"{size:g}" if size else "")
         self.stars = tk.StringVar(frame, f"{profile.min_stars:g}" if profile is not None and profile.min_stars else "")
         entries = []
-        label_width = tkfont.nametofont("TkDefaultFont").measure("0" * 44)  # longer ones wrap: the fields stay in view
+        label_width = tkfont.nametofont("TkDefaultFont").measure("0" * 30)  # longer ones wrap: the fields stay in view
         for row, (label, widget) in enumerate((
                 ("profile.field.name", ttk.Entry(fields, textvariable=self.name, width=32)),
                 ("profile.field.backend", self.backend))):
-            ttk.Label(fields, text=tr(label)).grid(row=row, column=0, sticky="w", pady=3)
+            ttk.Label(fields, text=tr(label), wraplength=label_width).grid(row=row, column=0, sticky="w", pady=3)
             widget.grid(row=row, column=1, sticky="w", padx=(12, 0), pady=3)
             entries.append(widget)
         years = ttk.Frame(fields)
-        ttk.Label(fields, text=tr("profile.field.years")).grid(row=2, column=0, sticky="w", pady=3)
+        ttk.Label(fields, text=tr("profile.field.years"), wraplength=label_width).grid(row=2, column=0, sticky="w",
+                                                                                       pady=3)
         years.grid(row=2, column=1, sticky="w", padx=(12, 0), pady=3)
         for variable in (self.year_from, self.year_to):
             entry = ttk.Entry(years, textvariable=variable, width=8)
             entry.pack(side="left", padx=(0, 8))
             entries.append(entry)
-        ttk.Label(fields, text=tr("profile.field.size")).grid(row=3, column=0, sticky="w", pady=3)
+        ttk.Label(fields, text=tr("profile.field.size"), wraplength=label_width).grid(row=3, column=0, sticky="w",
+                                                                                      pady=3)
         size_entry = ttk.Entry(fields, textvariable=self.size, width=10)
         size_entry.grid(row=3, column=1, sticky="w", padx=(12, 0), pady=3)
         entries.append(size_entry)
-        ttk.Label(fields, text=tr("profile.field.stars")).grid(row=4, column=0, sticky="w", pady=3)
+        ttk.Label(fields, text=tr("profile.field.stars"), wraplength=label_width).grid(row=4, column=0, sticky="w",
+                                                                                       pady=3)
         stars_entry = ttk.Entry(fields, textvariable=self.stars, width=10)
         stars_entry.grid(row=4, column=1, sticky="w", padx=(12, 0), pady=3)
         entries.append(stars_entry)
         from workbench_profiles import PROFILE_METADATA
 
-        ttk.Label(fields, text=tr("profile.field.metadata")).grid(row=5, column=0, sticky="w", pady=3)
+        ttk.Label(fields, text=tr("profile.field.metadata"), wraplength=label_width).grid(row=5, column=0, sticky="w",
+                                                                                          pady=3)
         wanted = ttk.Frame(fields)
         wanted.grid(row=5, column=1, sticky="w", padx=(12, 0), pady=3)
         self.metadata = {}
@@ -1524,8 +1531,19 @@ class ProfileForm:
         for widget in (*entries, self.platforms, self.genres):
             window.bind_zoom(widget)
         self.area.watch()
+        self._labels = fields.grid_slaves(column=0)
+        self._beside = fields.grid_slaves(column=1)
+        self.area.bind("<Configure>", lambda _event: self._wrap_labels(), add="+")
         entries[0].focus_set()
         self.saved = self.state()  # as the profile is stored: Cancel and Esc ask if it was changed (Merkliste 151)
+
+    def _wrap_labels(self) -> None:
+        """The labels get the room the fields beside them leave, so that a narrow window cuts no field off."""
+        zero = tkfont.nametofont("TkDefaultFont").measure("0")
+        beside = max(widget.winfo_reqwidth() for widget in self._beside) + 12
+        room = self.area.winfo_width() - self.area.scrollbar.winfo_reqwidth() - 8 - beside
+        for label in self._labels:
+            label.configure(wraplength=max(zero * 24, min(zero * 52, room)))
 
     def state(self) -> tuple:
         """All fields as they stand."""
@@ -1857,6 +1875,8 @@ class GamePanel:
         if width < 80 or height < 80:
             return  # not shown yet
         line = self.font.metrics("linespace")
+        small = self._small_font = tkfont.Font(**self.font.actual())  # kept: Tk forgets a font nobody holds
+        small.configure(size=round(self.font.actual("size") * 0.8))
         columns = 4 if len(tiles) <= 12 else 6
         rows = -(-len(tiles) // columns)
         wide = (width - (columns - 1) * gap) // columns
@@ -1879,10 +1899,12 @@ class GamePanel:
                 self._fill(tile, left, upper, left + wide, upper + high, False, wishes)
             elif tile.lacking:
                 self._say(tr("game.medium.lacking"), left, upper, left + wide, upper + high, _LINE_COLOR)
-            label = tile.label
-            while len(label) > 1 and self.font.measure(label) > wide:
+            label, font = tile.label, self.font
+            if font.measure(label) > wide:  # a little smaller first, cut only if that does not fit either
+                font = small
+            while len(label) > 1 and font.measure(label) > wide:
                 label = label[:-1]
-            canvas.create_text(left + wide // 2, upper + high + 2, text=label, anchor="n", font=self.font,
+            canvas.create_text(left + wide // 2, upper + high + 2, text=label, anchor="n", font=font,
                                fill=_WHITE if there else _LIGHT_GRAY)
         wishes = [wish for wish in wishes if wish not in self._asked]
         if wishes:

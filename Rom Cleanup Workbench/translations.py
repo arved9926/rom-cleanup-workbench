@@ -3664,7 +3664,7 @@ _ES = {
     "scrape.discard.done": "Juegos limpiados: {count}. F12 lo quita también de la copia maestra.",
     "scrape.media.boxart": "Carátula",
     "scrape.media.video": "Vídeo",
-    "scrape.media.image": "Captura de pantalla",
+    "scrape.media.image": "Captura",
     "scrape.media.wheel": "Logotipo",
     "scrape.media.manual": "Manual",
 }
@@ -4576,7 +4576,7 @@ _FR = {
     "scrape.discard.done": "Jeux nettoyés : {count}. F12 le retire aussi de la copie de référence.",
     "scrape.media.boxart": "Jaquette",
     "scrape.media.video": "Vidéo",
-    "scrape.media.image": "Capture d'écran",
+    "scrape.media.image": "Capture",
     "scrape.media.wheel": "Logo",
     "scrape.media.manual": "Notice",
 }
@@ -5484,9 +5484,9 @@ _JA = {
     "scrape.discard.running": "ScreenScraper の内容を破棄しています",
     "scrape.discard.nothing": "ScreenScraper の内容を持つゲームはありません。",
     "scrape.discard.done": "破棄したゲーム: {count}。F12 でゴールデンコピーからも取り除かれます。",
-    "scrape.media.boxart": "パッケージ画像",
+    "scrape.media.boxart": "パッケージ",
     "scrape.media.video": "動画",
-    "scrape.media.image": "スクリーンショット",
+    "scrape.media.image": "画面写真",
     "scrape.media.wheel": "ロゴ",
     "scrape.media.manual": "説明書",
 }
