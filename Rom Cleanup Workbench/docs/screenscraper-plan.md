@@ -47,7 +47,7 @@ In der Spielansicht tragen geholte Felder wie heute das `⇐`; die graue Zeile n
 | 2. Name | `jeuRecherche` (bis zu 30 Treffer) | nur nach Auswahl von Hand |
 
 - **Prüfsummen:** ScreenScraper will CRC32, MD5 oder SHA-1, am liebsten alle drei, und immer die Größe. Wir speichern nur SHA-256. Die drei anderen werden erst berechnet, wenn ein Spiel abgefragt wird, und dann gemerkt. Der normale Scan wird dadurch nicht langsamer.
-- **ZIP:** Meist liegt genau eine Datei darin. **Geprüft 2026-12-18:** Bei Konsolen zählt der Inhalt. Die Prüfsumme der ZIP-Datei selbst kennt ScreenScraper nur manchmal. Bei Arcade wird die ZIP-Datei über ihren Namen gefunden, auch wenn die Prüfsumme unbekannt ist.
+- **ZIP:** Meist liegt genau eine Datei darin. **Geprüft 2026-12-18:** Bei Konsolen zählt der Inhalt. Die Prüfsumme der ZIP-Datei selbst kennt ScreenScraper nur manchmal. Bei Arcade wird die ZIP-Datei über ihren Namen gefunden, auch wenn die Prüfsumme unbekannt ist. ScreenScraper selbst empfiehlt immer die Prüfsumme der ZIP-Datei. Wir fragen bei Konsolen zuerst nach dem Inhalt und nur ohne sicheren Treffer noch nach der ZIP-Datei, bei Arcade gleich nach der ZIP-Datei.
 - **Passt die Antwort?** Schritt 1 kann auch über den Dateinamen treffen, und das oft falsch: Aus „x.zip“ wurde in der Prüfung ein Spiel namens „X“. Stimmt keine der zurückgelieferten Prüfsummen, zählt der Treffer nur, wenn auch der Name nach unseren Regeln passt. Sonst kommt das Spiel in den Bericht.
 - **`notgame` (kein Spiel):** ScreenScraper kennzeichnet so etwa Testmodule und Demos. Das steht erst in der Antwort zu jeder Datei, also **während des Scrapens**. Die Frage vorher kann es nicht wissen: Ein Testlauf müsste jedes Spiel schon abfragen und würde das Kontingent verbrauchen. Das gilt **nur, wenn die Prüfsumme passt**: Auch unbekannte Dateien kommen manchmal als `notgame` zurück, und die dürfen nicht verworfen werden. Für solche Dateien werden keine Medien geladen, und der Bericht führt sie eigens auf. Sie gelten wie heute bei Skraper als verworfen, mit dem Grund „Kein Spiel laut Scraper“, und fallen beim nächsten `F12` aus der Golden Copy. `k` holt einzelne zurück, BIOS-Dateien bleiben immer.
 - **Systeme:** Jedes System hat dort eine Nummer (`systemesListe`, 250 Systeme). Zu vielen nennt die Liste auch die Ordnernamen von Recalbox und RetroPie. Wir brauchen eine feste Zuordnung zu unseren Standardnamen in `workbench_platforms.py`. Plattformen ohne Nummer (`ports`, `collections`) bleiben außen vor.
@@ -77,7 +77,7 @@ Was davon geholt wird, bestimmt die Auswahl unter „Was als Lücke gilt“.
 **Die Entwickler-Zugangsdaten** (`devid`, `devpassword`) gehören zum Programm, nicht zum Nutzer. Unser Quelltext ist öffentlich, deshalb:
 
 - Sie stehen **nie im Git**. Der Bau der Pakete liest sie aus einer Datei außerhalb des Repositorys.
-- Auch in den fertigen Paketen sind sie nicht wirklich geheim, denn wer sucht, findet sie. Vor dem Bau ist bei ScreenScraper zu erfragen, wie sie das bei quelloffenen Programmen haben wollen.
+- Auch in den fertigen Paketen sind sie nicht wirklich geheim, denn wer sucht, findet sie. ScreenScraper ist mit diesem Weg ausdrücklich einverstanden.
 - Wer das Programm aus dem Quelltext startet, hat die Funktion nicht, es sei denn, er trägt eigene Zugangsdaten ein.
 
 **Das Passwort des Nutzers:**
@@ -137,7 +137,7 @@ Neu:
 | Nr. | Inhalt | Braucht Zugangsdaten |
 | --- | --- | --- |
 | 1 | Abfragemodul mit Quoten und Fehlern, Prüfsummen, Tabellen, nachgestellter Server – **gebaut 2026-12-18** | nein |
-| 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien | ja; **als Nächstes** |
+| 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien, zweite Abfrage bei ZIP-Dateien | ja; **als Nächstes** |
 | 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Wortlaut der Fehler, Zählweise der Quote – **erledigt 2026-12-18** | **ja** |
 | 4 | Einstellungen mit Konto und Auswahl, `Scrapen...` im Fenster, Bericht | ja |
 | 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` | ja |
@@ -169,8 +169,10 @@ Reihenfolge: 1, 3, 2, dann 4 bis 6.
 | 6 | Was ist außerdem wählbar? | Genre, Logo und Anleitung; dazu Entwickler und Screenshot |
 | 7 | Was geschieht mit dem Namen bei ScreenScraper? | Wird zu jedem gefundenen Spiel gespeichert, aber noch nicht verwendet |
 
-## Offen bei ScreenScraper
+## Antworten von ScreenScraper (Discord, 2026-12-18)
 
-Wie sollen quelloffene Programme die Entwickler-Zugangsdaten mitbringen? Die Frage ist im Discord gestellt. Die beiden anderen Fragen (ZIP-Dateien, Zählweise der Medien) hat die Prüfung beantwortet.
+1. **Zugangsdaten bei quelloffenen Programmen:** genau so wie geplant. Sie stehen in einer eigenen Datei, die nur beim Bau der Pakete dazukommt.
+2. **Zählweise:** Jeder Aufruf zählt, auch jedes Medium.
+3. **ZIP-Dateien:** Es gilt die Prüfsumme der ZIP-Datei, bei allen Systemen. In unserer Prüfung traf bei Konsolen aber meist nur die des Inhalts. Deshalb fragen wir beides (siehe „Wie ein Spiel erkannt wird“).
 
 Quelle: [WebAPI v2 von ScreenScraper](https://www.screenscraper.fr/webapi2.php), gelesen am 2026-12-18. Die Seite nennt sich Beta; Änderungen sind jederzeit möglich.
