@@ -1,6 +1,6 @@
 # ScreenScraper anbinden – Konzept
 
-Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden, noch nichts gebaut. Der Antrag auf Entwickler-Zugangsdaten ist im Forum von ScreenScraper gestellt, die Antwort steht aus.
+Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Bauabschnitt 1 ist gebaut, im Programm ist davon noch nichts zu sehen. Der Antrag auf Entwickler-Zugangsdaten ist im Forum von ScreenScraper gestellt, die Antwort steht aus.
 
 ## Ziel
 
@@ -95,7 +95,7 @@ Es gibt eine eigene Grenze für **nicht gefundene** Spiele. Das kann die engere 
 
 | Antwort | Verhalten |
 | --- | --- |
-| 404 nicht gefunden | merken, weiter |
+| 404 nicht gefunden | merken, weiter; nur wenn die Meldung wirklich von ScreenScraper stammt |
 | 429 zu schnell | langsamer werden, erneut versuchen |
 | 430 Tageskontingent verbraucht | anhalten, morgen weiter |
 | 431 zu viele unbekannte Spiele | anhalten, morgen weiter |
@@ -103,7 +103,7 @@ Es gibt eine eigene Grenze für **nicht gefundene** Spiele. Das kann die engere 
 | 403 Entwickler-Zugang falsch | anhalten, Hinweis auf eine neue Programmversion |
 | 423 API geschlossen | anhalten, später erneut |
 | 426 Programm gesperrt | anhalten, nicht wieder versuchen, Hinweis auf eine neue Version |
-| kein Netz | anhalten, nichts als „nicht gefunden“ merken |
+| kein Netz, Serverfehler | nach 5 Sekunden noch einmal versuchen, dann anhalten, nichts als „nicht gefunden“ merken |
 
 Begonnen wird mit einer Abfrage zur Zeit. Mehr, soweit das Konto es erlaubt, kommt erst in einem späteren Abschnitt.
 
@@ -119,7 +119,8 @@ Neu:
 
 - **`workbench_screenscraper.py`**: Abfragen, Quoten, Fehler und Übersetzung der Antworten in unsere Felder. Nur Standardbibliothek (`urllib`, `json`), keine neue Abhängigkeit. Es ist das erste Modul, das ins Internet geht; alle Netzzugriffe bleiben in dieser einen Datei.
 - **Tabelle `scraper_checksums`**: SHA-256 → CRC32, MD5, SHA-1, Größe.
-- **Tabelle `scraper_answers`**: Inhalt und System → Spielnummer oder „nicht gefunden“, die Namen bei ScreenScraper, Datum. „Nicht gefunden“ gilt 90 Tage, dann darf erneut gefragt werden.
+- **Tabelle `scraper_answers`**: Inhalt und System → Spielnummer oder „nicht gefunden“, Datum und die ganze Antwort mit allen Namen (ohne Zugangsdaten und ohne die Liste aller bekannten ROMs). So lassen sich die Felder später neu übersetzen, ohne noch einmal zu fragen. „Nicht gefunden“ gilt 90 Tage, dann darf erneut gefragt werden.
+- Beide Tabellen entstehen erst bei der ersten Abfrage. Bis dahin bleibt die Datenbank, wie sie ist, und Version 0.45 kann sie weiter öffnen.
 - **Medien** werden erst unter einem vorläufigen Namen geladen und dann umbenannt. Geprüft wird, ob wirklich ein Bild oder Video ankam; `NOMEDIA` ist Text.
 - **Datenbank:** je Spiel eine kurze Transaktion, kein Schreiben während einer Abfrage.
 - **Paket:** Das Windows- und das Linux-Paket müssen Zertifikate für `https` mitbringen; das ist beim ersten Testpaket zu prüfen.
@@ -130,14 +131,14 @@ Neu:
 
 | Nr. | Inhalt | Braucht Zugangsdaten |
 | --- | --- | --- |
-| 1 | Abfragemodul mit Quoten und Fehlern, Prüfsummen, Tabellen, nachgestellter Server | nein |
-| 2 | Zuordnung der Systeme, Übersetzung der Felder und Medien | nein; Systemliste danach prüfen |
-| 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Zählweise der Quote | **ja** |
+| 1 | Abfragemodul mit Quoten und Fehlern, Prüfsummen, Tabellen, nachgestellter Server – **gebaut 2026-12-18** | nein |
+| 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien | ja; kommt nach 3 |
+| 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Wortlaut der Fehler (auch bei falschem Passwort des Nutzers), Zählweise der Quote | **ja** |
 | 4 | Einstellungen mit Konto und Auswahl, `Scrapen...` im Fenster, Bericht | ja |
 | 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` | ja |
 | 6 | Terminal-Version, mehrere Abfragen gleichzeitig, sechs Sprachen, Handbücher, READMEs | ja |
 
-1 und 2 gehen, bevor ScreenScraper antwortet. Nach 3 steht fest, ob die Annahmen stimmen; erst dann lohnt sich die Oberfläche.
+Nur 1 geht, bevor ScreenScraper antwortet. Mit dem Schlüssel kommt zuerst 3, dann 2: Die Nummern der Systeme liefert die API nur mit Zugangsdaten. Nach 3 steht fest, ob die Annahmen stimmen; erst dann lohnt sich die Oberfläche.
 
 ## Nicht vorgesehen
 

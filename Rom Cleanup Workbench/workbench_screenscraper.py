@@ -1,0 +1,457 @@
+# Rom Cleanup Workbench
+# Copyright (C) 2026 M. Kärcher
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+# even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this program.
+# If not, see <https://www.gnu.org/licenses/>.
+
+"""Asking ScreenScraper.fr for a game (Merkliste 163, docs/screenscraper-plan.md).
+
+The only module that goes to the internet, and only when called: nothing in the program calls it yet (the
+button comes in a later step). It knows how to ask, how fast and how often, and what an error means; what the
+fields of an answer mean to our database is not its matter.
+
+ScreenScraper wants every credential in the address of the request. So no address ever appears in an error
+here, and answers are kept without them (their media addresses repeat the credentials).
+
+Every answer is kept in the game repository's database, "not known" too: ScreenScraper counts the requests
+of a day, and those for unknown files once more on their own.
+"""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+import zlib
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from rom_cleanup_workbench import _CHUNK_SIZE, _ZIP_DEFECT_ERRORS, _ZIP_READ_ERRORS
+
+API_URL = "https://api.screenscraper.fr/api2/"
+SOFTNAME = "RomCleanupWorkbench"
+TIMEOUT = 60  # seconds; the server is often slow
+MAX_ANSWER = 32 * 1024 * 1024  # bytes; more is no answer about a game
+UNKNOWN_DAYS = 90  # so long a file ScreenScraper does not know is not asked for again
+
+# What went wrong. All but NOT_FOUND end a run; nothing but NOT_FOUND may be kept as an answer.
+NOT_FOUND = "not_found"
+TOO_FAST = "too_fast"  # still after slowing down
+DAY_USED = "day_used"  # the requests of today are used up
+UNKNOWN_USED = "unknown_used"  # too many unknown files today
+BUSY = "busy"  # closed for non-members and inactive members: the server is overloaded
+DEVELOPER = "developer"  # the program's own credentials are refused
+CLOSED = "closed"  # the API is closed altogether
+BLOCKED = "blocked"  # this version of the program is refused: never try again with it
+BAD_REQUEST = "bad_request"  # our mistake
+OFFLINE = "offline"  # no connection, or the server failed
+BAD_ANSWER = "bad_answer"  # something came that is no answer of the API
+
+_KINDS = {400: BAD_REQUEST, 401: BUSY, 403: DEVELOPER, 423: CLOSED, 426: BLOCKED, 429: TOO_FAST, 430: DAY_USED,
+          431: UNKNOWN_USED}
+_FINAL = (DEVELOPER, BLOCKED)  # asking again cannot help: the client refuses every further request
+_WAITS = {TOO_FAST: (5, 15, 30, 60), OFFLINE: (5,)}  # seconds before each new try
+_CREDENTIALS = re.compile(r"\b(?:devid|devpassword|softname|ssid|sspassword)=[^&#\s\"'<>]*(?:&(?:amp;)?)?")
+
+
+class ScreenScraperError(Exception):
+    """A request without an answer. kind is one of the constants above; never holds an address."""
+
+    def __init__(self, kind: str, status: int | None = None):
+        super().__init__(kind if status is None else f"{kind} ({status})")
+        self.kind = kind
+        self.status = status
+
+
+class Stopped(Exception):
+    """The user stopped the run while it waited."""
+
+
+@dataclass(frozen=True)
+class Login:
+    """A name and a password, the program's (devid) or the user's (ssid); neither shows the password."""
+
+    name: str
+    password: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Checksums:
+    """What ScreenScraper knows a file by; crc, md5 and sha1 in lower case."""
+
+    sha256: str
+    crc: str
+    md5: str
+    sha1: str
+    size: int
+
+
+def checksums_of(path: Path, member: str | None = None) -> Checksums | None:
+    """The checksums of a file, or of one file inside a ZIP; None if it cannot be read. Reads it once."""
+    try:
+        if member is None:
+            with open(path, "rb") as handle:
+                return _read_checksums(handle)
+        with zipfile.ZipFile(path) as archive, archive.open(member) as handle:
+            return _read_checksums(handle)
+    except (OSError, KeyError, *_ZIP_DEFECT_ERRORS, *_ZIP_READ_ERRORS):
+        return None
+
+
+def _read_checksums(handle) -> Checksums:
+    sha256, md5, sha1 = hashlib.sha256(), hashlib.md5(usedforsecurity=False), hashlib.sha1(usedforsecurity=False)
+    crc = size = 0
+    while chunk := handle.read(_CHUNK_SIZE):
+        for digest in (sha256, md5, sha1):
+            digest.update(chunk)
+        crc = zlib.crc32(chunk, crc)
+        size += len(chunk)
+    return Checksums(sha256.hexdigest(), f"{crc:08x}", md5.hexdigest(), sha1.hexdigest(), size)
+
+
+@dataclass
+class Limits:
+    """What the account may ask for and has asked for today; None: not told yet."""
+
+    threads: int | None = None
+    per_minute: int | None = None
+    per_day: int | None = None
+    unknown_per_day: int | None = None
+    today: int = 0
+    unknown_today: int = 0
+
+    def read(self, user: dict) -> None:
+        """Takes over the block ssuser, which comes with every answer. A missing or odd value changes nothing."""
+        for attribute, names in (
+                ("threads", ("maxthreads",)),
+                ("per_minute", ("maxrequestspermin", "maxrequestsperdmin")),  # the description has both spellings
+                ("per_day", ("maxrequestsperday",)), ("unknown_per_day", ("maxrequestskoperday",)),
+                ("today", ("requeststoday",)), ("unknown_today", ("requestskotoday",))):
+            for name in names:
+                try:
+                    value = int(user[name])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if value >= 0:
+                    setattr(self, attribute, value)
+                    break
+
+    def used_up(self) -> str | None:
+        """DAY_USED, UNKNOWN_USED or None."""
+        if self.per_day is not None and self.today >= self.per_day:
+            return DAY_USED
+        if self.unknown_per_day is not None and self.unknown_today >= self.unknown_per_day:
+            return UNKNOWN_USED
+        return None
+
+
+class _SameHost(urllib.request.HTTPRedirectHandler):
+    """The address holds passwords: a redirect may lead neither to another server nor away from https."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (old.scheme, old.netloc) != (new.scheme, new.netloc):
+            raise ScreenScraperError(BAD_ANSWER, code)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class Client:
+    """Asks ScreenScraper, one request at a time, and keeps to the limits of the account.
+
+    stop: set by the user's stop button; a wait then ends at once with Stopped. clock and wait are for the
+    tests; wait(seconds) returns True if stopped.
+    """
+
+    def __init__(self, developer: Login, user: Login, url: str = API_URL, stop: threading.Event | None = None,
+                 clock=time.monotonic, wait=None):
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme != "https" and parts.hostname != "127.0.0.1":  # the tests' own server
+            raise ValueError("ScreenScraper is only asked over https")
+        self.limits = Limits()
+        self._developer, self._user, self._url = developer, user, url
+        self._stop = stop or threading.Event()
+        self._clock, self._wait = clock, wait or self._stop.wait
+        self._sent: deque[float] = deque()  # when the requests of the last minute went out
+        self._final: ScreenScraperError | None = None
+        self._lock = threading.RLock()
+        self._opener = urllib.request.build_opener(_SameHost)
+
+    def account(self) -> Limits:
+        """Checks the credentials and asks what the account may do (ssuserInfos)."""
+        with self._lock:
+            self._ask("ssuserInfos.php", {})
+            return self.limits
+
+    def find_game(self, checksums: Checksums, system: int, file_name: str, rom_type: str = "rom") -> dict:
+        """The game of a file (jeuInfos, block "jeu"), without credentials; ScreenScraperError NOT_FOUND if unknown.
+
+        file_name: with its extension; a path before it is cut off, the API refuses one."""
+        answer = self._ask_for_game("jeuInfos.php", {
+            "crc": checksums.crc, "md5": checksums.md5, "sha1": checksums.sha1, "romtaille": checksums.size,
+            "systemeid": system, "romtype": rom_type, "romnom": re.split(r"[\\/]", file_name)[-1]})
+        game = answer.get("jeu")
+        if not isinstance(game, dict) or _number(game.get("id")) is None:
+            raise ScreenScraperError(BAD_ANSWER)
+        return without_credentials(game)
+
+    def search(self, name: str, system: int) -> list[dict]:
+        """Up to 30 games by name, the likeliest first (jeuRecherche); [] if there is none."""
+        try:
+            answer = self._ask_for_game("jeuRecherche.php", {"recherche": name, "systemeid": system})
+        except ScreenScraperError as error:
+            if error.kind == NOT_FOUND:
+                return []
+            raise
+        games = answer.get("jeux")
+        if not isinstance(games, list):
+            raise ScreenScraperError(BAD_ANSWER)
+        # without a hit the list may hold one empty entry
+        return [without_credentials(game) for game in games
+                if isinstance(game, dict) and _number(game.get("id")) is not None]
+
+    def _ask_for_game(self, page: str, values: dict) -> dict:
+        with self._lock:
+            if self.limits.used_up():  # by our own count; it may be a new day: the server knows
+                self.account()
+                if kind := self.limits.used_up():
+                    raise ScreenScraperError(kind)
+            return self._ask(page, values)
+
+    def _ask(self, page: str, values: dict) -> dict:
+        """The block "response" of an answer. Waits and tries again where that can help."""
+        with self._lock:
+            tries: dict[str, int] = {}
+            while True:
+                if self._final:
+                    raise ScreenScraperError(self._final.kind, self._final.status)
+                self._keep_pace()
+                try:
+                    return self._send(page, values)
+                except ScreenScraperError as error:
+                    if error.kind in _FINAL:
+                        self._final = error
+                    waits = _WAITS.get(error.kind, ())
+                    done = tries.get(error.kind, 0)
+                    if done >= len(waits):
+                        raise
+                    tries[error.kind] = done + 1
+                    self._pause(waits[done])
+
+    def _pause(self, seconds: float) -> None:
+        if self._wait(seconds) or self._stop.is_set():
+            raise Stopped()
+
+    def _keep_pace(self) -> None:
+        """Waits until another request fits into the minute; before the limits are known, one a second."""
+        if self._stop.is_set():
+            raise Stopped()
+        now = self._clock()
+        while self._sent and now - self._sent[0] >= 60:
+            self._sent.popleft()
+        delay = 0.0
+        if self.limits.per_minute is None:
+            if self._sent:
+                delay = self._sent[-1] + 1 - now
+        elif len(self._sent) >= max(1, self.limits.per_minute):
+            delay = self._sent[-max(1, self.limits.per_minute)] + 60 - now
+        if delay > 0:
+            self._pause(delay)
+        self._sent.append(self._clock())
+
+    def _send(self, page: str, values: dict) -> dict:
+        query = urllib.parse.urlencode({
+            "devid": self._developer.name, "devpassword": self._developer.password, "softname": SOFTNAME,
+            "ssid": self._user.name, "sspassword": self._user.password, "output": "json", **values})
+        request = urllib.request.Request(f"{self._url}{page}?{query}", headers={"User-Agent": SOFTNAME})
+        self.limits.today += 1
+        # "from None" and no text of the original error: it may name the address with the passwords
+        try:
+            with self._opener.open(request, timeout=TIMEOUT) as reply:
+                data = reply.read(MAX_ANSWER + 1)
+        except urllib.error.HTTPError as error:
+            raise self._refused(error) from None
+        except (OSError, http.client.HTTPException, ValueError):
+            raise ScreenScraperError(OFFLINE) from None
+        if len(data) > MAX_ANSWER:
+            raise ScreenScraperError(BAD_ANSWER)
+        try:
+            response = json.loads(data.decode("utf-8", "replace"), strict=False)["response"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise ScreenScraperError(BAD_ANSWER) from None
+        if not isinstance(response, dict):
+            raise ScreenScraperError(BAD_ANSWER)
+        if isinstance(user := response.get("ssuser"), dict):
+            self.limits.read(user)
+        return response
+
+    def _refused(self, error: urllib.error.HTTPError) -> ScreenScraperError:
+        """What a status means. A 404 counts as "not known" only in ScreenScraper's own words ("non trouvée"):
+        any other page that is missing would be kept as an answer for months."""
+        with error:
+            if error.code == 404:
+                try:
+                    text = error.read(4096)
+                except (OSError, http.client.HTTPException):
+                    text = b""
+                if b"trouv" not in text.lower():
+                    return ScreenScraperError(BAD_ANSWER, 404)
+                self.limits.unknown_today += 1
+                return ScreenScraperError(NOT_FOUND, 404)
+        if error.code >= 500:
+            return ScreenScraperError(OFFLINE, error.code)
+        return ScreenScraperError(_KINDS.get(error.code, BAD_ANSWER), error.code)
+
+
+def without_credentials(value):
+    """An answer without the credentials its media addresses repeat."""
+    if isinstance(value, str):
+        return _CREDENTIALS.sub("", value)
+    if isinstance(value, list):
+        return [without_credentials(item) for item in value]
+    if isinstance(value, dict):
+        return {key: without_credentials(item) for key, item in value.items()}
+    return value
+
+
+def _number(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def same_content(game: dict, checksums: Checksums) -> bool:
+    """Whether ScreenScraper lists this very content for the game; otherwise it went by the file name."""
+    roms = game.get("roms")
+    for rom in [game.get("rom"), *(roms if isinstance(roms, list) else [])]:
+        if isinstance(rom, dict) and any(
+                str(rom.get(key) or "").casefold() == own
+                for key, own in (("romsha1", checksums.sha1), ("rommd5", checksums.md5), ("romcrc", checksums.crc))):
+            return True
+    return False
+
+
+@dataclass
+class Answer:
+    """What ScreenScraper said about a content on a system. game is None: not known there."""
+
+    game: int | None
+    data: dict  # the block "jeu" with the names of all regions, without the list of all known ROMs
+    same_content: bool
+    asked: datetime
+
+
+class AnswerStore:
+    """The answers and the checksums, in the database of the game repository.
+
+    The tables are created here and not with the others: an older program opens the database as before, and
+    one that never asks ScreenScraper never gets them.
+    """
+
+    _SCHEMA = """
+    CREATE TABLE IF NOT EXISTS scraper_checksums (
+        sha256 TEXT PRIMARY KEY,
+        crc TEXT NOT NULL,
+        md5 TEXT NOT NULL,
+        sha1 TEXT NOT NULL,
+        size INTEGER NOT NULL
+    );
+    -- sha256: of the content asked for; system: ScreenScraper's number; game: NULL if it is not known there;
+    -- data: the answer as zlib-packed JSON
+    CREATE TABLE IF NOT EXISTS scraper_answers (
+        sha256 TEXT NOT NULL,
+        system INTEGER NOT NULL,
+        game INTEGER,
+        same_content INTEGER NOT NULL DEFAULT 0,
+        asked TEXT NOT NULL,
+        data BLOB,
+        PRIMARY KEY (sha256, system)
+    );
+    """
+
+    def __init__(self, collection):
+        self._db = collection._db
+        with self._db:
+            self._db.executescript(self._SCHEMA)
+
+    def checksums(self, sha256: str) -> Checksums | None:
+        row = self._db.execute("SELECT sha256, crc, md5, sha1, size FROM scraper_checksums WHERE sha256 = ?",
+                               (sha256,)).fetchone()
+        return Checksums(*row) if row else None
+
+    def save_checksums(self, checksums: Checksums) -> None:
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO scraper_checksums (sha256, crc, md5, sha1, size) "
+                             "VALUES (?, ?, ?, ?, ?)",
+                             (checksums.sha256, checksums.crc, checksums.md5, checksums.sha1, checksums.size))
+
+    def answer(self, sha256: str, system: int, now: datetime | None = None) -> Answer | None:
+        """The kept answer; None if there is none, or "not known" is so old that it is worth asking again."""
+        row = self._db.execute("SELECT game, data, same_content, asked FROM scraper_answers "
+                               "WHERE sha256 = ? AND system = ?", (sha256, system)).fetchone()
+        if row is None:
+            return None
+        game, data, same, asked = row
+        asked = datetime.fromisoformat(asked)
+        if game is None and (now or datetime.now()) - asked >= timedelta(days=UNKNOWN_DAYS):
+            return None
+        return Answer(game, json.loads(zlib.decompress(data)) if data else {}, bool(same), asked)
+
+    def save_answer(self, sha256: str, system: int, answer: Answer) -> None:
+        data = zlib.compress(json.dumps(answer.data, ensure_ascii=False).encode("utf-8")) if answer.data else None
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO scraper_answers (sha256, system, game, same_content, asked, data) "
+                             "VALUES (?, ?, ?, ?, ?, ?)",
+                             (sha256, system, answer.game, int(answer.same_content),
+                              answer.asked.isoformat(timespec="seconds"), data))
+
+
+def look_up(client: Client, store: AnswerStore, path: Path, system: int, member: str | None = None,
+            sha256: str | None = None, now: datetime | None = None) -> Answer | None:
+    """What ScreenScraper says about a file, or one file inside a ZIP: the kept answer, else a new request.
+
+    sha256: the content's checksum of the last scan, if known; then a kept answer needs no reading of the file.
+    None: the file cannot be read. An error other than "not known" is raised, and nothing is kept.
+    """
+    checksums = None
+    if sha256 is None:
+        checksums = checksums_of(path, member)
+        if checksums is None:
+            return None
+        sha256 = checksums.sha256
+    if kept := store.answer(sha256, system, now):
+        return kept
+    checksums = checksums or store.checksums(sha256) or checksums_of(path, member)
+    if checksums is None:
+        return None
+    store.save_checksums(checksums)
+    if checksums.sha256 != sha256 and (kept := store.answer(checksums.sha256, system, now)):
+        return kept  # the file has changed since the scan
+    now = now or datetime.now()
+    try:
+        game = client.find_game(checksums, system, member or Path(path).name)
+    except ScreenScraperError as error:
+        if error.kind != NOT_FOUND:
+            raise
+        answer = Answer(None, {}, False, now)
+    else:
+        same = same_content(game, checksums)
+        answer = Answer(_number(game["id"]), {key: value for key, value in game.items() if key != "roms"}, same, now)
+    store.save_answer(checksums.sha256, system, answer)
+    return answer
