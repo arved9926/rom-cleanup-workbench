@@ -1,10 +1,10 @@
 # Spielansicht: Kurzkonzept
 
-Stand 2026-12-18, Merkliste 165. Entschieden und im Bau.
+Stand 2026-12-18, Merkliste 165. Gebaut 2026-12-18, noch nicht veröffentlicht.
 
 ## Worum es geht
 
-Heute ist die Spielansicht ein langer Text: Dateien, Angaben, und die Medien nur als Pfade. Bilder zeigt das Programm nirgends. Ob das Boxart zum Spiel passt, sieht man erst auf dem Gerät. Die neue Ansicht soll auf einen Blick beantworten:
+Vorher war die Spielansicht ein langer Text: Dateien, Angaben, und die Medien nur als Pfade. Bilder zeigte das Programm nirgends. Ob das Boxart zum Spiel passt, sah man erst auf dem Gerät. Die neue Ansicht soll auf einen Blick beantworten:
 
 - Ist es das richtige Spiel, und passen Bild und Beschreibung dazu?
 - Was fehlt noch?
@@ -51,7 +51,7 @@ Heute ist die Spielansicht ein langer Text: Dateien, Angaben, und die Medien nur
 | 2 | Bilder und Kacheln, Öffnen von Video und Anleitung |
 | 3 | Blättern, Terminal-Version, Texte in sechs Sprachen, Handbuch |
 
-Am besten nach der ScreenScraper-Anbindung, denn beides ändert dieselbe Ansicht.
+Alle drei Abschnitte sind gebaut, das Handbuch auf Deutsch.
 
 ## Entschieden (2026-12-18)
 
