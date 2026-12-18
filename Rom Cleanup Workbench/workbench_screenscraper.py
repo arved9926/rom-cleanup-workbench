@@ -39,6 +39,7 @@ import urllib.request
 import zipfile
 import zlib
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -49,6 +50,7 @@ API_URL = "https://api.screenscraper.fr/api2/"
 SOFTNAME = "RomCleanupWorkbench"
 TIMEOUT = 150  # seconds; an answer about a file that is no game took 70 (it lists thousands of files)
 MAX_ANSWER = 32 * 1024 * 1024  # bytes; more is no answer about a game
+AT_ONCE = 4  # requests at the same time at most, also where an account may send more
 COUNT_LAG = 50  # requests; the server's count of today runs behind by tens (seen 2026-12-18)
 UNKNOWN_DAYS = 90  # so long a file ScreenScraper does not know is not asked for again
 
@@ -166,6 +168,11 @@ class Limits:
                     setattr(self, attribute, value)
                 break
 
+    @property
+    def at_once(self) -> int:
+        """How many requests may be under way at the same time; one until the account told more."""
+        return min(max(1, self.threads or 1), AT_ONCE)
+
     def used_up(self) -> str | None:
         """DAY_USED, UNKNOWN_USED or None."""
         if self.per_day is not None and self.today >= self.per_day:
@@ -186,7 +193,8 @@ class _SameHost(urllib.request.HTTPRedirectHandler):
 
 
 class Client:
-    """Asks ScreenScraper, one request at a time, and keeps to the limits of the account.
+    """Asks ScreenScraper and keeps to the limits of the account: so many requests at the same time (from several
+    threads), in a minute and on a day.
 
     stop: set by the user's stop button; a wait then ends at once with Stopped. clock and wait are for the
     tests; wait(seconds) returns True if stopped.
@@ -204,14 +212,31 @@ class Client:
         self._timeout = timeout
         self._sent: deque[float] = deque()  # when the requests of the last minute went out
         self._final: ScreenScraperError | None = None
-        self._lock = threading.RLock()
+        self._lock = threading.RLock()  # the pace, the limits and _final; never held while a request is under way
+        self._slots = threading.Condition()
+        self._under_way = 0
+        self._alone: dict = {}  # what is being asked or loaded -> [its lock, how many threads want it]
         self._opener = urllib.request.build_opener(_SameHost)
 
     def account(self) -> Limits:
         """Checks the credentials and asks what the account may do (ssuserInfos)."""
+        self._ask("ssuserInfos.php", {})
+        return self.limits
+
+    @contextmanager
+    def alone(self, what):
+        """Only one thread at a time for the same thing (a content, a medium): the next one finds it done."""
         with self._lock:
-            self._ask("ssuserInfos.php", {})
-            return self.limits
+            entry = self._alone.setdefault(what, [threading.Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._lock:
+                entry[1] -= 1
+                if not entry[1]:
+                    del self._alone[what]
 
     def find_game(self, checksums: Checksums, system: int, file_name: str, rom_type: str = "rom") -> dict:
         """The game of a file (jeuInfos, block "jeu"), without credentials; ScreenScraperError NOT_FOUND if unknown.
@@ -254,14 +279,13 @@ class Client:
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")
         try:
-            with self._lock:
-                self._check_day(unknown=False)
-                try:
-                    start = self._ask(page, values, lambda reply: self._save(reply, partial))
-                except ScreenScraperError as error:
-                    if error.kind == NOT_FOUND:
-                        return None
-                    raise
+            self._check_day(unknown=False)
+            try:
+                start = self._ask(page, values, lambda reply: self._save(reply, partial))
+            except ScreenScraperError as error:
+                if error.kind == NOT_FOUND:
+                    return None
+                raise
             suffix = next((suffix for magic, suffix in _MEDIA if start.startswith(magic)),
                           ".mp4" if start[4:8] == b"ftyp" else None)
             if suffix is None:
@@ -310,30 +334,52 @@ class Client:
                 raise ScreenScraperError(kind)
 
     def _ask_for_game(self, page: str, values: dict) -> dict:
-        with self._lock:
-            self._check_day()
-            return self._ask(page, values)
+        self._check_day()
+        return self._ask(page, values)
 
     def _ask(self, page: str, values: dict, read=None):
         """The block "response" of an answer, or what read makes of the reply. Waits and tries again where that
         can help."""
-        with self._lock:
-            tries: dict[str, int] = {}
-            while True:
-                if self._final:
-                    raise ScreenScraperError(self._final.kind, self._final.status)
-                self._keep_pace()
+        tries: dict[str, int] = {}
+        while True:
+            with self._slot():
+                with self._lock:
+                    if self._final:
+                        raise ScreenScraperError(self._final.kind, self._final.status)
+                    self._keep_pace()
+                    self.limits.today += 1
                 try:
                     return self._send(page, values, read or self._read_answer)
                 except ScreenScraperError as error:
-                    if error.kind in _FINAL:
+                    kind = error.kind
+                    if kind in _FINAL:
                         self._final = error
-                    waits = _WAITS.get(error.kind, ())
-                    done = tries.get(error.kind, 0)
+                    waits = _WAITS.get(kind, ())
+                    done = tries.get(kind, 0)
                     if done >= len(waits):
                         raise
-                    tries[error.kind] = done + 1
+            tries[kind] = done + 1
+            if kind == TOO_FAST:
+                with self._lock:  # nobody else asks meanwhile
                     self._pause(waits[done])
+            else:
+                self._pause(waits[done])
+
+    @contextmanager
+    def _slot(self):
+        """Waits until another request may be under way."""
+        with self._slots:
+            while self._under_way >= self.limits.at_once:
+                if self._stop.is_set():
+                    raise Stopped()
+                self._slots.wait(0.5)
+            self._under_way += 1
+        try:
+            yield
+        finally:
+            with self._slots:
+                self._under_way -= 1
+                self._slots.notify()
 
     def _pause(self, seconds: float) -> None:
         if self._wait(seconds) or self._stop.is_set():
@@ -361,7 +407,6 @@ class Client:
             "devid": self._developer.name, "devpassword": self._developer.password, "softname": SOFTNAME,
             "ssid": self._user.name, "sspassword": self._user.password, "output": "json", **values})
         request = urllib.request.Request(f"{self._url}{page}?{query}", headers={"User-Agent": SOFTNAME})
-        self.limits.today += 1
         # "from None" and no text of the original error: it may name the address with the passwords
         try:
             with self._opener.open(request, timeout=self._timeout) as reply:
@@ -384,7 +429,8 @@ class Client:
         if not isinstance(response, dict):
             raise ScreenScraperError(BAD_ANSWER)
         if isinstance(user := response.get("ssuser"), dict):
-            self.limits.read(user)
+            with self._lock:
+                self.limits.read(user)
         return response
 
     def _refused(self, error: urllib.error.HTTPError) -> ScreenScraperError:
@@ -401,7 +447,8 @@ class Client:
             if error.code == 404:
                 if b"trouv" not in text:
                     return ScreenScraperError(BAD_ANSWER, 404)
-                self.limits.unknown_today += 1
+                with self._lock:
+                    self.limits.unknown_today += 1
                 return ScreenScraperError(NOT_FOUND, 404)
         if error.code >= 500:
             return ScreenScraperError(OFFLINE, error.code)
@@ -562,14 +609,17 @@ def look_up(client: Client, store: AnswerStore, path: Path, system: int, member:
     if checksums.sha256 != sha256 and (kept := store.answer(checksums.sha256, system, now)):
         return kept  # the file has changed since the scan
     now = now or datetime.now()
-    try:
-        game = client.find_game(checksums, system, member or Path(path).name)
-    except ScreenScraperError as error:
-        if error.kind != NOT_FOUND:
-            raise
-        answer = Answer(None, {}, False, now)
-    else:
-        same = same_content(game, checksums)
-        answer = Answer(_number(game["id"]), {key: value for key, value in game.items() if key != "roms"}, same, now)
-    store.save_answer(checksums.sha256, system, answer)
+    with client.alone((checksums.sha256, system)):
+        if kept := store.answer(checksums.sha256, system, now):
+            return kept  # the same content elsewhere, asked for at the same time
+        try:
+            game = client.find_game(checksums, system, member or Path(path).name)
+        except ScreenScraperError as error:
+            if error.kind != NOT_FOUND:
+                raise
+            answer = Answer(None, {}, False, now)
+        else:
+            same = same_content(game, checksums)
+            answer = Answer(_number(game["id"]), {key: value for key, value in game.items() if key != "roms"}, same, now)
+        store.save_answer(checksums.sha256, system, answer)
     return answer

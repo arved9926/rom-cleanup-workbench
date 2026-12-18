@@ -339,7 +339,8 @@ def _load(client: Client, medium: dict, place: Path, game: int) -> Path | None:
     """The file of a medium; loaded only once, also for several versions of a game."""
     region = f"-{medium['region']}" if medium.get("region") else ""
     name = re.sub(r"[^\w-]", "_", f"{game}-{medium['type']}{region}")
-    for suffix in (".png", ".jpg", ".mp4", ".pdf", ".gif"):
-        if (place / (name + suffix)).is_file():
-            return place / (name + suffix)
-    return client.medium(medium["url"], place / name)
+    with client.alone(place / name):
+        for suffix in (".png", ".jpg", ".mp4", ".pdf", ".gif"):
+            if (place / (name + suffix)).is_file():
+                return place / (name + suffix)
+        return client.medium(medium["url"], place / name)
