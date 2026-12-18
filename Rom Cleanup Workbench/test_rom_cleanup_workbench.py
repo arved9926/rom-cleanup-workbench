@@ -17539,6 +17539,41 @@ class ScrapeWindowTests(ScrapeRunBase, OverviewWindowBase):
         self.assertEqual(panel.rows["snes"].state, "outdated")
         self.assertEqual(self.info("snes", "Game (USA).sfc")["publisher"], "Maker")
 
+    def test_the_page_stays_open_after_a_run(self):
+        window = self.page()
+        panel, overview_panel = window.golden_panel, window.overview_panel
+        panel.tree.selection_set("snes")
+        self.replies = [(200, {"ssuser": dict(self.USER)}), (200, self.full(b"g")), (200, self.PNG)]
+        seen = []
+
+        def ask(_kind, _title, _message, _buttons, default, **_more):
+            seen.append((window.golden_panel is panel, bool(panel.frame.winfo_manager()), panel.rows["snes"].state))
+            return default
+
+        with mock.patch.object(window, "ask", ask), \
+                mock.patch.object(window, "show_overview", side_effect=AssertionError("the collection")):
+            window.scrape()
+            self.until_idle(window)
+        self.assertEqual(seen[-1], (True, True, "outdated"))  # up to date already while the report shows
+        self.assertIs(window.golden_panel, panel)
+        self.assertEqual((overview_panel.frame.winfo_manager(), panel.selected().name), ("", "snes"))
+        self.assertEqual((panel.rows["nes"].state, overview_panel.rows["snes"].golden), ("current", "outdated"))
+        window.close_golden()
+        self.assertIs(window.overview_panel, overview_panel)
+
+    def test_the_report_comes_even_if_the_states_cannot_be_read(self):
+        window = self.page()
+        window.golden_panel.tree.selection_set("snes")
+        self.replies = [(200, {"ssuser": dict(self.USER)}), (200, self.full(b"g")), (200, self.PNG)]
+        messages = []
+        with mock.patch.object(window, "ask", lambda _kind, _title, message, _buttons, default, **_more:
+                               messages.append(message) or default), \
+                mock.patch.object(window, "_refresh_golden_states", side_effect=OSError("drive gone")):
+            window.scrape()
+            self.until_idle(window)
+        self.assertIn("Games filled: 1", messages[-1])
+        self.assertIsNotNone(window.golden_panel)
+
     def test_cancel_asks_for_no_game(self):
         window = self.page()
         self.replies = [(200, {"ssuser": dict(self.USER)})]
