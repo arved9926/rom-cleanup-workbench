@@ -16827,6 +16827,26 @@ class ScreenScraperBase(CollectionDatabaseBase):
 
 
 class ScreenScraperTests(ScreenScraperBase):
+    def test_the_certificates_of_other_distributions(self):
+        """The Linux package's OpenSSL knows only where Ubuntu keeps them."""
+        import ssl
+
+        bundle = self.roms.parent / "ca-bundle.crt"
+        bundle.write_text("certificates", encoding="ascii")
+        paths = ssl.DefaultVerifyPaths(None, None, "", "/usr/lib/ssl/cert.pem", "", "/usr/lib/ssl/certs")
+        with mock.patch.object(self.ss, "CERTIFICATES", ("/nowhere/ca.crt", str(bundle))), \
+                mock.patch.object(self.ss.sys, "platform", "linux"), \
+                mock.patch.object(ssl, "get_default_verify_paths", return_value=paths), \
+                mock.patch.object(ssl.SSLContext, "load_verify_locations") as load:
+            context = self.ss.secure_context()
+            self.assertIn(mock.call(str(bundle)), load.call_args_list)
+            load.reset_mock()
+            found = paths._replace(capath="/usr/lib/ssl/certs")
+            with mock.patch.object(ssl, "get_default_verify_paths", return_value=found):
+                self.ss.secure_context()
+            self.assertNotIn(mock.call(str(bundle)), load.call_args_list)
+        self.assertEqual((context.verify_mode, context.check_hostname), (ssl.CERT_REQUIRED, True))
+
     """Merkliste 163, step 1: checksums, requests, errors, limits and the kept answers."""
 
     # checksums
