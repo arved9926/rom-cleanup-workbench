@@ -1501,21 +1501,25 @@ class Collection:
                              "VALUES (?, ?, ?, ?, ?)", (platform_id, rom, category, path, origin))
         self._db.execute("UPDATE platforms SET summary_key = NULL WHERE id = ?", (platform_id,))
 
-    def _donor_rows(self, name: str, folder: str):
+    def _donor_rows(self, name: str, folder: str, game: tuple[str, str] | None = None):
         """The fields (rowid, platform, rom, donor dict, its columns from the donor) and the media rows
-        (rowid) that enriching from the donor folder (its name, its absolute path) left."""
+        (rowid) that enriching from the donor folder (its name, its absolute path) left. game: only those of
+        one game, (folder, rom)."""
         prefix = name + "/"
         fields = []
+        only = (self._platform_id(game[0], create=False), game[1]) if game is not None else None
         for rowid, platform_id, rom, donor_json in self._db.execute(
                 "SELECT rowid, platform_id, rom, donor_json FROM game_info WHERE donor_json IS NOT NULL"):
+            if only is not None and (platform_id, rom) != only:
+                continue
             donor = json.loads(donor_json or "{}")
             columns = [column for column, source in donor.items() if str(source).startswith(prefix)]
             if columns:
                 fields.append((rowid, platform_id, rom, donor, columns))
         start = folder.replace("\\", "/").rstrip("/").casefold() + "/"
-        media = [rowid for rowid, path in self._db.execute(  # a kept one by where it was in the donor
-            "SELECT rowid, COALESCE(kept_from, path) FROM media WHERE origin = 'donor'")
-            if path.replace("\\", "/").casefold().startswith(start)]
+        media = [rowid for rowid, path, *place in self._db.execute(  # a kept one by where it was in the donor
+            "SELECT rowid, COALESCE(kept_from, path), platform_id, rom FROM media WHERE origin = 'donor'")
+            if path.replace("\\", "/").casefold().startswith(start) and (only is None or tuple(place) == only)]
         return fields, media
 
     def donor_media_to_keep(self) -> list[str]:
@@ -1538,11 +1542,22 @@ class Collection:
         fields, media = self._donor_rows(name, folder)
         return len(fields), len(media)
 
-    def discard_enrichment(self, name: str, folder: str) -> tuple[int, int]:
+    def donor_games(self, name: str, folder: str) -> list[tuple[str, str]]:
+        """The games, (folder, rom), that have fields or media from the donor."""
+        fields, media = self._donor_rows(name, folder)
+        games = {(platform_id, rom) for _rowid, platform_id, rom, *_rest in fields}
+        for rowid in media:
+            games.add(self._db.execute("SELECT platform_id, rom FROM media WHERE rowid = ?", (rowid,)).fetchone())
+        folders = dict(self._db.execute("SELECT id, folder FROM platforms"))
+        return sorted((folders[platform_id], rom) for platform_id, rom in games)
+
+    def discard_enrichment(self, name: str, folder: str, game: tuple[str, str] | None = None) -> tuple[int, int]:
         from workbench_gamelist import title_of
 
-        fields, media = self._donor_rows(name, folder)
+        fields, media = self._donor_rows(name, folder, game)
         with self._db:
+            self._db.executemany("UPDATE platforms SET summary_key = NULL WHERE id = "
+                                 "(SELECT platform_id FROM media WHERE rowid = ?)", [(rowid,) for rowid in media])
             for rowid, platform_id, rom, donor, columns in fields:
                 row = self._db.execute("SELECT created, extra_json, edited_json FROM game_info WHERE rowid = ?",
                                        (rowid,)).fetchone()

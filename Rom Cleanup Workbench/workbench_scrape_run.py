@@ -13,7 +13,8 @@
 # If not, see <https://www.gnu.org/licenses/>.
 
 """A run over many games with ScreenScraper (Merkliste 163, docs/screenscraper-plan.md): the account, what the user
-wants filled, which games lack something, the run itself and its report. Nothing here draws anything.
+wants filled, which games lack something, the run itself and its report; the search for one game by its name, and
+taking back everything that came from there. Nothing here draws anything.
 
 The user's password lies encrypted in a file of its own in the settings folder (Windows: only this user can read
 it; elsewhere the file is readable for the user alone), never in the game repository. The program's own
@@ -22,19 +23,21 @@ credentials come with the packages; they are not in the source.
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from rom_cleanup_workbench import parse_tag_groups
 from translations import LANGUAGES, current_language, tr
 from workbench_enrich import DONOR, is_arcade_folder
-from workbench_scrape import DEFAULT_WANTED, FIELDS, MEDIA, SOURCE, fill, find, kept, missing, region_codes, \
-    system_number, translate
+from workbench_scrape import DEFAULT_WANTED, FIELDS, MEDIA, SOURCE, Gift, fill, find, kept, media_folder, missing, \
+    region_codes, system_number, translate
 from workbench_screenscraper import BAD_ANSWER, BAD_REQUEST, OFFLINE, Answer, AnswerStore, Client, Limits, Login, \
     ScreenScraperError, Stopped
 from workbench_state import _load_settings, _save_settings
@@ -541,3 +544,172 @@ def _mark_no_game(collection, job: Job, answer: Answer) -> bool:
         collection.enrich(job.folder, job.rom, {"name": name}, None, [], f"{SOURCE}/{job.system}/{answer.game}", DONOR,
                           before)
     return True
+
+
+# One game, searched by its name ------------------------------------------------------------------------
+
+@dataclass
+class OneGame:
+    """A game the user looks for by name, because its file is not known there or was taken for another game."""
+
+    root: Path
+    folder: str
+    rom: str
+    system: int | None  # None: ScreenScraper has no such system
+    info: dict | None  # as the database has it
+    own: dict | None  # the same without what came from ScreenScraper
+    taken: set  # the games there it has something from, (system, game)
+    wanted: frozenset
+    languages: list
+    config: object
+
+    def base(self, game: int) -> dict | None:
+        """What counts as there already if this game is picked: another one replaces what came before."""
+        return self.info if self.taken <= {(self.system, game)} else self.own
+
+    @property
+    def gaps(self) -> list[str]:
+        return missing(self.own, self.wanted)
+
+
+@dataclass
+class Hit:
+    """A game of ScreenScraper's answer to a name."""
+
+    game: int
+    name: str
+    year: str
+    publisher: str
+    players: str
+    data: dict
+    gift: Gift  # what it would fill
+    replaces: bool  # what the game already has from ScreenScraper goes
+    about: str = ""  # its description, to recognise it
+
+
+def one_game(root: Path, folder: str, rom: str, wanted, languages: list[str], config) -> OneGame:
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        known = collection.game_info(folder)
+        info = known.get(rom) or next((values for name, values in known.items() if name.casefold() == rom.casefold()),
+                                      None)
+        system = system_number(folder, collection.assigned_system(folder))
+        own, taken = _without_screenscraper(info, media_folder(collection))
+        own_config = _own_config(collection, folder, config)
+    return OneGame(Path(root), folder, info["rom"] if info else rom, system, info, own, taken, frozenset(wanted),
+                   languages, own_config)
+
+
+def _without_screenscraper(info: dict | None, place: Path) -> tuple[dict | None, set]:
+    """(a game's information as if it had never got anything from there, the games it got something from)."""
+    if info is None:
+        return None, set()
+    own, taken = dict(info, media={}), set()
+    for column, source in info["donor"].items():
+        found = re.fullmatch(rf"{SOURCE}/(\d+)/(\d+)", str(source))
+        if found:
+            taken.add((int(found[1]), int(found[2])))
+            if column not in info["edited"]:
+                own[column] = info["before"].get(column)
+    start = place.as_posix().casefold() + "/"
+    for category, paths in info["media"].items():
+        for path in paths:
+            if path.casefold().startswith(start):
+                found = re.match(r"(\d+)/(\d+)-", path[len(start):])
+                if found:
+                    taken.add((int(found[1]), int(found[2])))
+            else:
+                own["media"].setdefault(category, []).append(path)
+    return own, taken
+
+
+_LIST_NUMBER = re.compile(r"^(?:0\d+|\d{3})\.?[\s_-]+")
+
+
+def search_text(one: OneGame) -> str:
+    """What to search for first: the file's title, without a list number ("011 Mario Bros")."""
+    from workbench_gamelist import title_of
+
+    title = title_of(one.rom)
+    return title if is_arcade_folder(one.folder) else _LIST_NUMBER.sub("", title).strip() or title
+
+
+def search_games(client: Client, one: OneGame, text: str) -> list[Hit]:
+    """The games of the system whose name fits, the likeliest first; one request. Files that are no game, which
+    ScreenScraper lists too, are left out."""
+    hits = []
+    regions = region_codes(PurePosixPath(one.rom).name, one.config)
+    for data in client.search(text.strip(), one.system):
+        names = {entry.get("region"): str(entry["text"]) for entry in data.get("noms") or []
+                 if isinstance(entry, dict) and entry.get("text")}
+        name = next((names[region] for region in [*regions, "ss"] if region in names), next(iter(names.values()), ""))
+        if str(data.get("notgame")).casefold() == "true" or not name or name.startswith(NO_GAME):
+            continue
+        game = int(data["id"])
+        facts = translate(data, list(FIELDS), one.languages, regions).values
+        base = one.base(game)
+        hits.append(Hit(game, html.unescape(name), (facts.get("release_date") or "")[:4], facts.get("publisher") or "",
+                        facts.get("players") or "", data,
+                        translate(data, missing(base, one.wanted), one.languages, regions), base is not one.info,
+                        facts.get("description") or ""))
+    return hits
+
+
+def take_hit(client: Client, one: OneGame, hit: Hit) -> Gift:
+    """Fills the game from the one picked; what it had from another game there goes. The choice is kept as the
+    answer for the file, so that a later run does not ask again."""
+    from workbench_db import Collection
+
+    with Collection(one.root) as collection:
+        answer = Answer(hit.game, {key: value for key, value in hit.data.items() if key not in ("roms", "notgame")},
+                        True, datetime.now())
+
+        def forget() -> None:
+            if hit.replaces:
+                collection.discard_enrichment(SOURCE, str(media_folder(collection)), (one.folder, one.rom))
+
+        gift = fill(client, collection, one.folder, one.rom, answer, one.system, one.config, one.languages, one.wanted,
+                    one.base(hit.game), forget)
+        if gift.values or gift.media:
+            _keep_choice(collection, one, answer)
+    return gift
+
+
+def _keep_choice(collection, one: OneGame, answer: Answer) -> None:
+    """Only with a checksum that is known already: reading a large file would take long."""
+    store = AnswerStore(collection)
+    item = next((item for item in collection.load_facts(one.folder) or []
+                 if item.name.casefold() == one.rom.casefold()), None)
+    if item is None:
+        return
+    single = len(item.members or ()) == 1 and not is_arcade_folder(one.folder)
+    sha256 = item.members[0].sha256 if single else None
+    sha256 = sha256 or item.sha256 or store.file_checksum(one.folder, item.name, item.size, item.mtime_ns)
+    if sha256:
+        store.save_answer(sha256, one.system, answer)
+
+
+# Taking everything back ---------------------------------------------------------------------------------
+
+def scraped_games(root: Path) -> list[tuple[str, str]]:
+    """The games, (folder, rom), that have something from ScreenScraper."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        return collection.donor_games(SOURCE, str(media_folder(collection)))
+
+
+def discard_scraped(root: Path) -> None:
+    """Takes back all information and media from ScreenScraper, also "no game". The answers stay: filling the gaps
+    again only loads the media anew."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        place = media_folder(collection)
+        collection.discard_enrichment(SOURCE, str(place))
+    for folder in [*(place.iterdir() if place.is_dir() else ()), place]:
+        try:
+            folder.rmdir()  # only an empty one
+        except OSError:
+            pass
