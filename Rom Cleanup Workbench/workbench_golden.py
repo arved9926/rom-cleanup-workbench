@@ -1667,6 +1667,7 @@ class GoldenPage:
     folder: Path | None  # its (first) folder in the golden copy, for o; None if there is none
     games: list = field(default_factory=list)  # GoldenGame, by name
     selection: object = None  # of the chosen profile; None: the whole golden copy
+    platform: str | None = None  # the folder of the collection
 
 
 def _read_entries(gamelist: Path) -> dict | None:
@@ -1773,7 +1774,7 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
             game.edited = set(edited.get(source_folder, {}).get(game.source_rom, set()))
             games.append(game)
     subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)
-    return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"), selection)
+    return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"), selection, platform)
 
 
 def lock_game(root: Path, game: GoldenGame, locked: bool) -> bool:
@@ -1923,43 +1924,12 @@ def edit_golden_game(root: Path, game: GoldenGame, form: dict) -> list[str]:
     return changed
 
 
-def golden_game_blocks(game: GoldenGame, golden: Path | None = None) -> tuple[str, str, list]:
-    """(title, file, blocks) of the view of a game of the golden copy (Enter on its row): its file and where it
-    came from, what its gamelist.xml says, its media."""
-    from translations import tr
-    from workbench_state import format_kb
-    from workbench_view import FIELD_LABELS, _value
+def golden_game_blocks(game: GoldenGame, golden: Path | None = None, wanted=(), versions=None) -> tuple[str, str, list]:
+    """(title, file, blocks) of the view of a game of the golden copy (Enter on its row)."""
+    from workbench_gameview import golden_game_view
 
-    blocks: list = [("heading", tr("golden.game.section_file"))]
-    where = golden / game.folder / game.file if golden is not None else PurePosixPath(game.folder) / game.file
-    blocks.append(("field", tr("golden.game.file"), str(where)))
-    blocks.append(("field", tr("golden.game.source"), game.source))
-    blocks.append(("field", tr("golden.view.size"), format_kb(game.size)))
-    if game.reason:
-        blocks.append(("note", tr(f"profile.reason.{game.reason}")))
-    if game.locked and game.reason != "locked":
-        blocks.append(("note", tr("golden.game.locked")))
-    if game.choice is not None and game.choice.by_hand and not game.reason:
-        blocks.append(("note", tr("profile.reason.hand_in")))
-    blocks.append(("heading", tr("game.section.info")))
-    shown = False
-    for column, label in FIELD_LABELS:
-        value = _value(column, game.info.get(column))
-        if value is not None:
-            blocks.append(("field", tr(label), value + ("  ✎" if column in game.edited else "")))
-            shown = True
-    if not shown:
-        blocks.append(("note", tr("golden.game.no_entry")))
-    if game.edited:
-        blocks.append(("note", tr("golden.game.edited_note")))
-    blocks.append(("note", tr("game.edit_hint")))  # as in a platform's game view (Merkliste 145)
-    blocks.append(("heading", tr("game.section.media")))
-    if not game.media:
-        blocks.append(("note", tr("game.no_media")))
-    for category in sorted(game.media):
-        for path in game.media[category]:
-            blocks.append(("field", category, path))
-    return game.name, game.file, blocks
+    view = golden_game_view(game, golden, wanted, versions)
+    return view.title, view.file, view.blocks
 
 
 def open_in_file_manager(folder: Path) -> str | None:

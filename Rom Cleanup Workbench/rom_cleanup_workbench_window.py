@@ -1216,6 +1216,8 @@ class GoldenGamesPanel:
         self.page = page
         self.folder = page.folder  # for o
         self.golden = golden
+        self.platform = getattr(page, "platform", None)
+        self.versions = None  # the platform's files in the collection, once a game's view asked for them
         self.games = {f"{game.folder}/{game.file}": game for game in page.games}
         self.sort_column, self.sort_descending = "name", False
         self.changed = False  # a game was locked or freed: the profile's figures are counted again
@@ -1597,28 +1599,20 @@ class ProfileForm:
 
 
 class InfoPanel:
-    """The game view (i) or the gamelist report (g) in place of the list: blocks of workbench_view."""
+    """The gamelist report (g) in place of the list: blocks of workbench_view."""
 
     def __init__(self, window: "ReviewWindow", kind: str, title: str, subtitle: str, blocks: list):
         self.window = window
-        self.kind = kind  # "game", "report" or "golden_game" (a game of the golden copy, Enter on its page)
-        self.folder = None  # golden_game: its platform's folder in the golden copy, for o
-        self.back = None  # golden_game: the golden copy's page of its platform, shown again when it closes
+        self.kind = kind  # "report"
         self.blocks = blocks
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         heading = ttk.Frame(frame)
         heading.pack(fill="x", pady=(0, 8))
-        accent = _CHANGED_TEXT if kind in ("golden", "golden_game") else _KEEP_TEXT  # the golden copy in yellow
+        accent = _KEEP_TEXT
         ttk.Label(heading, text=title, font=window.bold_font, foreground=accent).pack(side="left")
         if subtitle:
             ttk.Label(heading, text=subtitle, foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
-        ttk.Label(heading, text=tr({"game": "game.close_hint", "golden": "golden.view.close_hint",
-                                    "golden_game": "golden.game.close_hint"}.get(
-                  kind, "report.close_hint")),
-                  foreground=_LIGHT_GRAY).pack(side="right")
-        if kind in ("game", "golden_game"):  # a game ScreenScraper does not find by its file (Merkliste 163)
-            self.search_button = ttk.Button(frame, text=tr("scrape.search.button"), command=window.search_game)
-            self.search_button.pack(side="bottom", anchor="w", pady=(8, 0))
+        ttk.Label(heading, text=tr("report.close_hint"), foreground=_LIGHT_GRAY).pack(side="right")
         body = ttk.Frame(frame)
         body.pack(fill="both", expand=True)
         text = self.text = tk.Text(body, wrap="word", background=_BLACK, foreground=_WHITE, borderwidth=0,
@@ -1649,6 +1643,324 @@ class InfoPanel:
 
     def plain_text(self) -> str:
         return self.text.get("1.0", "end").strip()
+
+
+class GamePanel:
+    """One game (Enter), of the list or of the golden copy (Merkliste 165): left the chosen medium and below it a
+    tile for each, right what is known, what is missing and the files; below that the buttons."""
+
+    _GAP = 10
+
+    def __init__(self, window: "ReviewWindow", kind: str, view, folder: Path | None = None):
+        self.window = window
+        self.kind = kind  # "game", or "golden_game": in the golden copy's yellow
+        self.folder = folder  # for o
+        self.back = None  # golden_game: the golden copy's page of its platform, shown again when it closes
+        self.game = None  # golden_game: the game
+        self.view = view
+        self.chosen: int | None = None
+        self.photos: dict = {}  # (path, width, height) -> the picture, or None if it cannot be shown
+        self._asked: set = set()
+        self._round = 0  # another game or another size: pictures still being read for the last one are dropped
+        self._job = None
+        self._width = 0
+        self.accent = _CHANGED_TEXT if kind == "golden_game" else _KEEP_TEXT
+        font = self.font = tkfont.nametofont("TkDefaultFont")
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        ttk.Label(frame, text=tr("game.view.hint"), foreground=_LINE_COLOR).pack(anchor="e", pady=(0, 8))
+        footer = ttk.Frame(frame)
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(footer, text=tr("profile.edit"), command=window._edit_key).pack(side="left")
+        self.search_button = ttk.Button(footer, text=tr("scrape.search.button"), command=window.search_game)
+        self.search_button.pack(side="left", padx=8)
+        ttk.Button(footer, text=tr("game.view.folder"), command=window._open_golden_folder).pack(side="left")
+        self.next_button = ttk.Button(footer, text=tr("game.view.next"), command=lambda: window.page_game(1))
+        self.next_button.pack(side="right")
+        self.previous_button = ttk.Button(footer, text=tr("game.view.previous"), command=lambda: window.page_game(-1))
+        self.previous_button.pack(side="right", padx=8)
+        self.place = ttk.Label(footer, foreground=_LINE_COLOR)
+        self.place.pack(side="right", padx=8)
+        body = ttk.Frame(frame)
+        body.pack(fill="both", expand=True)
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=2, uniform="game")
+        body.columnconfigure(1, weight=3, uniform="game")
+        canvas = self.canvas = tk.Canvas(body, background=_BLACK, borderwidth=0, highlightthickness=0, width=10,
+                                         height=10)
+        canvas.grid(row=0, column=0, sticky="nsew", padx=(0, 20))
+        text = self.text = tk.Text(body, wrap="word", background=_BLACK, foreground=_WHITE, borderwidth=0, width=10,
+                                   height=10, highlightthickness=0, padx=8, pady=0, cursor="arrow", font=font)
+        text.grid(row=0, column=1, sticky="nsew")
+        scrollbar = ttk.Scrollbar(body, orient="vertical", command=text.yview)
+        scrollbar.grid(row=0, column=2, sticky="ns")
+        text.configure(yscrollcommand=scrollbar.set)
+        self.title_font = tkfont.Font(**font.actual())
+        text.tag_configure("title", font=self.title_font, foreground=self.accent, spacing3=2)
+        text.tag_configure("stars", foreground=_CHANGED_TEXT, spacing1=6)
+        text.tag_configure("first", spacing1=12)
+        text.tag_configure("heading", font=window.bold_font, foreground=self.accent, spacing1=18, spacing3=4)
+        text.tag_configure("label", font=window.bold_font)
+        text.tag_configure("note", foreground=_LINE_COLOR)
+        text.tag_configure("keep", foreground=_KEEP_TEXT)
+        text.tag_configure("marked", foreground=_MARKED_TEXT)
+        text.tag_configure("value", lmargin1=0, lmargin2=24)
+        text.bindtags((str(text), "Text", str(window.root), "all"))
+        for widget in (text, canvas):
+            window.bind_zoom(widget)
+            for key, action in (("Left", lambda: self.step(-1)), ("Right", lambda: self.step(1)),
+                                ("Prior", lambda: window.page_game(-1)), ("Next", lambda: window.page_game(1)),
+                                ("Up", lambda: text.yview_scroll(-2, "units")),
+                                ("Down", lambda: text.yview_scroll(2, "units")),
+                                ("Home", lambda: text.yview_moveto(0)), ("End", lambda: text.yview_moveto(1))):
+                widget.bind(f"<{key}>", lambda _event, action=action: action() or "break")
+        canvas.bind("<Button-1>", self._clicked)
+        canvas.bind("<Double-Button-1>", lambda event: self._clicked(event) and self.open_medium() or "break")
+        canvas.bind("<Configure>", lambda _event: self._later())
+        text.bind("<Configure>", lambda _event: self._later())
+        frame.bind("<Destroy>", lambda event: self._gone() if event.widget is frame else None)
+        self.show(view)
+
+    def show(self, view, place: str = "") -> None:
+        """Another game, or the same one with more known about it. The medium stays the same kind, so that all
+        screenshots can be looked through."""
+        from workbench_gameview import Tile
+
+        before = self.view.tiles[self.chosen] if self.chosen is not None else Tile("", "")
+        same = view.title == self.view.title and view.file == self.view.file
+        self.view = view
+        self.chosen = next((index for index, tile in enumerate(view.tiles)
+                            if tile.category == before.category and tile.path is not None), None)
+        if self.chosen is None:
+            self.chosen = view.first_tile()
+        self.place.configure(text=place or self.place.cget("text"))
+        self._round += 1
+        self._asked.clear()
+        if not same:
+            self.photos.clear()
+        self._write(top=not same)
+        self._draw()
+
+    def _gone(self) -> None:
+        self._round += 1
+        if self._job is not None:
+            self.window.root.after_cancel(self._job)
+            self._job = None
+
+    def _later(self) -> None:
+        """The window changes its size: drawn anew once it rests."""
+        if self._job is not None:
+            self.window.root.after_cancel(self._job)
+        self._job = self.window.root.after(60, self._fit)
+
+    def _fit(self) -> None:
+        self._job = None
+        if self.text.winfo_width() != self._width:
+            self._write(top=False)
+        self._round += 1
+        self._asked.clear()
+        self._draw()
+
+    # The text ---------------------------------------------------------------------------------
+
+    def _write(self, top: bool) -> None:
+        text, view, font = self.text, self.view, self.font
+        self.title_font.configure(family=font.actual("family"), size=round(abs(font.actual("size")) * 1.5),
+                                  weight="bold")
+        self._width = text.winfo_width()
+        at = text.yview()[0]
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+
+        def mark(column: str) -> str:
+            return f"  {view.marks[column]}" if column in view.marks else ""
+
+        text.insert("end", view.title + mark("name") + "\n", "title")
+        text.insert("end", f"{view.file}   {view.size}".rstrip() + "\n", "note")
+        if view.rating is not None:
+            stars = min(5, max(0, round(view.rating * 5)))
+            text.insert("end", "★" * stars + "☆" * (5 - stars), "stars")
+            text.insert("end", f"  {view.rating * 5:g} / 5{mark('rating')}\n")
+        blocks = view.blocks[1:]  # without its first heading: the title stands there
+        drawn = {tr("game.field.name"), tr("game.field.rating")}
+        facts = []
+        while blocks and blocks[0][0] in ("field", "note"):
+            block = blocks.pop(0)
+            if block == ("note", tr("game.edit_hint")):
+                continue  # there is a button for it
+            if block[0] == "note":
+                text.insert("end", block[1] + "\n", ("note", "first"))
+            elif block[1] not in drawn:
+                facts.append(block)
+        self._write_facts(facts)
+        for block in blocks:
+            if block[0] == "heading":
+                text.insert("end", block[1].upper() + "\n", "heading")
+            elif block[0] == "field":
+                text.insert("end", block[1] + ": ", ("label", "value"))
+                text.insert("end", block[2] + "\n", "value")
+            else:
+                style = {"+": "keep", "-": "marked"}.get(block[1][:1]) if block[0] == "line" else block[0]
+                text.insert("end", block[1] + "\n", style or ())
+        text.configure(state="disabled")
+        text.yview_moveto(0 if top else at)
+
+    def _write_facts(self, facts: list) -> None:
+        """Two columns of label and value; a value too long for its column gets a line of its own."""
+        text, font, bold = self.text, self.font, self.window.bold_font
+        if not facts:
+            return
+        half = max((self._width - 24) // 2, 200)
+        label = max(bold.measure(name + ":") for _field, name, _value in facts) + 16
+        text.configure(tabs=(label, half, half + label))
+        text.tag_configure("fact", lmargin2=label)
+        column, tags = 0, ("fact", "first")
+        for _field, name, value in facts:
+            long = label + font.measure(value) + 16 > half
+            if column and long:
+                text.insert("end", "\n")
+                column, tags = 0, ("fact",)
+            text.insert("end", ("\t" if column else "") + name + ":", ("label", *tags))
+            text.insert("end", "\t" + value, tags)
+            column = 0 if long else 1 - column
+            if not column:
+                text.insert("end", "\n")
+                tags = ("fact",)
+        if column:
+            text.insert("end", "\n")
+
+    def plain_text(self) -> str:
+        return self.text.get("1.0", "end").strip().replace(":\t", ": ").replace("\t", "\n")
+
+    # The media --------------------------------------------------------------------------------
+
+    def _draw(self) -> None:
+        """The chosen medium large, below it the tiles, four in a row."""
+        canvas, tiles, gap = self.canvas, self.view.tiles, self._GAP
+        canvas.delete("all")
+        width, height = canvas.winfo_width() - 2, canvas.winfo_height() - 2
+        if width < 80 or height < 80:
+            return  # not shown yet
+        line = self.font.metrics("linespace")
+        columns = 4 if len(tiles) <= 12 else 6
+        rows = -(-len(tiles) // columns)
+        wide = (width - (columns - 1) * gap) // columns
+        high = max(24, min(round(wide * 0.7), (height // 2) // rows - line - gap))
+        top = height - rows * (high + line + gap)
+        wishes = []
+        self._boxes = []  # (left, top, right, bottom, index of the tile or None: the large one)
+        chosen = tiles[self.chosen] if self.chosen is not None else None
+        self._boxes.append((0, 0, width, top - gap, None))
+        canvas.create_rectangle(0, 0, width, top - gap, outline=_GRAY, fill="#111111")
+        self._fill(chosen, 0, 0, width, top - gap, True, wishes)
+        for index, tile in enumerate(tiles):
+            left, upper = (index % columns) * (wide + gap), top + (index // columns) * (high + line + gap)
+            self._boxes.append((left, upper, left + wide, upper + high + line, index))
+            there = tile.path is not None
+            canvas.create_rectangle(left, upper, left + wide, upper + high, fill="#111111" if there else _BLACK,
+                                    outline=self.accent if index == self.chosen else _GRAY,
+                                    width=2 if index == self.chosen else 1, dash=() if there else (4, 3))
+            if there:
+                self._fill(tile, left, upper, left + wide, upper + high, False, wishes)
+            elif tile.lacking:
+                self._say(tr("game.medium.lacking"), left, upper, left + wide, upper + high, _LINE_COLOR)
+            label = tile.label
+            while len(label) > 1 and self.font.measure(label) > wide:
+                label = label[:-1]
+            canvas.create_text(left + wide // 2, upper + high + 2, text=label, anchor="n", font=self.font,
+                               fill=_WHITE if there else _LIGHT_GRAY)
+        wishes = [wish for wish in wishes if wish not in self._asked]
+        if wishes:
+            self._asked.update(wishes)
+            self._load(wishes, self._round)
+
+    def _say(self, text: str, left, top, right, bottom, color, font=None) -> None:
+        self.canvas.create_text((left + right) // 2, (top + bottom) // 2, text=text, fill=color, justify="center",
+                                font=font or self.font, width=max(right - left - 8, 1))
+
+    def _fill(self, tile, left, top, right, bottom, large: bool, wishes: list) -> None:
+        """A picture, or what stands for a medium that is none."""
+        if tile is None:
+            self._say(tr("game.medium.no_picture"), left, top, right, bottom, _LINE_COLOR)
+            return
+        if tile.is_picture:
+            key = (tile.path, right - left - 8, bottom - top - 8)
+            if key not in self.photos:
+                wishes.append(key)
+                return
+            if self.photos[key] is not None:
+                self.canvas.create_image((left + right) // 2, (top + bottom) // 2, image=self.photos[key])
+                return
+            sign, words = "?", f"{tile.path.name}\n{tr('game.medium.not_shown')}"
+        else:
+            sign = "▶" if tile.category == "video" else tile.path.suffix.removeprefix(".").upper() or "?"
+            words = f"{tile.path.name}\n{tr('game.medium.opens')}"
+        if not large:
+            self._say(sign, left, top, right, bottom, _WHITE, self.title_font)
+            return
+        line = self.font.metrics("linespace")
+        self._say(sign, left, top, right, bottom - 4 * line, self.accent, self.title_font)
+        self._say(words, left, top + 2 * line, right, bottom, _WHITE)
+
+    def _load(self, wishes: list, number: int) -> None:
+        """Reads the pictures in the background, the large one first: on a NAS that takes its time."""
+        from workbench_gameview import load_picture
+
+        def work(hand_over) -> None:
+            for key in wishes:
+                if number != self._round:
+                    return
+                hand_over((key, load_picture(*key)))
+
+        self.window._aside(work, lambda answer: self._loaded(number, *answer))
+
+    def _loaded(self, number: int, key, data: bytes | None) -> None:
+        if number != self._round:
+            return
+        photo = None
+        if data is not None:
+            try:
+                photo = tk.PhotoImage(master=self.window.root, data=data)
+                factor = max(-(-photo.width() // key[1]), -(-photo.height() // key[2]), 1)
+                if factor > 1:  # only without Pillow
+                    photo = photo.subsample(factor)
+            except tk.TclError:
+                photo = None
+        self.photos[key] = photo
+        self._draw()
+
+    def _clicked(self, event) -> bool:
+        """A click chooses a tile; True if there is a medium at that place."""
+        self.text.focus_set()
+        for left, top, right, bottom, index in getattr(self, "_boxes", ()):
+            if left <= event.x <= right and top <= event.y <= bottom:
+                if index is None:
+                    return self.chosen is not None
+                if self.view.tiles[index].path is None:
+                    return False
+                self.choose(index)
+                return True
+        return False
+
+    def choose(self, index: int) -> None:
+        if index != self.chosen:
+            self.chosen = index
+            self._draw()
+
+    def step(self, step: int) -> None:
+        """← and →: the neighbouring medium that is there."""
+        there = [index for index, tile in enumerate(self.view.tiles) if tile.path is not None]
+        if there:
+            at = there.index(self.chosen) if self.chosen in there else 0
+            self.choose(there[max(0, min(len(there) - 1, at + step))])
+
+    def open_medium(self) -> None:
+        from workbench_gameview import open_medium
+
+        if self.chosen is None:
+            self.window.status.set(tr("game.medium.no_picture"))
+            return
+        tile = self.view.tiles[self.chosen]
+        self.window.status.set(open_medium(tile) or tr("golden.view.opened", folder=tile.path.name))
 
 
 class EditPanel:
@@ -3537,6 +3849,8 @@ class ReviewWindow:
         gift = panel.gift
         if view.kind == "golden_game":  # its gamelist.xml gets it at the next F12, the page shows it at once, as with e
             view.game.info.update(gift.values)
+            for category, path in gift.media.items():
+                view.game.media.setdefault(category, []).append(Path(path).as_posix())
             page = view.back
             view.frame.destroy()
             self.info_panel = page
@@ -3722,17 +4036,123 @@ class ReviewWindow:
     def open_golden_game(self, game) -> None:
         """Enter on a game of the golden copy's page: its file, where it came from, what its gamelist.xml says and
         its media, as the game view of a platform; Enter, g or Esc lead back to the games."""
-        from workbench_golden import golden_game_blocks
-
         page = self.info_panel
         if page is None or page.kind != "golden":
             return
-        title, subtitle, blocks = golden_game_blocks(game, page.golden)
-        info = self.info_panel = InfoPanel(self, "golden_game", title, subtitle, blocks)
-        info.folder, info.back, info.game = page.folder, page, game
+        info = self.info_panel = GamePanel(self, "golden_game", self._golden_view(page, game), page.folder)
+        info.back, info.game = page, game
         page.frame.pack_forget()
         info.frame.pack(fill="both", expand=True)
         self._refresh_locks()
+        self._show_place(info)
+        info.text.focus_set()
+        if page.versions is None and page.platform is not None:
+            self._look_for_versions(page)
+
+    def _golden_view(self, page, game):
+        from workbench_gameview import golden_game_view, versions_of
+
+        versions = versions_of(self.collection_root, game, page.versions) if page.versions else None
+        return golden_game_view(game, page.golden, self._wanted(), versions)
+
+    def _wanted(self):
+        """What counts as missing: the choice in the ScreenScraper settings."""
+        from workbench_scrape_run import load_choice
+
+        return load_choice(self.settings_path)[0]
+
+    def _look_for_versions(self, page) -> None:
+        """The other files of the platform's games in the collection, once per page, in the background; the game's
+        view shows them as soon as they are there."""
+        from workbench_gameview import versions_by_file
+
+        root, platform, loader = self.collection_root, page.platform, self.config_loader
+        page.versions = {}
+
+        def work(hand_over) -> None:
+            try:
+                hand_over(versions_by_file(root, platform, loader()))
+            except (OSError, ValueError):  # the view does without them
+                hand_over({})
+
+        def found(versions) -> None:
+            page.versions = versions
+            view = self.info_panel
+            if versions and view is not None and view.kind == "golden_game" and view.back is page:
+                view.show(self._golden_view(page, view.game))
+
+        self._aside(work, found)
+
+    def _aside(self, work, take) -> None:
+        """Runs work(hand_over) in a thread while the window goes on as usual; take gets in the main thread what
+        was handed over. For what may come a little later: pictures, the versions of a game."""
+        answers = queue.Queue()
+        gc.disable()  # as for the analysis: Tk objects must not be collected in the worker thread
+        worker = threading.Thread(target=work, args=(answers.put,), daemon=True)
+        self._workers.append(worker)
+        worker.start()
+
+        def poll() -> None:
+            running = worker.is_alive()
+            while not answers.empty():
+                take(answers.get())
+            if running:
+                self.root.after(20, poll)
+            else:
+                self._enable_gc_when_idle()
+
+        self.root.after(5, poll)
+
+    def _games_in_order(self) -> tuple[list, int]:
+        """(the games of the page or list behind the game's view, the place of the one shown)."""
+        page = getattr(self.info_panel, "back", None)
+        if page is not None:
+            chosen = page.tree.selection()
+            return page.order, page.order.index(chosen[0]) if chosen and chosen[0] in page.order else -1
+        games = [row for row in self.tree.get_children() if not self._is_separator(row)]
+        row = self.tree.focus()
+        while row and self.tree.parent(row):
+            row = self.tree.parent(row)
+        return games, games.index(row) if row in games else -1
+
+    def _show_place(self, panel) -> None:
+        games, at = self._games_in_order()
+        panel.place.configure(text=f"{at + 1} / {len(games)}" if at >= 0 else "")
+        panel.previous_button.state(["!disabled"] if at > 0 else ["disabled"])
+        panel.next_button.state(["!disabled"] if 0 <= at < len(games) - 1 else ["disabled"])
+
+    def page_game(self, step: int) -> None:
+        """Page Up and Page Down in a game's view: the previous or next game, in the order and with the filter of
+        the list behind it."""
+        panel = self.info_panel
+        if not isinstance(panel, GamePanel) or self._questions or self.keys_panel is not None:
+            return
+        games, at = self._games_in_order()
+        if not 0 <= at + step < len(games):
+            self.status.set(tr("game.view.no_more"))
+            return
+        self.status.set("")
+        if panel.kind == "golden_game":
+            page, item = panel.back, games[at + step]
+            page.tree.selection_set(item)
+            page.tree.focus(item)
+            page.tree.see(item)
+            panel.game = page.games[item]
+            panel.show(self._golden_view(page, panel.game))
+        else:
+            self._select_neighbor(step)
+            highlighted = self._highlighted()
+            if highlighted is None:
+                return
+            panel.folder = highlighted[1].path.parent
+            panel.show(self._list_view(highlighted))
+        self._show_place(panel)
+
+    def _list_view(self, highlighted):
+        from workbench_gameview import game_view
+
+        return game_view(*highlighted, self._game_info, lambda entry: format_kb(entry.size()), self.directory,
+                         self._wanted())
 
     def _open_golden_folder(self) -> None:
         """o in the view of the golden copy: its folder in Explorer."""
@@ -3741,7 +4161,7 @@ class ReviewWindow:
         if self.edit_panel is not None:
             return
         info = self.info_panel
-        if info is not None and info.kind in ("golden", "golden_game"):
+        if info is not None and info.kind in ("golden", "golden_game", "game"):
             folder = info.folder
         elif self.golden_panel is not None and info is None:
             row = self.golden_panel.selected()
@@ -3883,11 +4303,11 @@ class ReviewWindow:
         self._toggle_info("game")
 
     def _enter_key(self) -> None:
-        """Enter in the list opens the game view, and in the game view closes it again."""
+        """Enter in the list opens the game view, and in the game view the medium chosen there."""
         if self._questions or self.edit_panel is not None or self.keys_panel is not None:
             return
-        if self.info_panel is not None and self.info_panel.kind in ("game", "golden_game"):
-            self.close_info()
+        if isinstance(self.info_panel, GamePanel):
+            self.info_panel.open_medium()
         elif self.info_panel is not None and self.info_panel.kind == "golden":
             self.info_panel.open()  # the golden copy's page: the game highlighted
         elif self.info_panel is None:
@@ -4024,7 +4444,7 @@ class ReviewWindow:
     def open_info(self, kind: str) -> None:
         """i: everything known about the highlighted game; g: the platform's gamelist report."""
         from workbench_db import gamelist_report
-        from workbench_view import game_blocks, report_blocks
+        from workbench_view import report_blocks
 
         if not self._in_collection():
             self.status.set(tr("game.only_collection"))
@@ -4034,13 +4454,14 @@ class ReviewWindow:
             if highlighted is None:
                 self.status.set(tr("game.no_selection"))
                 return
-            title, subtitle, blocks = game_blocks(*highlighted, self._game_info,
-                                                  lambda entry: format_kb(entry.size()), self.directory)
-        else:
-            report = gamelist_report(self.directory)
-            title, subtitle = tr("report.title", platform=self.directory.name), ""
-            blocks = report_blocks(report)
-        panel = self.info_panel = InfoPanel(self, kind, title, subtitle, blocks)
+            panel = self.info_panel = GamePanel(self, kind, self._list_view(highlighted), highlighted[1].path.parent)
+            self._show_panel(panel.frame)
+            self._show_place(panel)
+            panel.text.focus_set()
+            return
+        report = gamelist_report(self.directory)
+        panel = self.info_panel = InfoPanel(self, kind, tr("report.title", platform=self.directory.name), "",
+                                            report_blocks(report))
         self._show_panel(panel.frame)
 
     def close_info(self) -> None:
@@ -4434,6 +4855,10 @@ class ReviewWindow:
         """Jumps to the neighboring game and selects its first file, so that x and k work at once."""
         if self._list_locked():
             return None  # Tab moves between the fields of the settings as usual.
+        self._select_neighbor(step)
+        return "break"
+
+    def _select_neighbor(self, step: int) -> None:
         game = self.tree.focus()
         while game and self.tree.parent(game):
             game = self.tree.parent(game)
@@ -4455,7 +4880,6 @@ class ReviewWindow:
             if rows:
                 self.tree.see(rows[-1])
             self.tree.see(target)
-        return "break"
 
     def _drop_separators_from_selection(self) -> None:
         selection = self.tree.selection()

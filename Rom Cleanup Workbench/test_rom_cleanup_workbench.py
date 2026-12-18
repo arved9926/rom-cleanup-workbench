@@ -1788,6 +1788,8 @@ class OverviewWindowBase(CollectionDatabaseBase):
         def close():
             with contextlib.suppress(tkinter.TclError):
                 window.root.destroy()
+            for worker in list(window._workers):  # a picture or the versions of a game still being read
+                worker.join(10)
 
         self.addCleanup(close)
         window.root.withdraw()
@@ -9591,7 +9593,10 @@ class EnterAndF12Tests(GameViewWindowTests):
         with mock.patch.object(window, "confirm_delete") as cleanup:
             window._enter_key()
             self.assertEqual(window.info_panel.kind, "game")
-            window._enter_key()
+            with mock.patch.object(window.info_panel, "open_medium") as opened:
+                window._enter_key()  # the medium, no longer back to the list (Merkliste 165)
+            opened.assert_called_once_with()
+            window._on_escape()
             self.assertIsNone(window.info_panel)
             cleanup.assert_not_called()
         self.assertTrue(window.root.bind("<F12>"))  # Tk names no method here; key events need focus
@@ -13676,7 +13681,7 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertEqual(window.info_panel.kind, "golden_game")
         self.assertEqual(str(window.info_panel.text.tag_cget("heading", "foreground")), "#e3b341")  # yellow
         self.assertIn("./Media/Title (USA)-image.png", window.info_panel.plain_text())
-        window._enter_key()  # back to the games
+        window._on_escape()  # back to the games
         self.assertIs(window.info_panel, page)
         self.assertTrue(page.frame.winfo_manager())
         with mock.patch.object(workbench_golden, "open_in_file_manager", return_value=None) as opened:

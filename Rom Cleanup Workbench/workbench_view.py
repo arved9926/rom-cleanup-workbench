@@ -15,7 +15,7 @@
 """What the game view (i) and the gamelist report (g) show, the same in the window and the terminal.
 
 Both are a list of blocks; each user interface draws them in its own way:
-("heading", text), ("field", label, value), ("line", text), ("note", text).
+("heading", text), ("field", label, value), ("line", text), ("note", text), ("text", a paragraph).
 """
 from __future__ import annotations
 
@@ -83,61 +83,16 @@ def shown_name(entry, directory=None) -> str:
     return name
 
 
-def game_blocks(result, entry, info_by_rom: dict, size_text, directory=None) -> tuple[str, str, list]:
+def game_blocks(result, entry, info_by_rom: dict, size_text, directory=None, wanted=()) -> tuple[str, str, list]:
     """(title, file name, blocks) of the game view for a file of the list.
 
     result: the game (its files to keep and to delete); entry: the highlighted file;
     info_by_rom: what the database knows (workbench_db.game_info); size_text(entry): its size as shown.
     """
-    name = entry.path.name
-    info = info_of(info_by_rom, entry.path)
-    title = (info or {}).get("name") or result.title
-    blocks: list = [("heading", tr("game.section.files"))]
-    for sign, key, entries in (("+", "game.keep", result.keep), ("-", "game.marked", result.marked)):
-        for item in entries:
-            mark = "  ◀" if item is entry else ""
-            blocks.append(("line", f"{sign} {shown_name(item, directory)}   {size_text(item)}   {tr(key)}{mark}"))
-    once, donor = golden_twins(result, entry, info_by_rom)
-    if once is not None:
-        blocks.append(("note", tr("game.golden_once", name=shown_name(once, directory))))
-    blocks.append(("heading", tr("game.section.info")))
-    if donor is not None:
-        blocks.append(("note", tr("game.golden_info_from", origin=_origin(donor.path.parent))))
-    if info is None:
-        blocks.append(("note", tr("game.no_info")))
-    elif info.get("kind") == "no_game":
-        blocks.append(("note", tr("game.no_game")))
-    else:
-        if info.get("created"):
-            blocks.append(("note", tr("game.empty_entry")))
-        edited = info.get("edited") or set()
-        donor = info.get("donor") or {}
-        for column, label in FIELD_LABELS:
-            value = _value(column, info.get(column))
-            if value is not None and not (info.get("created") and column == "name"):
-                mark = "  ✎" if column in edited else "  ⇐" if column in donor else ""
-                blocks.append(("field", tr(label), value + mark))
-        if edited:
-            blocks.append(("note", tr("game.edited_note")))
-        if donor:
-            blocks.append(("note", tr("game.donor_note", sources=", ".join(sorted(set(donor.values()))))))
-        blocks.append(("note", tr("game.edit_hint")))
-    extra = (info or {}).get("extra") or []
-    if extra:
-        blocks.append(("heading", tr("game.section.extra")))
-        from workbench_genres import describe
+    from workbench_gameview import game_view
 
-        for tag, text, _attributes in extra:
-            value = " ".join(str(text).split())
-            blocks.append(("field", tag, describe(value) if tag == "genreid" else value))
-    blocks.append(("heading", tr("game.section.media")))
-    media = (info or {}).get("media") or {}
-    if not media:
-        blocks.append(("note", tr("game.no_media")))
-    for category in sorted(media):
-        for path in media[category]:
-            blocks.append(("field", category, path))
-    return title, name, blocks
+    view = game_view(result, entry, info_by_rom, size_text, directory, wanted)
+    return view.title, view.file, view.blocks
 
 
 # Merkliste 113: what the golden copy makes of a game's files ---------------------------------------------
