@@ -1699,19 +1699,25 @@ class GamePanel:
         self.accent = _CHANGED_TEXT if kind == "golden_game" else _KEEP_TEXT
         font = self.font = tkfont.nametofont("TkDefaultFont")
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
-        ttk.Label(frame, text=tr("game.view.hint"), foreground=_LINE_COLOR).pack(anchor="e", pady=(0, 8))
-        footer = ttk.Frame(frame)
+        head = ttk.Frame(frame)
+        head.pack(fill="x", pady=(0, 8))
+        self.place = ttk.Label(head, foreground=_LINE_COLOR)
+        self.place.pack(side="left")
+        ttk.Label(head, text=tr("game.view.hint"), foreground=_LINE_COLOR).pack(side="right")
+        footer = _FlowRow(frame)  # what does not fit moves to a further line
         footer.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(footer, text=tr("profile.edit"), command=window._edit_key).pack(side="left")
+        footer.add(ttk.Button(footer, text=tr("profile.edit"), command=window._edit_key))
         self.search_button = ttk.Button(footer, text=tr("scrape.search.button"), command=window.search_game)
-        self.search_button.pack(side="left", padx=8)
-        ttk.Button(footer, text=tr("game.view.folder"), command=window._open_golden_folder).pack(side="left")
-        self.next_button = ttk.Button(footer, text=tr("game.view.next"), command=lambda: window.page_game(1))
-        self.next_button.pack(side="right")
+        footer.add(self.search_button)
+        footer.add(ttk.Button(footer, text=tr("game.view.folder"), command=window._open_golden_folder))
+        self.export_button = None
+        if kind == "golden_game":  # Merkliste 168
+            self.export_button = ttk.Button(footer, command=lambda: self.exclude(not self.game.locked))
+            footer.add(self.export_button)
         self.previous_button = ttk.Button(footer, text=tr("game.view.previous"), command=lambda: window.page_game(-1))
-        self.previous_button.pack(side="right", padx=8)
-        self.place = ttk.Label(footer, foreground=_LINE_COLOR)
-        self.place.pack(side="right", padx=8)
+        footer.add(self.previous_button)
+        self.next_button = ttk.Button(footer, text=tr("game.view.next"), command=lambda: window.page_game(1))
+        footer.add(self.next_button)
         body = ttk.Frame(frame)
         body.pack(fill="both", expand=True)
         body.rowconfigure(0, weight=1)
@@ -1764,6 +1770,8 @@ class GamePanel:
                             if tile.category == before.category and tile.path is not None), None)
         if self.chosen is None:
             self.chosen = view.first_tile()
+        if self.export_button is not None and self.game is not None:
+            self.export_button.configure(text=tr("game.view.allow" if self.game.locked else "game.view.exclude"))
         self.place.configure(text=place or self.place.cget("text"))
         self._round += 1
         self._asked.clear()
@@ -1771,6 +1779,19 @@ class GamePanel:
             self.photos.clear()
         self._write(top=not same)
         self._draw()
+
+    def exclude(self, exclude: bool) -> None:
+        """The button, x and k: no export takes this game of the golden copy, or all may again (Merkliste 168)."""
+        from workbench_golden import exclude_game
+
+        if self.back is None or self.game is None:
+            return
+        changed, text = exclude_game(self.window.collection_root, self.game, exclude)
+        if changed:
+            self.back.changed = True
+            self.back.show()
+            self.show(self.window._golden_view(self.back, self.game))
+        self.window.status.set(text)
 
     def _gone(self) -> None:
         self._round += 1
@@ -2179,20 +2200,16 @@ class OverviewPanel:
         self.buttons = []
         for key, command in (("overview.open", self.open),
                              ("overview.scan", self.show_scan_menu),
-                             ("overview.full", lambda: self.show_scan_menu(full=True)), ("overview.merge", window._merge_key),
+                             ("overview.merge", window._merge_key),
                              ("overview.rename", window._rename_key),
                              ("overview.sources", window._sources_key),
                              ("golden.view_button", window._view_golden),
-                             ("golden.button", window.confirm_delete),
-                             ("export.button", window._export_key)):
+                             ("golden.button", window.confirm_delete)):
             button = ttk.Button(self.controls, text=tr(key), command=command)
             self.controls.add(button)
             self.buttons.append(button)
-        self.golden_button, self.export_button = self.buttons[-2:]
-        self.scan_button, self.deep_button = self.buttons[1:3]
-        for button in (self.scan_button, self.deep_button):  # they open a menu: One, All, Only Outdated
-            button.configure(text=button.cget("text") + " ▾")
-        self.refresh_export()
+        self.golden_button, self.scan_button = self.buttons[-1], self.buttons[1]
+        self.scan_button.configure(text=self.scan_button.cget("text") + " ▾")  # it opens a menu
 
         self.sort_column, self.sort_descending = load_overview_sort(window.settings_path)
         self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
@@ -2506,25 +2523,33 @@ class OverviewPanel:
         self.window.open_platform(folder, rescan=rescan, full=full)
 
     def scan_menu(self, full: bool = False) -> tk.Menu:
-        """What Scan or Deep Scan reads: the highlighted platform, all, or what is outdated (Merkliste 141)."""
+        """What a scan reads: the highlighted platform, all, or what is outdated (Merkliste 141); below that the
+        same for Deep Scan (167). full: only the choices of Deep Scan, for d."""
         if getattr(self, "_scan_menu", None) is not None:
             self._scan_menu.destroy()
-        menu = self._scan_menu = tk.Menu(
-            self.frame, tearoff=False, background=_DARK_GRAY, foreground=_WHITE, activebackground=_SELECTED,
-            activeforeground=_WHITE, disabledforeground=_LIGHT_GRAY, font=tkfont.nametofont("TkDefaultFont"))
-        menu.add_command(label=tr("overview.scan_one"), command=lambda: self.scan(full),
-                         state="normal" if self.selected() is not None else "disabled")
-        menu.add_command(label=tr("overview.scan_all"), command=lambda: self.window.scan_all(full=full))
-        menu.add_command(label=tr("overview.scan_outdated"),
-                         command=lambda: self.window.scan_all(full=full, outdated=True))
+
+        def choices(parent, full: bool) -> tk.Menu:
+            menu = tk.Menu(
+                parent, tearoff=False, background=_DARK_GRAY, foreground=_WHITE, activebackground=_SELECTED,
+                activeforeground=_WHITE, disabledforeground=_LIGHT_GRAY, font=tkfont.nametofont("TkDefaultFont"))
+            menu.add_command(label=tr("overview.scan_one"), command=lambda: self.scan(full),
+                             state="normal" if self.selected() is not None else "disabled")
+            menu.add_command(label=tr("overview.scan_all"), command=lambda: self.window.scan_all(full=full))
+            menu.add_command(label=tr("overview.scan_outdated"),
+                             command=lambda: self.window.scan_all(full=full, outdated=True))
+            return menu
+
+        menu = self._scan_menu = choices(self.frame, full)
+        if not full:
+            menu.add_separator()
+            menu.add_cascade(label=tr("overview.full"), menu=choices(menu, True))
         return menu
 
     def show_scan_menu(self, full: bool = False) -> None:
-        """Scan, Deep Scan and d: the menu below the button."""
+        """Scan, and d for Deep Scan: the menu below the button."""
         if self.window._batch is not None or self.window._busy is not None:
             return
-        button = self.deep_button if full else self.scan_button
-        menu = self.scan_menu(full)
+        button, menu = self.scan_button, self.scan_menu(full)
         try:
             menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
         finally:
@@ -2574,15 +2599,6 @@ class OverviewPanel:
         for widget in self.buttons:
             widget.state(["disabled"] if scanning else ["!disabled"])
         self.controls.show(self.cancel_button, scanning)
-        if not scanning:
-            self.refresh_export()
-
-    def refresh_export(self) -> None:
-        """Export... stays grey until the golden copy has been made: it is what Export copies."""
-        from workbench_golden import golden_built
-
-        if not golden_built(self.window.collection_root):
-            self.export_button.state(["disabled"])
 
 
 def _count(value) -> str:
@@ -3787,10 +3803,14 @@ class ReviewWindow:
 
     def export_profile(self) -> None:
         """b or Export... on the golden copy's page: the profile chosen into Targets/<device>/<profile>; with the
-        whole golden copy the device is asked, as b in the overview does."""
+        whole golden copy the device is asked."""
+        from workbench_golden import golden_built, golden_folder
         from workbench_platforms import BACKENDS
 
         if not self._golden_page_free():
+            return
+        if not golden_built(self.collection_root):
+            self.status.set(tr("export.no_golden", golden=golden_folder(self.collection_root)))
             return
         profile = self.golden_panel.profile
         if profile is not None:
@@ -4067,6 +4087,7 @@ class ReviewWindow:
             return
         info = self.info_panel = GamePanel(self, "golden_game", self._golden_view(page, game), page.folder)
         info.back, info.game = page, game
+        info.show(info.view)  # the button names what it does with this game
         page.frame.pack_forget()
         info.frame.pack(fill="both", expand=True)
         self._refresh_locks()
@@ -4957,7 +4978,15 @@ class ReviewWindow:
             self._restore_selection(rows)
             self._update_status()
 
+    def _golden_game(self) -> bool:
+        """A game of the golden copy is shown: x and k exclude it from every export or allow it again."""
+        return (self.info_panel is not None and self.info_panel.kind == "golden_game" and not self._questions
+                and self._busy is None and self.edit_panel is None and self.keys_panel is None)
+
     def demote_selected(self) -> None:
+        if self._golden_game():
+            self.info_panel.exclude(True)
+            return
         if self._golden_games_page():
             self.info_panel.lock(True)
             return
@@ -4967,6 +4996,9 @@ class ReviewWindow:
         self._move_selected("demote")
 
     def promote_selected(self) -> None:
+        if self._golden_game():
+            self.info_panel.exclude(False)
+            return
         if self._golden_games_page():
             self.info_panel.lock(False)
             return
@@ -5167,8 +5199,6 @@ class ReviewWindow:
                     widget.state(["!disabled"])
             if golden is not None and golden.frame.winfo_exists():
                 golden.set_busy(False)
-            if panel is not None and panel.frame.winfo_exists():
-                panel.refresh_export()
             self._refresh_locks()
             self._enable_gc_when_idle()
             if banner and self.status.get() == banner:
@@ -5357,29 +5387,9 @@ class ReviewWindow:
         self.status.set(message)
 
     def _export_key(self) -> None:
-        """b or Export... in the overview: the target system, then the dry run asks; on the golden copy's page the
-        profile chosen."""
-        from workbench_platforms import BACKENDS
-
-        from workbench_golden import golden_built, golden_folder
-
+        """b on the golden copy's page: exports the profile chosen. Elsewhere nothing is exported (167)."""
         if self._golden_page_free():
             self.export_profile()
-            return
-
-        if not self._overview_keys_work() or self._batch is not None or self._busy is not None:
-            return
-        if not golden_built(self.collection_root):
-            self.status.set(tr("export.no_golden", golden=golden_folder(self.collection_root)))
-            return
-        self._merge_source = None
-        backend = self.ask("question", tr("export.title"), tr("export.choose_backend"),
-                           (*((f"export.backend.{name}", name) for name in BACKENDS), ("settings.cancel", None)),
-                           BACKENDS[0])
-        if backend is None:
-            self.status.set(tr("export.cancelled"))
-            return
-        self.export_to(backend)
 
     def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A

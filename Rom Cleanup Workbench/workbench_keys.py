@@ -56,6 +56,7 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
         search = [] if window else [("s", "scrape.search.button"), ("Enter", "keys.close_game_view")]
         sections = [
             ("keys.section.game", [("e", "keys.edit_game_here"), ("F2", "keys.rename_file"),
+                                   ("x", "keys.exclude_game"), ("k", "keys.allow_game"),
                                    ("#", "keys.number"), *medium, (tr("keys.page_keys"), "keys.other_game"),
                                    ("o", "keys.game_folder"), *search,
                                    ("g", "keys.close_report"), (f"q  {esc}", "keys.back_to_list"),
