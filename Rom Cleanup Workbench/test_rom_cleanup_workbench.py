@@ -9805,10 +9805,6 @@ class GenreIdTests(unittest.TestCase):
     def test_numbers_and_names(self):
         import workbench_genres
 
-        self.assertEqual(workbench_genres.describe("1538"), "1538 – Sports simulation (Sports)")
-        self.assertEqual(workbench_genres.describe(257), "257 – Platform (Action)")
-        self.assertEqual(workbench_genres.describe(0x0600), "1536 – Sports (all)")
-        self.assertEqual(workbench_genres.describe("9999"), "9999")  # unknown: the number alone
         self.assertIsNone(workbench_genres.genre_name("abc"))
 
     def test_every_genre_has_a_name_in_every_language(self):
@@ -9829,7 +9825,38 @@ class GenreIdTests(unittest.TestCase):
         info = {"10yard.zip": {"kind": "game", "name": "10-Yard Fight", "extra": [["genreid", "1538", {}]],
                                "media": {}, "created": False, "edited": set()}}
         _title, _name, blocks = workbench_view.game_blocks(result, entry, info, lambda item: "")
-        self.assertIn(("field", "genreid", "1538 – Sports simulation (Sports)"), blocks)
+        self.assertIn(("field", "Genre", "Sports simulation (Sports)"), blocks)
+        self.assertFalse([block for block in blocks if block[1] == "genreid"])
+
+    def test_the_genre_stands_above_the_description_with_text_and_number(self):
+        import workbench_gameview
+        import workbench_golden
+        from workbench_genres import view_label
+
+        info = {"name": "Mole", "genre": "Maze / Digging", "description": "Long.", "players": "1",
+                "extra": [["genreid", "257", {}]]}
+        game = workbench_golden.GoldenGame("nes", "Mole.nes", "nes", "nes/Mole.nes", 1, info)
+        blocks = workbench_gameview.golden_game_view(game).blocks
+        fields = [block[1] for block in blocks if block[0] == "field"]
+        self.assertEqual(fields[:3], ["Name", "Genre", "Players"])
+        self.assertLess(blocks.index(("field", "Genre", "Maze / Digging · Platform (Action)")),
+                        blocks.index(("text", "Long.")))
+        game.edited = {"genreid"}
+        self.assertIn(("field", "Genre", "Maze / Digging · Platform (Action)  ✎"),
+                      workbench_gameview.golden_game_view(game).blocks)
+        self.assertEqual([view_label("Platform / Run", "257"), view_label("Action", "256"), view_label("", "256"),
+                          view_label("Quiz", "0"), view_label("Quiz", "99999"), view_label(None, "0")],
+                         ["Platform / Run", "Action", "Action", "Quiz", "Quiz", None])
+
+    def test_the_golden_copy_reads_the_genre_number(self):
+        import workbench_golden
+
+        with tempfile.TemporaryDirectory() as folder:
+            gamelist = Path(folder) / "gamelist.xml"
+            gamelist.write_text("<gameList><game><path>./a.nes</path><genreid>1538</genreid></game></gameList>",
+                                encoding="utf-8")
+            info, _media = workbench_golden._read_entries(gamelist)["a.nes"]
+        self.assertEqual(info["extra"], [["genreid", "1538", {}]])
 
 
 GENRE_GAMELIST = """<gameList>
@@ -9890,7 +9917,7 @@ class GenreSortAndEditTests(OverviewWindowBase):
         label = next(label for number, label in zip(panel.genre_numbers, panel.genre_labels) if number == 0x0B00)
         panel.fields["genreid"].set(label)
         window.save_edit()
-        self.assertIn("2816 – Puzzle & logic", window.info_panel.plain_text())
+        self.assertIn("Genre: Puzzle & logic", window.info_panel.plain_text())
         gamelist = self.roms / "nes" / "gamelist.xml"
         gamelist.write_text(GENRE_GAMELIST.replace("<genreid>1538</genreid>", "<genreid>1537</genreid>")
                             + "<!-- -->", encoding="utf-8")
