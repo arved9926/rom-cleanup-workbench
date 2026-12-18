@@ -15951,6 +15951,10 @@ class ExportFolderTests(TargetProfileTests):
     def setUp(self):
         super().setUp()
         self.base = self.roms.parent
+        # bytes here, so that small numbers tell; whole clusters in CardWithClustersTests
+        patcher = mock.patch("workbench_export._cluster_size", return_value=1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def profile(self, **rules):
         import workbench_profiles
@@ -18712,3 +18716,360 @@ class NewGameViewTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertIsNot(app.screen, view)
             self.assertEqual(app._highlighted()[1].path.name, "Only (Japan).nes")
+
+
+class IntegrationFindingsTests(OverviewWindowBase):
+    """Merkliste 173 to 179: what the integration test of 0.50.1 found."""
+
+    def build(self):
+        import workbench_golden
+
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        outcome = workbench_golden.run_golden(plan)
+        self.assertEqual(outcome.errors, [])
+        return plan, outcome
+
+    def golden(self, *parts):
+        return self.repository.folder / "Golden Copy" / Path(*parts)
+
+    def forget(self, path):
+        import workbench_db
+
+        with workbench_db.Collection(self.roms) as collection:
+            collection.drop_golden_file(path)
+
+    # 173: a program killed while it copies
+    def test_a_file_has_its_name_only_once_it_is_whole(self):
+        import workbench_golden
+
+        source, target = self.roms.parent / "source.bin", self.roms.parent / "target.bin"
+        source.write_bytes(b"s" * 100)
+        seen = []
+
+        def cut(_source, part):
+            Path(part).write_bytes(b"s" * 10)
+            seen.append((Path(part).name, target.exists()))
+            raise OSError("disk full")
+
+        with mock.patch("workbench_golden.shutil.copy2", side_effect=cut), self.assertRaises(OSError):
+            workbench_golden.copy_whole(source, target)
+        self.assertEqual(seen, [(".rcw-part", False)])
+        self.assertEqual([path.name for path in self.roms.parent.glob("*") if path.is_file()
+                          and path.name in (".rcw-part", "target.bin")], [])
+        workbench_golden.copy_whole(source, target)
+        self.assertEqual(target.read_bytes(), b"s" * 100)
+        self.assertEqual(target.stat().st_mtime_ns, source.stat().st_mtime_ns)
+
+    def test_a_name_still_held_by_a_virus_scanner_is_tried_again(self):
+        import workbench_golden
+
+        source, target = self.roms.parent / "source.bin", self.roms.parent / "target.bin"
+        source.write_bytes(b"s")
+        real, tries = os.replace, []
+
+        def replace(*paths):
+            tries.append(paths)
+            if len(tries) < 3:
+                raise PermissionError("in use")
+            return real(*paths)
+
+        with mock.patch("workbench_golden.os.replace", side_effect=replace), mock.patch("time.sleep"):
+            workbench_golden.copy_whole(source, target)
+        self.assertEqual(len(tries), 3)
+        self.assertTrue(target.is_file())
+
+    def test_the_next_build_replaces_a_copy_an_earlier_version_left_cut(self):
+        import workbench_golden
+
+        data = bytes(range(1, 200)) * 10
+        for name in ("Cut", "Zeros", "Empty", "Mine", "Longer"):
+            self.write("nes", f"{name} (USA).nes", name.encode() + data)
+            os.utime(self.roms / "nes" / f"{name} (USA).nes", (10 ** 9, 10 ** 9))  # older than what a kill leaves
+        self.build()
+        left = {"Cut": b"Cut" + data[:500], "Zeros": b"Zeros" + data[:500] + bytes(len(data) - 500), "Empty": b"",
+                "Mine": b"my own", "Longer": b"Longer" + data + b"more"}
+        for name, content in left.items():
+            self.golden("nes", f"{name} (USA).nes").write_bytes(content)
+            self.forget(f"nes/{name} (USA).nes")
+        self.golden("nes", ".rcw-part").write_bytes(b"left by a kill")
+        plan, _outcome = self.build()
+        self.assertEqual(sorted(plan.skipped), [("nes/Longer (USA).nes", "foreign"), ("nes/Mine (USA).nes", "foreign")])
+        for name in ("Cut", "Zeros", "Empty"):
+            self.assertEqual(self.golden("nes", f"{name} (USA).nes").read_bytes(), name.encode() + data)
+        self.assertEqual(self.golden("nes", "Mine (USA).nes").read_bytes(), b"my own")
+        self.assertFalse(self.golden("nes", ".rcw-part").exists())
+        self.assertFalse(workbench_golden.golden_plan(self.roms, self.config, scan=True).has_work())
+
+    def test_a_gamelist_written_but_not_noted_is_taken_over(self):
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.build()
+        self.forget("nes/gamelist.xml")
+        self.assertEqual(self.build()[0].skipped, [])
+        self.write("nes", "Other (USA).nes", b"other")
+        self.build()
+        self.assertIn("Other", self.golden("nes", "gamelist.xml").read_text(encoding="utf-8"))
+
+    # 174: numbers that belong to the title
+    def test_a_number_before_a_hyphen_is_a_title(self):
+        config = self.config
+        for name, title in (("10-Yard Fight (USA).nes", "10-Yard Fight"),
+                            ("1943 - The Battle of Midway (USA).nes", "1943 - The Battle of Midway"),
+                            ("007 - NightFire (USA).gba", "007 - NightFire"),
+                            ("007 James Bond (Japan).sg", "007 James Bond"),
+                            ("3-D WorldRunner (USA).nes", "3-D WorldRunner"),
+                            ("720_Degrees.nes", "720_Degrees"), ("10_Yard_Fight.nes", "10_Yard_Fight"),
+                            ("1943 (USA).nes", "1943"), ("057 - Robocop (USA).md", "Robocop"),
+                            ("057-Robocop (USA).md", "Robocop"), ("0075 Title (USA).nes", "Title"),
+                            ("283. Dynamite Bowl (J).nes", "Dynamite Bowl"),
+                            ("283_Dynamite Bowl (J).nes", "Dynamite Bowl"), ("059_Zelda (USA).sfc", "Zelda")):
+            entry = rf.decide_parts(
+                [(Path("x"), [rf.FileFacts(name, 1, 0)])], config)[0]
+            self.assertEqual(entry.title, title, name)
+
+    def test_titles_with_a_number_keep_it_in_the_golden_copy(self):
+        for name in ("10-Yard Fight (USA).nes", "1943 - The Battle of Midway (USA).nes", "057 Robocop (USA).nes"):
+            self.write("nes", name, name.encode())
+        self.build()
+        self.assertEqual(sorted(path.name for path in self.golden("nes").glob("*.nes")),
+                         ["10-Yard Fight (USA).nes", "1943 - The Battle of Midway (USA).nes", "Robocop (USA).nes"])
+
+    def test_a_folder_numbered_through_loses_the_numbers_before_a_hyphen(self):
+        for number in range(1, 21):
+            self.write("nes", f"{number:02d} - Game {number}.nes", str(number).encode())
+        self.build()
+        names = sorted(path.name for path in self.golden("nes").glob("*.nes"))
+        self.assertIn("Game 10.nes", names)
+        self.assertFalse([name for name in names if name[:2].isdigit()])
+
+    # 176: the save of a numbered game
+    def test_a_save_without_the_list_number_stays_with_its_game(self):
+        self.write("nes", "057 1942 (Japan, USA).nes", b"rom")
+        self.write("nes", "1942 (Japan, USA).srm", b"save")
+        self.write("nes", "1942 (Europe).srm", b"other save")
+        self.build()
+        self.assertEqual(sorted(path.name for path in self.golden("nes").iterdir() if path.suffix in (".nes", ".srm")),
+                         ["1942 (Japan, USA).nes", "1942 (Japan, USA).srm"])
+
+    def test_the_save_with_the_number_goes_before_the_one_without(self):
+        self.write("nes", "057 Robocop (USA).nes", b"rom")
+        self.write("nes", "057 Robocop (USA).srm", b"its own")
+        self.write("nes", "Robocop (USA).srm", b"another")
+        self.build()
+        self.assertEqual(self.golden("nes", "Robocop (USA).srm").read_bytes(), b"its own")
+        self.assertFalse(self.golden("nes", "057 Robocop (USA).srm").exists())
+
+    def test_a_save_in_a_folder_numbered_through(self):
+        for number in range(1, 21):
+            self.write("nes", f"{number:03d} Game {number} (USA).nes", str(number).encode())
+        self.write("nes", "Game 5 (USA).srm", b"save")
+        self.build()
+        self.assertEqual(self.golden("nes", "Game 5 (USA).srm").read_bytes(), b"save")
+
+    # 178: the order of what the device sets
+    def test_merging_what_the_device_knows_already_changes_nothing(self):
+        from workbench_export import merge_gamelist
+
+        new = ('<?xml version="1.0" encoding="utf-8"?>\n<gameList>\n  <game>\n    <path>./A.nes</path>\n'
+               "    <favorite>true</favorite>\n    <playcount>3</playcount>\n    <genre>X</genre>\n  </game>\n</gameList>\n")
+        folder = Path("card") / "nes"
+        self.assertEqual(merge_gamelist(new, new, folder, set()), new)
+        played = merge_gamelist(new.replace(">3<", ">4<"), new, folder, set())
+        self.assertIn("<playcount>4</playcount>", played)
+        self.assertLess(played.index("<playcount>"), played.index("<genre>"))
+        self.assertEqual(merge_gamelist(played, new, folder, set()), played)
+
+    # 177: muOS's descriptions
+    def test_descriptions_for_muos_have_the_same_line_ends_everywhere(self):
+        import workbench_export
+
+        self.write("nes", "Title (USA).nes", b"usa")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (USA).nes</path><name>Title</name><desc>One\nTwo</desc></game></gameList>",
+            encoding="utf-8")
+        self.build()
+        outcome = workbench_export.run_export(workbench_export.export_plan(self.roms, "muos", self.config))
+        self.assertEqual(outcome.errors, [])
+        [text] = (self.repository.folder / "Targets").rglob("text/Title (USA).txt")
+        self.assertEqual(text.read_bytes(), b"One\nTwo")
+        text.write_bytes(b"One\r\nTwo")  # as 0.50 wrote it on Windows
+        plan = workbench_export.export_plan(self.roms, "muos", self.config)
+        self.assertEqual(len(plan.texts), 1)
+        workbench_export.run_export(plan)
+        self.assertEqual(text.read_bytes(), b"One\nTwo")
+        self.assertEqual(workbench_export.export_plan(self.roms, "muos", self.config).files, 0)
+
+    # 179: a game of several discs
+    def discs(self):
+        (self.roms / "psx").mkdir()
+        self.write("psx", "Saga (USA).m3u", b"Saga (USA) (Disc 1).cue\nSaga (USA) (Disc 2).cue\n")
+        for disc in (1, 2):
+            self.write("psx", f"Saga (USA) (Disc {disc}).cue", f'FILE "Saga (USA) (Disc {disc}).bin" BINARY\n'.encode())
+            self.write("psx", f"Saga (USA) (Disc {disc}).bin", str(disc).encode() * 1000)
+        self.write("psx", "Single (USA).cue", b'FILE "Single (USA).bin" BINARY\n')
+        self.write("psx", "Single (USA).bin", b"s" * 1000)
+        self.write("psx", "cover.png", b"png")
+        (self.roms / "psx" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Saga (USA) (Disc 1).cue</path><name>The Saga</name><desc>Long.</desc>"
+            "<image>./cover.png</image></game></gameList>", encoding="utf-8")
+
+    def test_a_game_of_several_discs_is_one_game(self):
+        import workbench_golden
+        from workbench_export import _golden_info
+
+        self.discs()
+        plan, _outcome = self.build()
+        entries = {item["rom"].removeprefix("./"): item for item in _golden_info(self.golden("psx"))}
+        self.assertEqual(sorted(entries), ["Saga (USA).m3u", "Single (USA).cue"])
+        saga = entries["Saga (USA).m3u"]
+        self.assertEqual((saga["name"], saga["description"], saga["media"]),
+                         ("The Saga", "Long.", {"image": ["Media/cover.png"]}))
+        self.assertTrue(self.golden("psx", "Saga (USA) (Disc 2).bin").is_file())
+        [row] = [row for row in workbench_golden.golden_overview(self.roms) if row.name == "psx"]
+        self.assertEqual(row.games, 2)
+        self.assertEqual([game.file for game in workbench_golden.golden_page(self.roms, "psx").games],
+                         ["Single (USA).cue", "Saga (USA).m3u"])  # by name: "Single", "The Saga"
+
+    def test_a_profile_takes_or_leaves_all_discs(self):
+        import workbench_profiles
+
+        self.discs()
+        self.build()
+        selection = workbench_profiles.select(self.roms, workbench_profiles.Profile("P", "batocera"))
+        [saga] = [choice for choice in selection.choices if choice.rom.startswith("Saga")]
+        self.assertEqual(len(saga.files), 5)
+        self.assertGreater(saga.game_size, 2000)
+        self.assertEqual(selection.extra["psx"], [])  # no track goes along with a game left out
+        self.assertEqual(len([choice for choice in selection.choices if choice.folder == "psx"]), 2)
+
+    def test_a_lock_on_a_disc_becomes_one_on_the_game(self):
+        import workbench_db
+
+        self.discs()
+        self.build()
+        with workbench_db.Collection(self.roms) as collection:
+            collection.set_locked("psx/Saga (USA) (Disc 1).cue", True)  # as 0.50 had an entry for each
+        self.build()
+        with workbench_db.Collection(self.roms) as collection:
+            self.assertEqual(collection.locked_games(), {"psx/Saga (USA).m3u"})
+
+    def test_a_list_that_names_itself_ends(self):
+        from workbench_profiles import belonging, games_parts
+
+        (self.roms / "psx").mkdir()
+        self.write("psx", "A.m3u", b"B.m3u\n")
+        self.write("psx", "B.m3u", b"A.m3u\n")
+        self.assertEqual(belonging(self.roms / "psx", "A.m3u"), ["B.m3u"])
+        self.assertEqual(games_parts(self.roms / "psx", ["A.m3u", "B.m3u"]), {"A.m3u": ["B.m3u"]})
+
+
+class CardWithClustersTests(OverviewWindowBase):
+    """Merkliste 175: a card gives out whole clusters; counted in bytes, the last files did not fit."""
+
+    CLUSTER = 32 * 1024
+
+    def setUp(self):
+        super().setUp()
+        import workbench_golden
+
+        for name in ("Contra", "Metroid", "Zelda"):
+            self.write("nes", f"{name} (USA).nes", name.encode() * 100)
+        self.write("snes", "F-Zero (USA).sfc", b"f" * 300)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+
+    def card(self, *parts):
+        return self.roms.parent / "card" / Path(*parts)
+
+    def profile(self):
+        import workbench_profiles
+
+        return workbench_profiles.Profile("Card", "batocera", games_dir=str(self.card("roms")))
+
+    def plan_on(self, free):
+        import workbench_export
+
+        with mock.patch("workbench_golden._free_space", return_value=free), \
+                mock.patch("workbench_export._cluster_size", return_value=self.CLUSTER):
+            return workbench_export.export_plan(self.roms, "batocera", self.config, profile=self.profile())
+
+    def test_every_file_counts_in_whole_clusters(self):
+        import workbench_export
+
+        self.assertEqual([workbench_export.on_disk(size, 10) for size in (0, 1, 10, 11)], [0, 10, 10, 20])
+        plan = self.plan_on(10 ** 9)
+        games = sum(len(platform.copies) + len(platform.media) for platform in plan.platforms)
+        self.assertLess(plan.size, self.CLUSTER)
+        self.assertGreaterEqual(plan.needed, (games + len(plan.gamelists)) * self.CLUSTER)
+        self.assertIsNotNone(self.plan_on(plan.size + 1).problem)
+        self.assertIsNone(self.plan_on(plan.needed).problem)
+
+    def test_the_real_drive_says_its_cluster_size(self):
+        import workbench_export
+
+        size = workbench_export._cluster_size(self.roms / "not there yet")
+        self.assertGreaterEqual(size, 1)
+        self.assertEqual(size & (size - 1), 0)  # a power of two
+
+    def test_a_card_that_fills_up_keeps_whole_files_and_knows_them(self):
+        import shutil
+
+        import workbench_export
+
+        real = shutil.copy2
+
+        def full(source, target, **more):
+            if Path(source).name == "Zelda (USA).nes":
+                Path(target).write_bytes(b"z" * 10)
+                raise OSError(28, "No space left on device")
+            return real(source, target, **more)
+
+        plan = self.plan_on(10 ** 9)
+        with mock.patch("shutil.copy2", side_effect=full):
+            outcome = workbench_export.run_export(plan)
+        self.assertEqual(len(outcome.errors), 1)
+        self.assertFalse(self.card("roms", "nes", "Zelda (USA).nes").exists())
+        self.assertFalse(self.card("roms", "nes", ".rcw-part").exists())
+        self.assertTrue(self.card("roms", ".rcw-export.json").is_file())
+        again = self.plan_on(10 ** 9)
+        self.assertEqual(again.foreign, [])
+        self.assertEqual(sum(len(platform.copies) for platform in again.platforms), 1)
+
+    def test_an_export_killed_midway_leaves_nothing_foreign(self):
+        import workbench_export
+
+        class Killed(BaseException):
+            pass
+
+        def progress(_text, done, _total):
+            if done == 3:
+                raise Killed
+
+        with self.assertRaises(Killed):
+            workbench_export.run_export(self.plan_on(10 ** 9), progress)
+        self.card("roms", "nes", ".rcw-part").write_bytes(b"p" * 100)
+        plan = self.plan_on(10 ** 9)
+        self.assertEqual((plan.foreign, plan.leftovers), ([], [self.card("roms", "nes")]))
+        self.assertEqual(workbench_export.run_export(plan).errors, [])
+        self.assertFalse(self.card("roms", "nes", ".rcw-part").exists())
+
+
+
+class ScrapeDiscsTests(ScrapeRunBase):
+    """Merkliste 179: a game of several discs is asked for once."""
+
+    def test_only_the_list_of_the_discs_is_asked_for(self):
+        import workbench_db
+
+        (self.roms / "psx").mkdir()
+        self.write("psx", "Saga (USA).m3u", b"Saga (USA) (Disc 1).cue\nSaga (USA) (Disc 2).cue\n")
+        for disc in (1, 2):
+            self.write("psx", f"Saga (USA) (Disc {disc}).cue", f'FILE "Saga (USA) (Disc {disc}).bin" BINARY\n'.encode())
+            self.write("psx", f"Saga (USA) (Disc {disc}).bin", str(disc).encode() * 1000)
+        workbench_db.overview(self.roms, self.config)
+        workbench_db.scan_all(self.roms, config=self.config)
+        self.assertEqual([job.rom for job in self.plan(only="psx").jobs], ["Saga (USA).m3u"])
+        (self.roms / "psx" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Saga (USA) (Disc 1).cue</path><name>Saga</name><publisher>Maker</publisher>"
+            "</game></gameList>", encoding="utf-8")
+        workbench_db.scan_all(self.roms, config=self.config)
+        [job] = self.plan(only="psx").jobs
+        self.assertEqual(list(job.gaps), ["boxart"])  # the publisher the first disc's entry names is known

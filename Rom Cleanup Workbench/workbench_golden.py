@@ -96,6 +96,7 @@ class GoldenPlan:
     away: list = field(default_factory=list)  # [(name, folder)] included collections that cannot be reached now
     enriched: list = field(default_factory=list)  # [(name, games)] filled from a collection only for its information
     to_keep: list = field(default_factory=list)  # [path] media taken from another collection, copied into the repository
+    parts: dict = field(default_factory=dict)  # golden file -> the golden file of its game (a disc -> its .m3u, 179)
 
     @property
     def files(self) -> int:
@@ -189,6 +190,65 @@ def _free_space(folder: Path) -> int | None:
             except OSError:
                 return None
     return None
+
+
+PART_NAME = ".rcw-part"  # a file being copied, in the folder it goes to; hidden, so that nothing takes it for a game
+
+
+def put_in_place(target: Path, write) -> None:
+    """write(path) makes a file beside target, which gets target's name only once it is whole: a program killed
+    or a card pulled out never leaves a cut file under a game's name (Merkliste 173, 175). What a kill leaves is
+    written over by the next file of that folder."""
+    import time
+
+    part = target.with_name(PART_NAME)
+    try:
+        write(part)
+        for wait in (0.1, 0.5, 2, None):
+            try:
+                os.replace(part, target)
+                return
+            except PermissionError:  # a virus scanner still reads the new file
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    except BaseException:
+        drop_part(part.parent)
+        raise
+
+
+def copy_whole(source: Path, target: Path) -> None:
+    put_in_place(target, lambda part: shutil.copy2(source, part))
+
+
+def drop_part(folder: Path) -> None:
+    """Removes what a killed copy left in a folder."""
+    try:
+        (folder / PART_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _cut_copy(source: Path, target: Path) -> bool:
+    """target is the beginning of source, then at most zeros: a copy that was cut off under its final name, as
+    versions before 0.50.1 left it when they were killed (Merkliste 173). Reads only up to the first difference."""
+    try:
+        if target.stat().st_size > source.stat().st_size:
+            return False
+        with open(source, "rb") as first, open(target, "rb") as second:
+            while block := second.read(1024 * 1024):
+                wanted = first.read(len(block))
+                if block != wanted:
+                    same = next(place for place, (mine, theirs) in enumerate(zip(block, wanted)) if mine != theirs)
+                    if any(block[same:]):
+                        return False
+                    while block := second.read(1024 * 1024):
+                        if any(block):
+                            return False
+                    return True
+        return True
+    except OSError:
+        return False
 
 
 def _key(path: Path) -> str:
@@ -483,7 +543,7 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
 def _placed_files(directory: Path, files, results, places: dict) -> dict[str, str]:
     """The files of a folder that go into a folder of their own (Merkliste 147): the kept files of places with what
     belongs to them, the files a .cue or .m3u names, the others of a game folder, save games and settings."""
-    from workbench_profiles import _referenced
+    from workbench_profiles import belonging
 
     given = {_key(path): folder for path, folder in places.items()}
     games = {_key(entry.path) for result in results for entry in result.keep + result.marked}
@@ -494,7 +554,7 @@ def _placed_files(directory: Path, files, results, places: dict) -> dict[str, st
     beside: dict[tuple[str, str], str] = {}  # (folder, stem) -> its folder
     inside: dict[str, str] = {}  # a game's folder -> its folder
     for relative, folder in list(placed.items()):
-        for other in _referenced(directory, relative):
+        for other in belonging(directory, relative):
             if other.casefold() in known:
                 placed[known[other.casefold()]] = folder
         path = PurePosixPath(_without_initial(relative))
@@ -574,8 +634,10 @@ def _heirs(root: Path, results, members) -> dict[tuple[str, str], list[tuple[str
 
 def _information_jobs(root: Path, collection, folder: str, name: str, names: dict, jobs: dict,
                       gamelists: dict, heirs: dict | None = None, missing: list | None = None,
-                      stamps: "_Stamps | None" = None, numbers: dict | None = None) -> None:
+                      stamps: "_Stamps | None" = None, numbers: dict | None = None,
+                      plan_parts: dict | None = None) -> None:
     """The gamelist entries of the kept games and one medium per game and category, Knulli/Batocera form.
+    plan_parts: takes the golden files that belong to another one's game (GoldenPlan.parts).
     stamps: the folders' listings, so that a medium is looked up without a question per file."""
     from collections import Counter
 
@@ -625,6 +687,10 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
                           if hands_over(other, marked, own) and marked in by_rom(other)), None)
             if known is not None:
                 items[own] = dict(known, rom=f"./{own}", media={})
+    inherited = {own: [(other, marked, own) for other, marked in twins]  # ... and whose marked copies hand over to it
+                 for (heir_folder, own), twins in (heirs or {}).items() if heir_folder == folder}
+    if not ports:
+        _one_entry_per_game(folder_path(root, folder), names, items, inherited, fold, plan_parts, name)
     for own, item in items.items():
         if item["kind"] not in ("game", "folder") or is_side_file(own):
             continue  # a save game or setting (Title.srm, 720.cfg) is copied, but is no game of its own
@@ -645,11 +711,11 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
             entry["name"] = numbered_title(entry.get("name"), prefix)  # the file keeps its number (Merkliste 146)
         media = {category: [(folder, path) for path in paths]
                  for category, paths in (item.get("media") or {}).items()}
-        for other, marked in (heirs or {}).get((folder, own), []):
+        for other, marked, heir in inherited.get(own, []):
             twin = by_rom(other).get(marked) or {}
             for category, paths in (twin.get("media") or {}).items():
                 media.setdefault(category, [(other, path) for path in paths])
-            if hands_over(other, marked, own):
+            if hands_over(other, marked, heir):
                 _fill_from_twin(entry, twin, _other_collection(other, folder))
         for category, paths in sorted(media.items()):
             found = next(((owner, path) for owner, path in paths
@@ -678,6 +744,34 @@ def _information_jobs(root: Path, collection, folder: str, name: str, names: dic
             folded.setdefault(path.casefold(), path)
             entry["media"].setdefault(category, []).append(path.split("/", 1)[1])
         gamelists.setdefault(name, []).append((folder, entry))
+
+
+def _one_entry_per_game(directory: Path, names: dict, items: dict, inherited: dict, fold, parts: dict | None,
+                        name: str) -> None:
+    """A game of several files has one entry (Merkliste 179): the .m3u, without one the .cue or .gdi. The files it
+    names (the discs, their tracks) are copied with it and are no games; what their entries know fills the gaps
+    of the game's. items: fold(file) -> its entry, and inherited: file -> its marked copies, both changed here;
+    names: the kept files -> their golden names."""
+    from workbench_profiles import games_parts
+
+    for game, files in games_parts(directory, names).items():
+        head = items.get(fold(game))
+        for file in files:
+            if parts is not None:
+                parts[f"{name}/{names[file]}"] = f"{name}/{names[game]}"
+            inherited.setdefault(game.casefold(), []).extend(inherited.pop(file.casefold(), []))
+            part = items.pop(fold(file), None)
+            if part is None or part["kind"] != "game":
+                continue
+            if head is None:  # only the disc is known: its entry becomes the game's
+                head = dict(part, rom=f"./{game}")
+            elif head["kind"] == "game":
+                head = dict(head, media=dict(head.get("media") or {}))
+                _fill_from_twin(head, part)
+                for category, paths in (part.get("media") or {}).items():
+                    head["media"].setdefault(category, paths)
+        if head is not None:
+            items[fold(game)] = head
 
 
 def _one_entry_per_file(entries: list[dict]) -> list[dict]:
@@ -983,7 +1077,7 @@ def _keep_scraped(file: Path, kept: Path, shown: str, outcome: TakeBack) -> str 
             return None
         if _stamp(kept) != _stamp(file):
             kept.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(file, kept)
+            copy_whole(file, kept)
     except OSError as error:
         outcome.errors.append(f"{shown}: {error}")
         return None
@@ -1193,7 +1287,7 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
             names = _platform_jobs(root, folder, results, name, taken, jobs, titles, numbers, places)
             with Collection(root) as collection:
                 _information_jobs(root, collection, folder, name, names, jobs, gamelists, heirs, plan.missing, stamps,
-                                  numbers)
+                                  numbers, plan.parts)
             plan.platforms.append((folder, name))
             built.add(folder)
         with Collection(root) as collection:
@@ -1281,8 +1375,13 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
                 plan.adopted.append(job)  # a scraper's medium, taken back: the very file, now one of ours
                 plan.current += 1
                 continue
-            plan.skipped.append((path, "foreign"))  # not written by us: never replaced
-            continue
+            if job.text is not None and _holds(target, job.text):
+                plan.adopted.append(job)  # written by a build that was killed before it noted the file
+                plan.current += 1
+                continue
+            if job.text is not None or not _cut_copy(job.source, target):
+                plan.skipped.append((path, "foreign"))  # not written by us: never replaced
+                continue
         if listed is not None and listed[0] not in built and is_folder(listed[0]):
             continue  # it belongs to a platform left alone (changed, not scanned): it stays as it is
         if on_disk is not None and listed is not None and on_disk == (listed[2], listed[3]):
@@ -1306,6 +1405,13 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
             continue  # from an included collection that cannot be reached now: it stays
         if folder in built or not is_folder(folder):
             plan.deletions.append(path)
+
+
+def _holds(path: Path, text: str) -> bool:
+    try:
+        return path.read_bytes() == text.encode("utf-8")
+    except OSError:
+        return False
 
 
 def _source_key(root: Path, source: Path) -> str:
@@ -1441,7 +1547,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if target.exists():
-                    target.unlink()  # an older copy of ours: replaced, never written into
+                    target.unlink()  # an older copy of ours (or one cut off): replaced, never written into
                 if job.text is not None:
                     temporary = target.with_name(target.name + ".tmp")
                     temporary.write_bytes(job.text.encode("utf-8"))
@@ -1450,7 +1556,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
                     # a .cue whose names changed stays a game's file; only the gamelist.xml has no source
                     source = GAMELIST if job.source is None else _source_key(plan.root, job.source)
                 else:
-                    shutil.copy2(job.source, target)
+                    copy_whole(job.source, target)
                     outcome.copied += 1
                     source = _source_key(plan.root, job.source)
                 size, mtime = _stamp(target)
@@ -1460,8 +1566,9 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
                 outcome.errors.append(f"{job.path}: {error}")
         for job in plan.adopted:
             size, mtime = _stamp(plan.golden / job.path) or (None, None)
-            collection.set_golden_file(job.path, job.folder, _source_key(plan.root, job.source), size, mtime)
-        _carry_choices(collection, moved)
+            collection.set_golden_file(job.path, job.folder, GAMELIST if job.source is None
+                                       else _source_key(plan.root, job.source), size, mtime)
+        _carry_choices(collection, {old: plan.parts.get(new, new) for old, new in moved.items()} | plan.parts)
         _keep_donor_media(plan, collection, outcome, progress)
         if not outcome.errors:
             built = datetime.now().isoformat(timespec="seconds")
@@ -1534,7 +1641,7 @@ def _keep_donor_media(plan: GoldenPlan, collection, outcome: GoldenOutcome, prog
                 continue
             if _stamp(kept) != _stamp(source):
                 kept.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, kept)
+                copy_whole(source, kept)
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
             continue
@@ -1546,6 +1653,8 @@ def _keep_donor_media(plan: GoldenPlan, collection, outcome: GoldenOutcome, prog
 
 
 def _remove_empty_folders(folder: Path, golden: Path) -> None:
+    if folder.is_relative_to(golden):
+        drop_part(folder)
     while folder != golden and folder.is_relative_to(golden):
         try:
             folder.rmdir()  # only an empty one

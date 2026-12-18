@@ -316,6 +316,7 @@ def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, co
     from workbench_gamelist import is_side_file
     from workbench_golden import _heirs
     from workbench_ports import ports_folder
+    from workbench_profiles import games_parts
     from workbench_db import folder_path
 
     store = AnswerStore(collection)
@@ -331,17 +332,23 @@ def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, co
             continue
         arcade = is_arcade_folder(folder)
         facts = collection.load_facts(folder) or []
+        # A game of several files is asked for once (Merkliste 179): by its .m3u, without one by its .cue.
+        parts = games_parts(directory, [item.name for item in facts if _path_key(directory / item.name) in kept_files])
+        belongs = {name for names in parts.values() for name in names}
         sheets = [str(PurePosixPath(item.name).with_suffix("")).casefold() for item in facts
                   if PurePosixPath(item.name).suffix.casefold() in _SHEETS]
         for item in facts:
             path = directory / item.name
-            if _path_key(path) not in kept_files or is_side_file(item.name) or _is_track(item.name, sheets):
+            if _path_key(path) not in kept_files or is_side_file(item.name) or item.name in belongs \
+                    or _is_track(item.name, sheets):
                 continue
             info = infos[folder].get(item.name) or by_rom[folder].get(item.name.casefold())
             if info is not None and (info["kind"] != "game" or (info.get("name") or "").startswith(NO_GAME)):
                 continue
             rom = info["rom"] if info is not None else item.name
             info = _with_twins(info, folder, item.name, heirs, by_rom)
+            info = _with_parts(info, [_with_twins(by_rom[folder].get(name.casefold()), folder, name, heirs, by_rom)
+                                      for name in parts.get(item.name, ())])
             gaps = missing(info, plan.wanted)
             if not gaps:
                 continue
@@ -402,6 +409,21 @@ def _with_twins(info: dict | None, folder: str, name: str, heirs: dict, by_rom: 
                                 or _other_collection(other, folder)):
             _fill_from_twin(known, twin, _other_collection(other, folder))
     return known
+
+
+def _with_parts(info: dict | None, parts: list) -> dict | None:
+    """With what the entries of its discs and tracks know, as the golden copy writes it."""
+    from workbench_golden import _fill_from_twin
+
+    for part in parts:
+        if part is None or part["kind"] != "game":
+            continue
+        info = dict(info or {"kind": "game", "created": True})
+        info["media"] = dict(info.get("media") or {})
+        _fill_from_twin(info, part)
+        for category, paths in (part.get("media") or {}).items():
+            info["media"].setdefault(category, paths)
+    return info
 
 
 def _order(name: str, config) -> tuple:
