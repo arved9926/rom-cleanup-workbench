@@ -1,6 +1,6 @@
 # ScreenScraper anbinden – Konzept
 
-Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Bauabschnitt 1 ist gebaut, im Programm ist davon noch nichts zu sehen. Der Antrag auf Entwickler-Zugangsdaten ist im Forum von ScreenScraper gestellt, die Antwort steht aus.
+Stand: 2026-12-18, Merkliste 163. Die Grundfragen sind am 2026-12-18 entschieden. Der Entwicklerzugang ist da. Bauabschnitt 1 ist gebaut, Abschnitt 3 (Prüfung am echten ScreenScraper) ist erledigt. Im Programm ist davon noch nichts zu sehen.
 
 ## Ziel
 
@@ -47,10 +47,10 @@ In der Spielansicht tragen geholte Felder wie heute das `⇐`; die graue Zeile n
 | 2. Name | `jeuRecherche` (bis zu 30 Treffer) | nur nach Auswahl von Hand |
 
 - **Prüfsummen:** ScreenScraper will CRC32, MD5 oder SHA-1, am liebsten alle drei, und immer die Größe. Wir speichern nur SHA-256. Die drei anderen werden erst berechnet, wenn ein Spiel abgefragt wird, und dann gemerkt. Der normale Scan wird dadurch nicht langsamer.
-- **ZIP:** Meist liegt genau eine Datei darin. Vermutlich zählt bei Konsolen der Inhalt und bei Arcade der Name der ZIP-Datei. Das Beispiel auf der API-Seite klärt es nicht; es ist mit echten Zugangsdaten als Erstes zu prüfen.
-- **Passt die Antwort?** Schritt 1 kann auch über den Dateinamen treffen. Stimmt keine der zurückgelieferten Prüfsummen, zählt der Treffer nur, wenn auch der Name nach unseren Regeln passt. Sonst kommt das Spiel in den Bericht.
-- **`notgame` (kein Spiel):** ScreenScraper kennzeichnet so etwa Testmodule und Demos. Das steht erst in der Antwort zu jeder Datei, also **während des Scrapens**. Die Frage vorher kann es nicht wissen: Ein Testlauf müsste jedes Spiel schon abfragen und würde das Kontingent verbrauchen. Für solche Dateien werden keine Medien geladen, und der Bericht führt sie eigens auf. Sie gelten wie heute bei Skraper als verworfen, mit dem Grund „Kein Spiel laut Scraper“, und fallen beim nächsten `F12` aus der Golden Copy. `k` holt einzelne zurück, BIOS-Dateien bleiben immer.
-- **Systeme:** Jedes System hat dort eine Nummer (`systemesListe`). Wir brauchen eine feste Zuordnung zu unseren Standardnamen in `workbench_platforms.py`. Plattformen ohne Nummer (`ports`, `collections`) bleiben außen vor.
+- **ZIP:** Meist liegt genau eine Datei darin. **Geprüft 2026-12-18:** Bei Konsolen zählt der Inhalt. Die Prüfsumme der ZIP-Datei selbst kennt ScreenScraper nur manchmal. Bei Arcade wird die ZIP-Datei über ihren Namen gefunden, auch wenn die Prüfsumme unbekannt ist.
+- **Passt die Antwort?** Schritt 1 kann auch über den Dateinamen treffen, und das oft falsch: Aus „x.zip“ wurde in der Prüfung ein Spiel namens „X“. Stimmt keine der zurückgelieferten Prüfsummen, zählt der Treffer nur, wenn auch der Name nach unseren Regeln passt. Sonst kommt das Spiel in den Bericht.
+- **`notgame` (kein Spiel):** ScreenScraper kennzeichnet so etwa Testmodule und Demos. Das steht erst in der Antwort zu jeder Datei, also **während des Scrapens**. Die Frage vorher kann es nicht wissen: Ein Testlauf müsste jedes Spiel schon abfragen und würde das Kontingent verbrauchen. Das gilt **nur, wenn die Prüfsumme passt**: Auch unbekannte Dateien kommen manchmal als `notgame` zurück, und die dürfen nicht verworfen werden. Für solche Dateien werden keine Medien geladen, und der Bericht führt sie eigens auf. Sie gelten wie heute bei Skraper als verworfen, mit dem Grund „Kein Spiel laut Scraper“, und fallen beim nächsten `F12` aus der Golden Copy. `k` holt einzelne zurück, BIOS-Dateien bleiben immer.
+- **Systeme:** Jedes System hat dort eine Nummer (`systemesListe`, 250 Systeme). Zu vielen nennt die Liste auch die Ordnernamen von Recalbox und RetroPie. Wir brauchen eine feste Zuordnung zu unseren Standardnamen in `workbench_platforms.py`. Plattformen ohne Nummer (`ports`, `collections`) bleiben außen vor.
 
 ## Was übernommen wird
 
@@ -65,7 +65,7 @@ In der Spielansicht tragen geholte Felder wie heute das `⇐`; die graue Zeile n
 | Screenshot | `image`, wenn keines da ist, sonst `screenshot` | |
 | Schachtel 2D | `boxart` | nach der Region der Datei; hat das Spiel gar kein Bild, dient dieselbe Datei auch als `image` |
 | Logo (`wheel`) | `wheel` | |
-| Video | `video` | |
+| Video | `video` | es gibt das Original und eine kleinere Fassung (`video-normalized`); Vorschlag: die kleinere |
 | Anleitung | `manual` | große PDF-Dateien |
 
 Was davon geholt wird, bestimmt die Auswahl unter „Was als Lücke gilt“.
@@ -91,6 +91,10 @@ ScreenScraper erwartet alle Zugangsdaten in der Adresse der Abfrage. Adressen d�
 
 Die Grenzen hängen vom Konto ab und kommen mit den Antworten (`maxthreads`, `maxrequestspermin`, `maxrequestsperday`, `maxrequestskoperday`). Das Programm rechnet damit und rät nicht. Feste Zahlen nennt die API-Seite keine.
 
+**Geprüft 2026-12-18 mit einem normalen Konto:** 20.000 Abfragen am Tag, davon höchstens 2.000 für unbekannte Spiele, eine Abfrage zur Zeit, Medien mit 128 KB/s. **Jedes geladene Medium zählt als Abfrage.** Ein Spiel mit Boxart und Video kostet also drei. Die meisten Antworten kamen nach 1 bis 7 Sekunden. Der Zähler des Servers hinkt um einige Abfragen nach, deshalb zählt das Programm selbst mit.
+
+Die Dauer bestimmen die Videos: Das Original hat im Mittel 4,6 MB (etwa 36 Sekunden), die kleinere Fassung 1,9 MB (etwa 15 Sekunden).
+
 Es gibt eine eigene Grenze für **nicht gefundene** Spiele. Das kann die engere Stelle sein, weil gerade Hacks oft ohne Angaben sind. Deshalb kommen Spiele mit Region im Namen zuerst und erkennbare Hacks zuletzt.
 
 | Antwort | Verhalten |
@@ -101,6 +105,7 @@ Es gibt eine eigene Grenze für **nicht gefundene** Spiele. Das kann die engere 
 | 431 zu viele unbekannte Spiele | anhalten, morgen weiter |
 | 401 Server überlastet | anhalten, später erneut |
 | 403 Entwickler-Zugang falsch | anhalten, Hinweis auf eine neue Programmversion |
+| 403 Benutzerdaten falsch | anhalten, Konto prüfen; es gilt der Benutzername, nicht die E-Mail-Adresse |
 | 423 API geschlossen | anhalten, später erneut |
 | 426 Programm gesperrt | anhalten, nicht wieder versuchen, Hinweis auf eine neue Version |
 | kein Netz, Serverfehler | nach 5 Sekunden noch einmal versuchen, dann anhalten, nichts als „nicht gefunden“ merken |
@@ -132,13 +137,13 @@ Neu:
 | Nr. | Inhalt | Braucht Zugangsdaten |
 | --- | --- | --- |
 | 1 | Abfragemodul mit Quoten und Fehlern, Prüfsummen, Tabellen, nachgestellter Server – **gebaut 2026-12-18** | nein |
-| 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien | ja; kommt nach 3 |
-| 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Wortlaut der Fehler (auch bei falschem Passwort des Nutzers), Zählweise der Quote | **ja** |
+| 2 | Zuordnung der Systeme, Übersetzung der Felder, Laden der Medien | ja; **als Nächstes** |
+| 3 | **Prüfung an ScreenScraper mit etwa 20 Spielen:** ZIP-Frage, Antwortformat, Wortlaut der Fehler, Zählweise der Quote – **erledigt 2026-12-18** | **ja** |
 | 4 | Einstellungen mit Konto und Auswahl, `Scrapen...` im Fenster, Bericht | ja |
 | 5 | Suche nach Namen in der Spielansicht, `Alles von ScreenScraper verwerfen` | ja |
 | 6 | Terminal-Version, mehrere Abfragen gleichzeitig, sechs Sprachen, Handbücher, READMEs | ja |
 
-Nur 1 geht, bevor ScreenScraper antwortet. Mit dem Schlüssel kommt zuerst 3, dann 2: Die Nummern der Systeme liefert die API nur mit Zugangsdaten. Nach 3 steht fest, ob die Annahmen stimmen; erst dann lohnt sich die Oberfläche.
+Reihenfolge: 1, 3, 2, dann 4 bis 6.
 
 ## Nicht vorgesehen
 
@@ -166,8 +171,6 @@ Nur 1 geht, bevor ScreenScraper antwortet. Mit dem Schlüssel kommt zuerst 3, da
 
 ## Offen bei ScreenScraper
 
-1. Wie sollen quelloffene Programme die Entwickler-Zugangsdaten mitbringen?
-2. Zählt jedes geladene Bild als Abfrage? Davon hängt ab, wie lange ein großer Lauf dauert.
-3. Welche Prüfsumme gilt bei ZIP-Dateien: die der Datei oder die des Inhalts?
+Wie sollen quelloffene Programme die Entwickler-Zugangsdaten mitbringen? Die Frage ist im Discord gestellt. Die beiden anderen Fragen (ZIP-Dateien, Zählweise der Medien) hat die Prüfung beantwortet.
 
 Quelle: [WebAPI v2 von ScreenScraper](https://www.screenscraper.fr/webapi2.php), gelesen am 2026-12-18. Die Seite nennt sich Beta; Änderungen sind jederzeit möglich.

@@ -48,6 +48,7 @@ API_URL = "https://api.screenscraper.fr/api2/"
 SOFTNAME = "RomCleanupWorkbench"
 TIMEOUT = 60  # seconds; the server is often slow
 MAX_ANSWER = 32 * 1024 * 1024  # bytes; more is no answer about a game
+COUNT_LAG = 50  # requests; the server's count of today runs behind by tens (seen 2026-12-18)
 UNKNOWN_DAYS = 90  # so long a file ScreenScraper does not know is not asked for again
 
 # What went wrong. All but NOT_FOUND end a run; nothing but NOT_FOUND may be kept as an answer.
@@ -57,6 +58,7 @@ DAY_USED = "day_used"  # the requests of today are used up
 UNKNOWN_USED = "unknown_used"  # too many unknown files today
 BUSY = "busy"  # closed for non-members and inactive members: the server is overloaded
 DEVELOPER = "developer"  # the program's own credentials are refused
+LOGIN = "login"  # the user's name or password is wrong (the name, not the e-mail address)
 CLOSED = "closed"  # the API is closed altogether
 BLOCKED = "blocked"  # this version of the program is refused: never try again with it
 BAD_REQUEST = "bad_request"  # our mistake
@@ -65,7 +67,7 @@ BAD_ANSWER = "bad_answer"  # something came that is no answer of the API
 
 _KINDS = {400: BAD_REQUEST, 401: BUSY, 403: DEVELOPER, 423: CLOSED, 426: BLOCKED, 429: TOO_FAST, 430: DAY_USED,
           431: UNKNOWN_USED}
-_FINAL = (DEVELOPER, BLOCKED)  # asking again cannot help: the client refuses every further request
+_FINAL = (DEVELOPER, LOGIN, BLOCKED)  # asking again cannot help: the client refuses every further request
 _WAITS = {TOO_FAST: (5, 15, 30, 60), OFFLINE: (5,)}  # seconds before each new try
 _CREDENTIALS = re.compile(r"\b(?:devid|devpassword|softname|ssid|sspassword)=[^&#\s\"'<>]*(?:&(?:amp;)?)?")
 
@@ -148,9 +150,12 @@ class Limits:
                     value = int(user[name])
                 except (KeyError, TypeError, ValueError):
                     continue
-                if value >= 0:
+                if value < 0:
+                    continue
+                counted = getattr(self, attribute)
+                if not (attribute.endswith("today") and 0 < counted - value <= COUNT_LAG):  # far lower: a new day
                     setattr(self, attribute, value)
-                    break
+                break
 
     def used_up(self) -> str | None:
         """DAY_USED, UNKNOWN_USED or None."""
@@ -302,14 +307,17 @@ class Client:
 
     def _refused(self, error: urllib.error.HTTPError) -> ScreenScraperError:
         """What a status means. A 404 counts as "not known" only in ScreenScraper's own words ("non trouvée"):
-        any other page that is missing would be kept as an answer for months."""
+        any other page that is missing would be kept as an answer for months. A 403 is about the program's
+        credentials or the user's ("identifiants utilisateurs"); only the words tell."""
         with error:
+            try:
+                text = error.read(4096).lower() if error.code in (403, 404) else b""
+            except (OSError, http.client.HTTPException):
+                text = b""
+            if error.code == 403 and b"utilisateur" in text:
+                return ScreenScraperError(LOGIN, 403)
             if error.code == 404:
-                try:
-                    text = error.read(4096)
-                except (OSError, http.client.HTTPException):
-                    text = b""
-                if b"trouv" not in text.lower():
+                if b"trouv" not in text:
                     return ScreenScraperError(BAD_ANSWER, 404)
                 self.limits.unknown_today += 1
                 return ScreenScraperError(NOT_FOUND, 404)
@@ -353,8 +361,14 @@ class Answer:
 
     game: int | None
     data: dict  # the block "jeu" with the names of all regions, without the list of all known ROMs
-    same_content: bool
+    same_content: bool  # False: a hit by the file name, which ScreenScraper also makes of an "x.zip"
     asked: datetime
+
+    @property
+    def no_game(self) -> bool:
+        """Whether this very content is no game (a test, an application). A hit by the name says nothing about
+        it: files ScreenScraper does not know come back as "#NONGAME" too."""
+        return self.same_content and str(self.data.get("notgame")).casefold() == "true"
 
 
 class AnswerStore:
@@ -425,6 +439,9 @@ class AnswerStore:
 def look_up(client: Client, store: AnswerStore, path: Path, system: int, member: str | None = None,
             sha256: str | None = None, now: datetime | None = None) -> Answer | None:
     """What ScreenScraper says about a file, or one file inside a ZIP: the kept answer, else a new request.
+
+    A console game in a ZIP is asked for by its member: ScreenScraper knows few checksums of ZIP files. An
+    arcade game is its ZIP, which is found by its name.
 
     sha256: the content's checksum of the last scan, if known; then a kept answer needs no reading of the file.
     None: the file cannot be read. An error other than "not known" is raised, and nothing is kept.
