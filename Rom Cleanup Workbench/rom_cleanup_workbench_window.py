@@ -1791,8 +1791,10 @@ class GamePanel:
         text.insert("end", view.title + mark("name") + "\n", "title")
         text.insert("end", f"{view.file}   {view.size}".rstrip() + "\n", "note")
         if view.rating is not None:
-            stars = min(5, max(0, round(view.rating * 5)))
-            text.insert("end", "★" * stars + "☆" * (5 - stars), "stars")
+            from workbench_view import stars
+
+            shown = stars(view.rating)  # half steps, as in the list
+            text.insert("end", shown + "☆" * (5 - len(shown)), "stars")
             text.insert("end", f"  {view.rating * 5:g} / 5{mark('rating')}\n")
         blocks = view.blocks[1:]  # without its first heading: the title stands there
         drawn = {tr("game.field.name"), tr("game.field.rating")}

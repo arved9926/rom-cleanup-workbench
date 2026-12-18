@@ -18449,6 +18449,9 @@ class NewGameViewTests(OverviewWindowBase):
         photos = self.pictures(window, panel)
         self.assertIsNotNone(photos["box.png"])
         self.assertIsNone(photos["broken.png"])  # said so on its tile, nothing else happens
+        panel.view.rating = 0.9
+        panel.show(panel.view)
+        self.assertIn("★★★★½  4.5 / 5", panel.plain_text())
 
     def test_arrows_choose_enter_opens_esc_closes(self):
         import workbench_golden
