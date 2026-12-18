@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -207,7 +208,7 @@ class ScrapePlan:
     def message(self) -> str:
         """The question before the run."""
         lines = [tr("scrape.question", count=_number(len(self.jobs)))]
-        seconds = sum(job.seconds for job in self.jobs)
+        seconds = sum(job.seconds for job in self.jobs) / (self.limits.at_once if self.limits is not None else 1)
         lines.append(tr("scrape.cost", requests=_number(self.requests), span=_span(seconds)))
         if self.limits is not None and self.limits.per_day is not None:
             free = free_today(self.limits)
@@ -439,47 +440,99 @@ def error_text(kind: str) -> str:
 
 
 def run_scrape(plan: ScrapePlan, client: Client, config, progress=None, stop=None) -> ScrapeOutcome:
-    """Asks for the games of the plan and fills them, one after the other; each is complete before the next, so
-    that an interrupted run loses nothing. Only the database and the game repository's donor media change.
-    progress(text, done, total)."""
-    from workbench_db import Collection
-    from workbench_golden import TimeLeft
+    """Asks for the games of the plan and fills them, as many at the same time as the account may ask for; each is
+    written at once and completely, so that an interrupted run loses nothing. Only the database and the game
+    repository's donor media change. progress(text, done, total)."""
+    run = _Run(plan, client, config, progress, stop)
+    others = [threading.Thread(target=run.work, daemon=True)
+              for _number in range(min(client.limits.at_once, len(plan.jobs)) - 1)]
+    for thread in others:
+        thread.start()
+    run.work()
+    for thread in others:
+        thread.join()
+    if run.failure is not None:
+        raise run.failure
+    run.outcome.remaining = len(plan.jobs) - run.done
+    return run.outcome
 
-    outcome = ScrapeOutcome(limits=client.limits)
-    left = TimeLeft(sum(job.seconds for job in plan.jobs))
-    done = in_a_row = 0
-    configs: dict = {}
-    with Collection(plan.root) as collection:
-        store = AnswerStore(collection)
-        for job in plan.jobs:
-            if stop is not None and stop.is_set():
-                outcome.stopped = True
-                break
-            if progress:
-                progress(tr("scrape.running", platform=_shown(job.folder), game=PurePosixPath(job.rom).name,
-                            number=_number(done + 1), count=_number(len(plan.jobs)), left=left.text()),
-                         done, len(plan.jobs))
-            if job.folder not in configs:
-                configs[job.folder] = _own_config(collection, job.folder, config)
-            try:
-                _one_game(plan, job, client, collection, store, configs[job.folder], outcome)
-                in_a_row = 0
-            except Stopped:
-                outcome.stopped = True
-                break
-            except ScreenScraperError as error:
-                in_a_row += 1
-                if in_a_row >= _TRIES or not _only_this_game(error, client):
-                    outcome.error = error.kind
-                    break
-                outcome.failed.append((job.folder, job.rom))
-            except OSError as error:  # our disk is full, or the network drive is gone
-                outcome.disk_error = error.strerror or type(error).__name__
-                break
-            done += 1
-            left.add(job.seconds)
-    outcome.remaining = len(plan.jobs) - done
-    return outcome
+
+class _Run:
+    """The state several threads share: each takes the next game until there is none or something ends the run."""
+
+    def __init__(self, plan: ScrapePlan, client: Client, config, progress, stop):
+        from workbench_golden import TimeLeft
+
+        self.plan, self.client, self.config, self.progress, self.stop = plan, client, config, progress, stop
+        self.outcome = ScrapeOutcome(limits=client.limits)
+        self.left = TimeLeft(sum(job.seconds for job in plan.jobs))
+        self.jobs = iter(plan.jobs)
+        self.started = self.done = self.in_a_row = 0
+        self.ended = False
+        self.failure: BaseException | None = None  # what no thread expected: raised by run_scrape
+        self.lock = threading.Lock()
+
+    def work(self) -> None:
+        from workbench_db import Collection
+
+        try:
+            with Collection(self.plan.root) as collection:  # each thread its own connection to the database
+                collection._db.execute("PRAGMA busy_timeout = 60000")  # another thread writes just now
+                store = AnswerStore(collection)
+                configs: dict = {}
+                while (job := self._next()) is not None:
+                    if job.folder not in configs:
+                        configs[job.folder] = _own_config(collection, job.folder, self.config)
+                    if not self._fill(job, collection, store, configs[job.folder]):
+                        return
+        except BaseException as error:
+            with self.lock:
+                self.ended = True
+                self.failure = self.failure or error
+
+    def _next(self) -> Job | None:
+        with self.lock:
+            if self.stop is not None and self.stop.is_set() and not self.ended:
+                self.outcome.stopped = self.ended = True
+            job = None if self.ended else next(self.jobs, None)
+            if job is None:
+                return None
+            self.started += 1
+            if self.progress:
+                total = len(self.plan.jobs)
+                self.progress(tr("scrape.running", platform=_shown(job.folder), game=PurePosixPath(job.rom).name,
+                                 number=_number(self.started), count=_number(total), left=self.left.text()),
+                              self.done, total)
+            return job
+
+    def _fill(self, job: Job, collection, store: AnswerStore, config) -> bool:
+        """One game; False: the run ends. The games other threads have begun are still completed."""
+        try:
+            report = _one_game(self.plan, job, self.client, collection, store, config)
+        except Stopped:
+            with self.lock:
+                self.outcome.stopped = self.ended = True
+            return False
+        except ScreenScraperError as error:
+            goes_on = _only_this_game(error, self.client)
+            with self.lock:
+                self.in_a_row += 1
+                if self.in_a_row >= _TRIES or not goes_on:
+                    self.outcome.error, self.ended = self.outcome.error or error.kind, True
+                    return False
+                self.outcome.failed.append((job.folder, job.rom))
+        except OSError as error:  # our disk is full, or the network drive is gone
+            with self.lock:
+                self.outcome.disk_error, self.ended = error.strerror or type(error).__name__, True
+            return False
+        else:
+            with self.lock:
+                self.in_a_row = 0
+                report(self.outcome)
+        with self.lock:
+            self.done += 1
+            self.left.add(job.seconds)
+        return True
 
 
 def _own_config(collection, folder: str, config):
@@ -502,31 +555,33 @@ def _only_this_game(error: ScreenScraperError, client: Client) -> bool:
     return True
 
 
-def _one_game(plan: ScrapePlan, job: Job, client: Client, collection, store: AnswerStore, config,
-              outcome: ScrapeOutcome) -> None:
+def _one_game(plan: ScrapePlan, job: Job, client: Client, collection, store: AnswerStore, config):
+    """Asks for a game and fills it; returns what notes the result in the outcome."""
     game = (job.folder, job.rom)
 
     def remember(sha256: str) -> None:
         store.save_file_checksum(job.folder, job.file, *job.stamp, sha256)
 
+    def nothing_new(outcome: ScrapeOutcome) -> None:
+        outcome.nothing_new += 1
+
     answer = find(client, store, job.path, job.system, job.arcade, job.members, job.sha256, on_checksum=remember)
     if answer is None:
-        outcome.failed.append(game)  # the file cannot be read
-    elif answer.no_game:
-        if _mark_no_game(collection, job, answer):
-            outcome.no_games.append(game)
-        else:
-            outcome.nothing_new += 1
-    elif answer.game is None:
-        outcome.unknown.append(game)
-    else:
-        gift = fill(client, collection, job.folder, job.rom, answer, job.system, config, plan.languages, plan.wanted,
-                    job.info)
-        if gift.values or gift.media:
-            outcome.filled.append(game)
-            outcome.media.update(name for name in gift.media if name != "image" or "image" in plan.wanted)
-        else:
-            outcome.nothing_new += 1
+        return lambda outcome: outcome.failed.append(game)  # the file cannot be read
+    if answer.no_game:
+        marked = _mark_no_game(collection, job, answer)
+        return (lambda outcome: outcome.no_games.append(game)) if marked else nothing_new
+    if answer.game is None:
+        return lambda outcome: outcome.unknown.append(game)
+    gift = fill(client, collection, job.folder, job.rom, answer, job.system, config, plan.languages, plan.wanted, job.info)
+    if not gift.values and not gift.media:
+        return nothing_new
+
+    def filled(outcome: ScrapeOutcome) -> None:
+        outcome.filled.append(game)
+        outcome.media.update(name for name in gift.media if name != "image" or "image" in plan.wanted)
+
+    return filled
 
 
 def _mark_no_game(collection, job: Job, answer: Answer) -> bool:

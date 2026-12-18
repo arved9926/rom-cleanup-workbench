@@ -17391,6 +17391,82 @@ class ScrapeRunTests(ScrapeRunBase):
         plan = self.plan()  # what ScreenScraper does not have is no longer asked for
         self.assertEqual((plan.jobs, plan.known_gaps), ([], 2))
 
+    def several(self, threads=3):
+        """A client whose account may ask several times at once, and a server that answers by the content asked for;
+        returns (client, what was asked)."""
+        answers = {hashlib.sha1(content).hexdigest(): (content, str(number))
+                   for number, content in enumerate((b"usa", b"hack", b"g"), 7)}
+        together, most, lock = [0], [0], threading.Lock()
+        client = self.client(clock=time.monotonic, wait=lambda seconds: False)
+        client.limits.threads, client.limits.per_minute = threads, 1000
+        send = client._send
+
+        def sent(page, values, read):
+            with lock:
+                together[0] += 1
+                most[0] = max(most[0], together[0])
+                self.asked.append((page, dict(values)))
+            try:
+                time.sleep(0.05)
+                if page == "jeuInfos.php":
+                    if values["sha1"] not in answers:
+                        raise self.ss.ScreenScraperError(self.ss.NOT_FOUND, 404)
+                    content, number = answers[values["sha1"]]
+                    return self.full(content, id=number, medias=[{"type": "box-2D", "region": "us", "url":
+                                     self.MEDIUM.replace("jeuid=7", f"jeuid={number}")}])
+                self.replies = [(200, self.PNG)]
+                return send(page, values, read)
+            finally:
+                with lock:
+                    together[0] -= 1
+
+        self.asked = []
+        client._send = sent
+        return client, most
+
+    def test_several_games_at_once_as_the_account_allows(self):
+        for threads, expected in ((1, 1), (3, 3)):
+            with self.subTest(threads):
+                client, most = self.several(threads)
+                outcome = self.go(client=client)
+                self.assertEqual((len(outcome.filled), outcome.media["boxart"], outcome.remaining, outcome.error),
+                                 (3, 3, 0, None))
+                self.assertEqual(most[0], expected)
+                for folder, rom in outcome.filled:
+                    info = self.info(folder, rom)
+                    self.assertEqual((info["publisher"], "boxart" in info["media"]), ("Maker", True))
+                self.run.discard_scraped(self.roms)
+                with self.open()._db as database:
+                    database.execute("DELETE FROM scraper_answers")
+        self.assertEqual(self.ss.Limits(threads=50).at_once, self.ss.AT_ONCE)
+
+    def test_the_same_content_at_once_is_asked_for_and_loaded_once(self):
+        import workbench_db
+
+        self.write("snes", "Copy (USA).sfc", b"g")
+        self.write("snes", "Twin (USA).sfc", b"g")
+        workbench_db.scan_all(self.roms, config=self.config)
+        plan = self.plan(only="snes")
+        client, _most = self.several(4)
+        self.go(plan, client=client)
+        games = [values["sha1"] for page, values in self.asked if page == "jeuInfos.php"]
+        media = [values["jeuid"] for page, values in self.asked if page == "mediaJeu.php"]
+        self.assertEqual((len(games), media), (1, ["9"]))
+
+    def test_an_error_ends_all_threads_and_none_is_lost(self):
+        client, _most = self.several(3)
+
+        def refused(page, values, read):
+            raise self.ss.ScreenScraperError(self.ss.LOGIN, 403)
+
+        client._send = refused
+        outcome = self.go(client=client)
+        self.assertEqual((outcome.error, outcome.filled, outcome.remaining), (self.ss.LOGIN, [], 3))
+        client, _most = self.several(3)
+        with mock.patch.object(self.run, "find", side_effect=RuntimeError("a fault of the program")):
+            with self.assertRaises(RuntimeError):
+                self.go(client=client)
+
     def test_the_golden_copy_is_outdated_afterwards(self):
         import workbench_db
         import workbench_golden
@@ -17731,8 +17807,9 @@ class ScrapeWindowTests(ScrapeRunBase, OverviewWindowBase):
         real = self.run._one_game
 
         def one(*args):
-            real(*args)
+            report = real(*args)
             window.scrape_stop.set()  # as the button does, after the first game
+            return report
 
         window.golden_panel.tree.selection_remove(*window.golden_panel.tree.selection())
         with mock.patch.object(window, "ask", ask), mock.patch.object(self.run, "_one_game", one):
