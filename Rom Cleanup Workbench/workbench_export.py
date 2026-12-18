@@ -132,6 +132,7 @@ class ExportPlan:
     parents: int = 0  # arcade parent sets the profile takes only for a clone of theirs (Merkliste 43)
     orphans: list = field(default_factory=list)  # [(folder, clone)]: taken clones whose parent set is missing
     unsupported: list = field(default_factory=list)  # [(folder, game)]: an extension the frontend does not start
+    leave_out: list = field(default_factory=list)  # information and media the profile does not transfer (164)
 
     @property
     def files(self) -> int:
@@ -404,6 +405,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         target = Path(profile.games_dir)
     plan = ExportPlan(golden or root, backend, target or root, [], [])
     plan.profile = profile.name if profile is not None else None
+    plan.leave_out = profile.leave_out if profile is not None else []
     plan.fresh = fresh
     if selection is not None:
         plan.parents = len(selection.parents())
@@ -981,6 +983,7 @@ def _plan_information(plan: ExportPlan, infos: dict, listings: _Listings, progre
     thousands of media this is the longest part of the planning (Merkliste 119)."""
     from translations import tr
     from workbench_gamelist import build_gamelist
+    from workbench_profiles import transferred
 
     converting = can_convert()
     gamelists: dict[Path, list] = {}  # target gamelist.xml -> entries
@@ -999,6 +1002,7 @@ def _plan_information(plan: ExportPlan, infos: dict, listings: _Listings, progre
             rom = names.get(item["rom"].removeprefix("./").casefold())
             if rom is None:
                 continue  # its file is not exported
+            item = transferred(item, plan.leave_out)
             media = {category: [path for path in paths if listings.is_file(_source_of(plan.root, platform.folder, path))]
                      for category, paths in (item.get("media") or {}).items()}
             media = {category: paths for category, paths in media.items() if paths}

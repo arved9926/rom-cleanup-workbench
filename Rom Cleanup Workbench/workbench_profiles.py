@@ -89,12 +89,13 @@ class Profile:
     # x and k on the golden copy's page (Merkliste 153): "nes/Contra.nes" -> brought in (True) or left out (False)
     # whatever the rules say. None: not asked for (a form does not know them), saving keeps the stored ones.
     by_hand: dict | None = None
+    leave_out: list = field(default_factory=list)  # of TRANSFERS: what the target does not get (Merkliste 164)
 
     def rules(self) -> dict:
         return {"platforms": self.platforms, "year_from": self.year_from, "year_to": self.year_to,
                 "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata,
                 "min_stars": self.min_stars, "games_dir": self.games_dir, "esde_dir": self.esde_dir,
-                "doubles": self.doubles, "by_hand": self.by_hand or {}}
+                "doubles": self.doubles, "by_hand": self.by_hand or {}, "leave_out": self.leave_out}
 
 
 DOUBLES = ("larger", "smaller")  # of a game that is there several times only the larger or the smaller one
@@ -102,6 +103,40 @@ DOUBLES = ("larger", "smaller")  # of a game that is there several times only th
 
 # The metadata a profile can ask for, in the order of the form (names of workbench_db.METADATA_WEIGHTS).
 PROFILE_METADATA = ("description", "image", "video", "manual", "rating", "players")
+
+# What a profile can leave out of the export, in the order of the form (Merkliste 164). The name, the region and what
+# a frontend needs (favorite, hidden ...) always go along. What is stored is what stays out, so a profile made before
+# transfers everything as it did.
+TRANSFERS = ("description", "rating", "players", "details", "boxart", "image", "logo", "video", "manual", "other")
+_TRANSFER_FIELDS = {"description": ("description",), "rating": ("rating",), "players": ("players",),
+                    "details": ("release_date", "developer", "publisher", "genre")}
+
+
+def transfer_group(category: str, path: str) -> str:
+    """Which of TRANSFERS a medium belongs to: a film by its extension (a "snap" may be one), else by its category."""
+    from workbench_db import _METADATA_MEDIA
+    from workbench_gamelist import VIDEO_EXTENSIONS
+
+    if PurePosixPath(path).suffix.casefold() in VIDEO_EXTENSIONS:
+        return "video"
+    for group in ("boxart", "image", "video", "manual"):
+        if category in _METADATA_MEDIA[group]:
+            return group
+    return "logo" if category in ("wheel", "logo", "marquee") else "other"
+
+
+def transferred(item: dict, leave_out) -> dict:
+    """A game's gamelist entry without what the profile leaves out (TRANSFERS); the entry itself stays as it is."""
+    if not leave_out:
+        return item
+    fields = {column for group in leave_out for column in _TRANSFER_FIELDS.get(group, ())}
+    result = {key: value for key, value in item.items() if key not in fields}
+    if "details" in leave_out:
+        result["extra"] = [entry for entry in item.get("extra") or [] if entry[0] != "genreid"]
+    media = {category: [path for path in paths if transfer_group(category, path) not in leave_out]
+             for category, paths in (item.get("media") or {}).items()}
+    result["media"] = {category: paths for category, paths in media.items() if paths}
+    return result
 
 
 def name_problem(name: str) -> str | None:
@@ -118,9 +153,9 @@ def name_problem(name: str) -> str | None:
 
 def profile_from_form(name: str, backend: str, platforms, year_from: str, year_to: str, size_gb: str,
                       genres, metadata=(), stars: str = "", games_dir: str = "", esde_dir: str = "",
-                      doubles: str | None = None) -> Profile:
-    """The profile as a form (window or terminal) has it filled in: years and size as typed. ValueError with a
-    message for the user if a value is wrong."""
+                      doubles: str | None = None, transfer=TRANSFERS) -> Profile:
+    """The profile as a form (window or terminal) has it filled in: years and size as typed; transfer: what is ticked
+    to go along. ValueError with a message for the user if a value is wrong."""
     from translations import tr
 
     problem = name_problem(name)
@@ -155,7 +190,8 @@ def profile_from_form(name: str, backend: str, platforms, year_from: str, year_t
                    max_bytes=int(size * 1024 ** 3) if size else None,
                    metadata=[name for name in PROFILE_METADATA if name in set(metadata)], min_stars=min_stars,
                    games_dir=folders[0], esde_dir=folders[1] if backend in ("anbernic_android", "muos") else None,
-                   doubles=doubles if doubles in DOUBLES else None)
+                   doubles=doubles if doubles in DOUBLES else None,
+                   leave_out=[name for name in TRANSFERS if name not in set(transfer)])
 
 
 def genre_items() -> list[tuple[int, int | None]]:
@@ -176,14 +212,13 @@ def load_profiles(root: Path) -> list[Profile]:
     with Collection(root) as collection:
         rows = collection._db.execute("SELECT name, backend, rules_json FROM profiles").fetchall()
     profiles = []
+    lists = ("platforms", "genres", "metadata", "leave_out")
+    keys = ("platforms", "year_from", "year_to", "genres", "max_bytes", "metadata", "min_stars", "games_dir", "esde_dir",
+            "doubles", "leave_out")
     for name, backend, rules in rows:
         values = json.loads(rules or "{}")
-        profiles.append(Profile(name, backend, by_hand=values.get("by_hand") or {}, **{key: values.get(key) or ([] if key in ("platforms", "genres",
-                                                                                         "metadata")
-                                                                          else None)
-                                                  for key in ("platforms", "year_from", "year_to", "genres",
-                                                              "max_bytes", "metadata", "min_stars", "games_dir",
-                                                              "esde_dir", "doubles")}))
+        profiles.append(Profile(name, backend, by_hand=values.get("by_hand") or {},
+                                **{key: values.get(key) or ([] if key in lists else None) for key in keys}))
     return sorted(profiles, key=lambda profile: profile.name.casefold())
 
 
@@ -608,7 +643,8 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
             by_category = {category: [path.removeprefix("./") for path in paths if path.removeprefix("./") in own]
                            for category, paths in (item.get("media") or {}).items()}
             media = [path for paths in by_category.values() for path in paths]
-            exported = set(exported_media(profile.backend, by_category))  # what the target gets (Merkliste 81)
+            # what the target gets (Merkliste 81, 164)
+            exported = set(exported_media(profile.backend, transferred({"media": by_category}, profile.leave_out)["media"]))
             claimed.update(game_files)
             claimed.update(media)
             rating = item.get("rating")

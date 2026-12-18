@@ -1167,22 +1167,34 @@ class ProfileForm:
             check = ttk.Checkbutton(wanted, text=tr(f"profile.metadata.{name}"), variable=self.metadata[name])
             check.grid(row=number // 3, column=number % 3, sticky="w", padx=(0, 10))
             entries.append(check)
+        from workbench_profiles import TRANSFERS  # what goes to the target where a game has it (164)
+
+        ttk.Label(fields, text=tr("profile.field.transfer"), wraplength=label_width).grid(row=6, column=0, sticky="w",
+                                                                                          pady=3)
+        going = ttk.Frame(fields)
+        going.grid(row=6, column=1, sticky="w", padx=(12, 0), pady=3)
+        self.transfer = {}
+        for number, name in enumerate(TRANSFERS):
+            self.transfer[name] = tk.BooleanVar(frame, profile is None or name not in profile.leave_out)
+            check = ttk.Checkbutton(going, text=tr(f"profile.transfer.{name}"), variable=self.transfer[name])
+            check.grid(row=number // 4, column=number % 4, sticky="w", padx=(0, 10))
+            entries.append(check)
         from workbench_profiles import DOUBLES  # a game there several times: all, the larger, the smaller (155)
 
-        ttk.Label(fields, text=tr("profile.field.doubles"), wraplength=label_width).grid(row=6, column=0, sticky="w",
+        ttk.Label(fields, text=tr("profile.field.doubles"), wraplength=label_width).grid(row=7, column=0, sticky="w",
                                                                                          pady=3)
         self.doubles = ttk.Combobox(fields, width=30, state="readonly",
                                     values=[tr(f"profile.doubles.{name}") for name in ("both", *DOUBLES)])
         self.doubles.current(DOUBLES.index(profile.doubles) + 1 if profile is not None and profile.doubles in DOUBLES
                              else 0)
-        self.doubles.grid(row=6, column=1, sticky="w", padx=(12, 0), pady=3)
+        self.doubles.grid(row=7, column=1, sticky="w", padx=(12, 0), pady=3)
         entries.append(self.doubles)
         # Where the export goes (Merkliste 35): empty for Targets; an SD card's ROMs, ES-DE's folder for Android
         self.games_dir = tk.StringVar(frame, (profile.games_dir or "") if profile is not None else "")
         self.esde_dir = tk.StringVar(frame, (profile.esde_dir or "") if profile is not None else "")
         for row, (key, variable, default) in enumerate((
                 ("profile.field.games_dir", self.games_dir, "Targets/…/ROMs"),
-                ("profile.field.esde_dir", self.esde_dir, "Targets/…/ES-DE")), 7):
+                ("profile.field.esde_dir", self.esde_dir, "Targets/…/ES-DE")), 8):
             ttk.Label(fields, text=tr(key, default=default), wraplength=label_width).grid(
                 row=row, column=0, sticky="w", pady=3)
             place = ttk.Frame(fields)
@@ -1218,7 +1230,8 @@ class ProfileForm:
     def state(self) -> tuple:
         """All fields as they stand."""
         return (*(variable.get() for variable in (self.name, self.year_from, self.year_to, self.size, self.stars,
-                                                  self.games_dir, self.esde_dir, *self.metadata.values())),
+                                                  self.games_dir, self.esde_dir, *self.metadata.values(),
+                                                  *self.transfer.values())),
                 self.backend.current(), self.doubles.current(), frozenset(self.platforms.checked), frozenset(self.genres.checked))
 
     def _check_tree(self, frame, row: int, column: int, items, checked: set, heading: str = ""):
@@ -1270,7 +1283,8 @@ class ProfileForm:
                                  self.year_from.get(), self.year_to.get(), self.size.get(),
                                  self.genres.checked, [name for name, variable in self.metadata.items() if variable.get()],
                                  self.stars.get(), self.games_dir.get(), self.esde_dir.get(),
-                                 (None, *DOUBLES)[self.doubles.current()])
+                                 (None, *DOUBLES)[self.doubles.current()],
+                                 [name for name, variable in self.transfer.items() if variable.get()])
 
     def _choose_folder(self, variable) -> None:
         """The program's own folder choice for a target folder (an SD card's ROMs), in place of the form, as
