@@ -50,9 +50,14 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
     esc = tr("keys.esc")
     zoom = [(tr("keys.zoom_key"), "keys.font_size")] if window else []
     if context == GAME:
+        # The window shows the media; the terminal version has keys for what are buttons there.
+        left_right = "Left Right" if ascii else "← →"
+        medium = [(left_right, "keys.choose_medium"), ("Enter", "keys.open_medium")] if window else []
+        search = [] if window else [("s", "scrape.search.button"), ("Enter", "keys.close_game_view")]
         sections = [
             ("keys.section.game", [("e", "keys.edit_game_here"), ("F2", "keys.rename_file"),
-                                   ("#", "keys.number"), ("Enter", "keys.close_game_view"),
+                                   ("#", "keys.number"), *medium, (tr("keys.page_keys"), "keys.other_game"),
+                                   ("o", "keys.game_folder"), *search,
                                    ("g", "keys.close_report"), (f"q  {esc}", "keys.back_to_list"),
                                    *zoom, ("F1  ?", "keys.this_overview")]),
         ]
