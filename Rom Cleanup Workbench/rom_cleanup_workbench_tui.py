@@ -2318,7 +2318,7 @@ class ProfileScreen(Screen):
         labels = {key: split_hint(tr(key, default=default)) for key, default in (
             ("profile.field.name", ""), ("profile.field.backend", ""), ("profile.field.years", ""),
             ("profile.field.size", ""), ("profile.field.stars", ""), ("profile.field.metadata", ""),
-            ("profile.field.doubles", ""),
+            ("profile.field.transfer", ""), ("profile.field.doubles", ""),
             ("profile.field.games_dir", "Targets/…/ROMs"), ("profile.field.esde_dir", "Targets/…/ES-DE"))}
         from rich.cells import cell_len
 
@@ -2374,6 +2374,15 @@ class ProfileScreen(Screen):
                                        profile is not None and name in profile.metadata,
                                        id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
                 yield hint("profile.field.metadata")
+            with Horizontal(classes="edit-row"):  # what goes to the target where a game has it (164)
+                from workbench_profiles import TRANSFERS
+
+                yield label("profile.field.transfer")
+                with Container(id="profile-transfer-grid"):
+                    for name in TRANSFERS:
+                        yield Checkbox(tr(f"profile.transfer.{name}"), profile is None or name not in profile.leave_out,
+                                       id=f"profile-transfer-{name}", classes="profile-metadata", compact=True)
+                yield hint("profile.field.transfer")
             with Horizontal(classes="edit-row"):  # a game there several times: all, the larger, the smaller (155)
                 from workbench_profiles import DOUBLES
 
@@ -2420,12 +2429,13 @@ class ProfileScreen(Screen):
     def state(self) -> tuple:
         """All fields as they stand."""
         from textual.widgets import SelectionList
-        from workbench_profiles import PROFILE_METADATA
+        from workbench_profiles import PROFILE_METADATA, TRANSFERS
 
         fields = ("name", "year-from", "year-to", "size", "stars", "games-dir", "esde-dir")
         return (*(self.query_one(f"#profile-{name}", Input).value for name in fields),
                 self.query_one("#profile-backend", Select).value, self.query_one("#profile-doubles", Select).value,
                 *(self.query_one(f"#profile-metadata-{name}").value for name in PROFILE_METADATA),
+                *(self.query_one(f"#profile-transfer-{name}").value for name in TRANSFERS),
                 *(frozenset(self.query_one(f"#profile-{name}", SelectionList).selected)
                   for name in ("platforms", "genres")))
 
@@ -2476,7 +2486,7 @@ class ProfileScreen(Screen):
 
     def action_save(self) -> None:
         from textual.widgets import SelectionList
-        from workbench_profiles import PROFILE_METADATA, profile_from_form, save_profile
+        from workbench_profiles import PROFILE_METADATA, TRANSFERS, profile_from_form, save_profile
 
         try:
             profile = profile_from_form(
@@ -2486,7 +2496,8 @@ class ProfileScreen(Screen):
                 self.query_one("#profile-size", Input).value, self.query_one("#profile-genres", SelectionList).selected,
                 [name for name in PROFILE_METADATA if self.query_one(f"#profile-metadata-{name}").value],
                 self.query_one("#profile-stars", Input).value, self.query_one("#profile-games-dir", Input).value,
-                self.query_one("#profile-esde-dir", Input).value, self.query_one("#profile-doubles", Select).value)
+                self.query_one("#profile-esde-dir", Input).value, self.query_one("#profile-doubles", Select).value,
+                [name for name in TRANSFERS if self.query_one(f"#profile-transfer-{name}").value])
             save_profile(self.root_folder, profile, old_name=self.profile.name if self.profile is not None else None)
         except (OSError, ValueError) as error:
             self.app.show_message("error", tr("profile.label").rstrip(": "), str(error))
@@ -2876,7 +2887,7 @@ class WorkbenchApp(App):
     .profile-dash { width: 3; text-align: center; }
     .profile-hint { width: 1fr; color: #777777; margin-left: 2; }
     .profile-group { margin-top: 1; }
-    #profile-metadata-grid { layout: grid; grid-size: 3; grid-columns: auto; grid-gutter: 0 2; width: auto;
+    #profile-metadata-grid, #profile-transfer-grid { layout: grid; grid-size: 3; grid-columns: auto; grid-gutter: 0 2; width: auto;
                              height: auto; }
     .profile-metadata { width: auto; }
     #profile-lists { height: 16; margin-top: 1; }  /* smaller, so that the fields above have room (Merkliste 104) */
