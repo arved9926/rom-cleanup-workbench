@@ -23,6 +23,8 @@ Wie du das Programm installierst, steht in der [Übersicht](../README.de.md#inst
 
 **Windows:** Das Setup spricht die sechs Sprachen des Programms und legt auf Wunsch eine Verknüpfung auf dem Desktop an. **Deinstallieren** geht in den Windows-Einstellungen unter Apps. Die Einstellungen in `%APPDATA%\Rom Cleanup Workbench` und alle Game-Repositorys bleiben stehen. Die Terminal-Version ist in den Windows-Paketen nicht enthalten.
 
+**Linux, unterstützte Systeme:** Die Pakete brauchen einen PC mit x86_64 und glibc 2.35 oder neuer, also eine Distribution ab etwa 2022: Ubuntu ab 22.04, Linux Mint ab 21, Debian ab 12, dazu aktuelle Versionen von Fedora und Arch. Deine Version zeigt `ldd --version`. Ältere Systeme werden nicht unterstützt, etwa Ubuntu 20.04 und Debian 11, auch nicht RHEL, Rocky und Alma Linux 8 und 9.
+
 **Linux, `.tar.gz`:** `install.sh` legt einen Eintrag im Menü des Desktops und den Befehl `rom-cleanup-workbench` an, nur für dich und ohne `sudo`; `./rom-cleanup-workbench/install.sh --remove` nimmt beides wieder weg. Der Ordner selbst muss bleiben, denn das Programm läuft darin. Die Einstellungen liegen in `~/.config/rom-cleanup-workbench` und bleiben auch bei einer neuen Version.
 
 ### Docker (zum Beispiel auf einer Synology)
