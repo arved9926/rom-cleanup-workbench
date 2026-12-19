@@ -2321,16 +2321,16 @@ class ScanAllTests(OverviewWindowBase):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         panel = window.overview_panel
-        widgets = [panel.hide_box, *panel.buttons]
+        widgets = [panel.hide_box, *panel.buttons[:-2], panel.golden_group]
         for width in (1900, 900):
             window.root.geometry(f"{width}x700")
             for _ in range(5):
                 window.root.update()
             right = panel.controls.winfo_width()
             for widget in widgets:
-                self.assertTrue(widget.winfo_manager(), (width, widget.cget("text")))
-                self.assertGreaterEqual(widget.winfo_x(), 0, (width, widget.cget("text")))
-                self.assertLessEqual(widget.winfo_x() + widget.winfo_reqwidth(), right, (width, widget.cget("text")))
+                self.assertTrue(widget.winfo_manager(), (width, str(widget)))
+                self.assertGreaterEqual(widget.winfo_x(), 0, (width, str(widget)))
+                self.assertLessEqual(widget.winfo_x() + widget.winfo_reqwidth(), right, (width, str(widget)))
             lines = panel.controls.lines(right)
             self.assertEqual([widget for line in lines for widget in line], widgets)  # the order stays
             if width == 900:
@@ -12580,7 +12580,8 @@ class GoldenButtonTests(OverviewWindowBase):
         window.open_folder(self.roms)
         panel = window.overview_panel
         texts = [button.cget("text") for button in panel.buttons]
-        self.assertEqual(texts[-2:], ["View golden copy (g)", "Update golden copy... (F12)"])
+        self.assertEqual(texts[-2:], ["View (g)", "Update... (F12)"])
+        self.assertEqual(panel.golden_group.heading.cget("text"), "Golden copy")  # Merkliste 184
         self.assertNotIn("Export...", texts)
         window.open_golden()
         with mock.patch.object(window, "ask", side_effect=AssertionError("asked")):
@@ -13648,7 +13649,8 @@ class GoldenViewTests(OverviewWindowBase):
         window.open_folder(self.roms)
         window.open_golden()
         panel = window.golden_panel
-        buttons = panel.controls[1:]
+        buttons = [panel.profile_group, panel.scrape_button, panel.back_button]
+        self.assertEqual(panel.profile_group.heading.cget("text"), "Profile Maintenance")  # Merkliste 186
         for _ in range(5):
             window.root.update()
         row = panel.button_row
@@ -13657,9 +13659,25 @@ class GoldenViewTests(OverviewWindowBase):
         self.assertLess(row.winfo_width(), needed)  # too narrow for one line
         self.assertEqual([button for line in row.lines(row.winfo_width()) for button in line], buttons)
         for button in buttons:
-            self.assertGreaterEqual(button.winfo_x(), 0, button.cget("text"))
-            self.assertLessEqual(button.winfo_x() + button.winfo_reqwidth(), row.winfo_width(), button.cget("text"))
-            self.assertLessEqual(button.winfo_y() + button.winfo_reqheight(), row.winfo_height(), button.cget("text"))
+            self.assertGreaterEqual(button.winfo_x(), 0, str(button))
+            self.assertLessEqual(button.winfo_x() + button.winfo_reqwidth(), row.winfo_width(), str(button))
+            self.assertLessEqual(button.winfo_y() + button.winfo_reqheight(), row.winfo_height(), str(button))
+
+    def test_the_buttons_of_a_group_wrap_in_a_narrow_window(self):
+        window = self.make_window(self.roms)
+        from rom_cleanup_workbench_window import _ButtonGroup
+
+        group = _ButtonGroup(window.root, "Profiles")  # on its own: the page's row would fit it to the window again
+        for text in ("New...", "Edit...", "Delete", "Export..."):
+            group.add(text, lambda: None)
+        group.update_idletasks()
+        needed = sum(button.winfo_reqwidth() + 8 for button in group.buttons) - 8
+        for width, lines in ((needed, 1), (needed - 1, 2), (1, 4), (needed, 1)):
+            group.fit(width)
+            self.assertEqual(len(group._lines), lines)
+            self.assertEqual([button for line in group._lines for button in line], group.buttons)
+            if lines < 4:
+                self.assertLessEqual(group.row.winfo_reqwidth(), width)
 
     def test_the_labels_of_the_profile_form_make_room_for_its_fields(self):
         window = self.make_window(self.roms)
@@ -13729,7 +13747,7 @@ class GoldenViewTests(OverviewWindowBase):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
         panel = window.overview_panel
-        view = next(button for button in panel.buttons if button.cget("text") == "View golden copy (g)")
+        view = next(button for button in panel.buttons if button.cget("text") == "View (g)")
         view.invoke()
         self.assertIsNotNone(window.golden_panel)
         self.assertEqual(window.golden_panel.back_button.cget("text"), "Back to the collection (g)")
@@ -15984,8 +16002,8 @@ class ExportFolderTests(TargetProfileTests):
         self.assertEqual(sorted(read), sorted(set(read)))  # each gamelist.xml once
         self.assertTrue(asked.called)
         self.assertEqual(plan.files, 0)  # sizes and times from the listing: everything is there already
-        self.assertTrue([text for text in said if text.startswith("Checking the media: ")])
-        self.assertTrue([text for text in said if text.startswith("Checking the target: ")])
+        self.assertTrue([text for text in said if "Checking the media: " in text])
+        self.assertTrue([text for text in said if "Checking the target: " in text])
 
     def test_the_folders_are_stored_and_checked(self):
         import workbench_profiles
@@ -18718,8 +18736,8 @@ class NewGameViewTerminalTests(OverviewTerminalBase):
             self.assertEqual(app._highlighted()[1].path.name, "Only (Japan).nes")
 
 
-class IntegrationFindingsTests(OverviewWindowBase):
-    """Merkliste 173 to 179: what the integration test of 0.50.1 found."""
+class FindingsBase(OverviewWindowBase):
+    """What the tests of the integration findings share."""
 
     def build(self):
         import workbench_golden
@@ -18731,6 +18749,10 @@ class IntegrationFindingsTests(OverviewWindowBase):
 
     def golden(self, *parts):
         return self.repository.folder / "Golden Copy" / Path(*parts)
+
+
+class IntegrationFindingsTests(FindingsBase):
+    """Merkliste 173 to 179: what the integration test of 0.50.1 found."""
 
     def forget(self, path):
         import workbench_db
@@ -19073,3 +19095,195 @@ class ScrapeDiscsTests(ScrapeRunBase):
         workbench_db.scan_all(self.roms, config=self.config)
         [job] = self.plan(only="psx").jobs
         self.assertEqual(list(job.gaps), ["boxart"])  # the publisher the first disc's entry names is known
+
+
+class LastUpdatesTests(FindingsBase):
+    """Merkliste 185, 187, 190, 191, 192."""
+
+    def cue(self, name, *files, folder="segacd"):
+        (self.roms / folder).mkdir(exist_ok=True)
+        self.write(folder, name, "".join(f'FILE "{file}" BINARY\n  TRACK 01 MODE1/2352\n' for file in files).encode())
+
+    def test_a_cue_that_names_a_missing_file_is_corrected_in_the_golden_copy(self):
+        from workbench_export import _golden_info
+
+        for disc in (1, 2):
+            self.cue(f"Dracula (USA) (Disc {disc}).cue", f"DRACULA CD{disc}.BIN")
+            self.write("segacd", f"Dracula (USA) (Disc {disc}).bin", str(disc).encode() * 900)
+        before = (self.roms / "segacd" / "Dracula (USA) (Disc 1).cue").read_bytes()
+        self.build()
+        self.assertIn('FILE "Dracula (USA) (Disc 1).bin" BINARY',
+                      self.golden("segacd", "Dracula (USA) (Disc 1).cue").read_text())
+        self.assertEqual((self.roms / "segacd" / "Dracula (USA) (Disc 1).cue").read_bytes(), before)
+        self.assertEqual(sorted(item["rom"] for item in _golden_info(self.golden("segacd"))),
+                         ["Dracula (USA) (Disc 1).cue", "Dracula (USA) (Disc 2).cue"])
+        plan, _outcome = self.build()
+        self.assertEqual((plan.jobs, plan.deletions), ([], []))  # nothing is written again
+
+    def test_a_cue_is_corrected_only_where_it_is_certain(self):
+        from workbench_profiles import cue_corrections
+
+        def corrected(files, *there):
+            self.cue("Game (USA).cue", *files)
+            return cue_corrections(self.roms / "segacd", "Game (USA).cue", {name.casefold(): name for name in there})
+
+        self.assertEqual(corrected(["x.bin"], "Game (USA).bin"), {"x.bin": "Game (USA).bin"})
+        self.assertEqual(corrected(["C:\\rips\\x.bin"], "Game (USA).bin"), {"C:\\rips\\x.bin": "Game (USA).bin"})
+        self.assertEqual(corrected(["GAME (usa).BIN"], "Game (USA).bin"), {})  # there, only in other letters
+        self.assertEqual(corrected(["x.bin"], "Other.bin"), {})
+        self.assertEqual(corrected(["x.bin"], "Game (USA).iso"), {})
+        self.assertEqual(corrected(["a.bin", "b.bin"], "Game (USA).bin"), {})
+        self.assertEqual(corrected(["Game (USA).bin", "b.bin"], "Game (USA).bin"), {})
+        tracks = ["Game (USA) (Track 01).bin", "Game (USA) (Track 02).bin"]
+        self.assertEqual(corrected(["Old (Track 1).bin", "Old (Track 2).bin"], *tracks),
+                         {"Old (Track 1).bin": tracks[0], "Old (Track 2).bin": tracks[1]})
+        self.assertEqual(corrected(["Old (Track 1).bin", "Old (Track 3).bin"], *tracks), {})
+
+    def test_a_correct_cue_is_copied_as_it_is(self):
+        self.cue("Fine (USA).cue", "Fine (USA).bin")
+        self.write("segacd", "Fine (USA).bin", b"f" * 900)
+        plan, _outcome = self.build()
+        job = next(job for job in plan.jobs if job.path == "segacd/Fine (USA).cue")
+        self.assertIsNone(job.text)
+
+    def test_a_medium_of_two_categories_is_copied_once(self):
+        import workbench_export
+
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.write("nes", "cover.png", b"png")
+        (self.roms / "nes" / "gamelist.xml").write_text(
+            "<gameList><game><path>./Title (USA).nes</path><name>Title</name><image>./cover.png</image>"
+            "<mix>./cover.png</mix></game></gameList>", encoding="utf-8")
+        self.build()
+        target = self.roms.parent / "card"
+        import workbench_profiles
+
+        profile = workbench_profiles.Profile("Card", "batocera", games_dir=str(target))
+        plan = workbench_export.export_plan(self.roms, "batocera", self.config, profile=profile)
+        [platform] = plan.platforms
+        self.assertEqual(len(platform.media), len({job[1] for job in platform.media}))
+        outcome = workbench_export.run_export(plan)
+        on_card = [path for path in (target / "nes").rglob("*") if path.is_file()]
+        self.assertEqual(outcome.copied + outcome.gamelists, len(on_card))
+        text = (target / "nes" / "gamelist.xml").read_text(encoding="utf-8")
+        self.assertEqual(text.count("<image>") + text.count("<mix>"), 2)  # both are still named
+        self.assertIn(translations.tr("export.read_again"), outcome.message(plan))
+        again = workbench_export.export_plan(self.roms, "batocera", self.config, profile=profile)
+        self.assertEqual((again.files, again.deletions), (0, []))
+        self.assertNotIn(translations.tr("export.read_again"), workbench_export.run_export(again).message(again))
+
+    def test_many_small_files_do_not_promise_hours(self):
+        from workbench_golden import TimeLeft
+
+        now = [0.0]
+        left = TimeLeft(900 * 2 ** 20, clock=lambda: now[0], files=810)  # 800 tiny files, then 10 of 90 MB
+        for _ in range(800):
+            now[0] += 0.05
+            left.add(1000, files=1)
+        self.assertGreater(now[0], 20)
+        seconds = (left.clock() - left.start) * (left.total - left.done) / left.done
+        self.assertLess(seconds, 300)  # by the bytes alone it would be more than 12 hours
+        self.assertTrue(left.text())
+
+    def test_one_bar_over_the_whole_preparation(self):
+        import workbench_export
+        import workbench_golden
+        import workbench_profiles
+
+        self.write("nes", "Title (USA).nes", b"usa")
+        self.write("snes", "Other (USA).sfc", b"other")
+        seen = []
+
+        def report(text, done, total):
+            seen.append((text, done / total))
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(
+            self.roms, self.config, scan=True, **workbench_golden.golden_progress(report)))
+        self.assertEqual({text.split(":")[0] for text, _share in seen} - {"Step 2 of 4"},
+                         {"Step 1 of 4", "Step 3 of 4", "Step 4 of 4"})
+        self.assertEqual([share for _text, share in seen], sorted(share for _text, share in seen))
+        self.assertEqual(seen[-1][1], 1)
+        for profile in (None, workbench_profiles.Profile("Card", "batocera", games_dir=str(self.roms.parent / "card"))):
+            seen.clear()
+            workbench_export.export_plan(self.roms, "batocera", self.config, report, profile=profile)
+            steps = 2 if profile is None else 4
+            self.assertEqual({text.split(":")[0] for text, _share in seen},
+                             {f"Step {number} of {steps}" for number in range(1, steps + 1)})
+            self.assertEqual([share for _text, share in seen], sorted(share for _text, share in seen))
+            self.assertEqual(seen[-1][1], 1)
+
+
+class MenuEntryTests(unittest.TestCase):
+    """Merkliste 188: the AppImage in the menu of the Linux desktop."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.base = Path(folder.name)
+        inside = self.base / "mounted"
+        inside.mkdir()
+        (inside / "rom-cleanup-workbench.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nExec=rom-cleanup-workbench %F\n\n[Desktop Action Tutorial]\n"
+            "Exec=rom-cleanup-workbench --tutorial\n", encoding="utf-8")
+        (inside / "rom-cleanup-workbench.png").write_bytes(b"png")
+        self.app = self.base / "My $ 100% Apps" / "RomCleanupWorkbench-0.50.1-x86_64.AppImage"
+        self.start(self.app)
+        for patch in (mock.patch.object(sys, "platform", "linux"), mock.patch("shutil.which", return_value=None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def start(self, app):
+        patch = mock.patch.dict(os.environ, {"APPIMAGE": str(app), "APPDIR": str(self.base / "mounted"),
+                                             "XDG_DATA_HOME": str(self.base / "data")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_entry_starts_the_appimage_and_goes_again(self):
+        import workbench_menu
+
+        self.assertIsNone(workbench_menu.entered())
+        self.assertFalse(workbench_menu.follow())  # without an entry nothing is written unasked
+        self.assertFalse(workbench_menu.entry_file().exists())
+        workbench_menu.add_entry()
+        text = workbench_menu.entry_file().read_text(encoding="utf-8")
+        self.assertIn("100%% Apps", text)
+        self.assertIn("\\\\$ 100", text)
+        self.assertEqual(text.count("Exec="), 2)
+        self.assertNotIn("Exec=rom-cleanup-workbench", text)
+        self.assertIn('" %F\n', text)
+        self.assertIn('" --tutorial\n', text)
+        self.assertEqual(workbench_menu.entered(), str(self.app))
+        self.assertTrue(workbench_menu.icon_file().is_file())
+        self.assertTrue(workbench_menu.remove_entry())
+        self.assertFalse(workbench_menu.entry_file().exists() or workbench_menu.icon_file().exists())
+        self.assertFalse(workbench_menu.remove_entry())
+
+    def test_a_newer_appimage_takes_the_entry_over(self):
+        import workbench_menu
+
+        workbench_menu.add_entry()
+        self.assertFalse(workbench_menu.follow())
+        newer = self.base / "RomCleanupWorkbench-0.51-x86_64.AppImage"
+        self.start(newer)
+        self.assertTrue(workbench_menu.follow())
+        self.assertEqual(workbench_menu.entered(), str(newer))
+
+    def test_outside_an_appimage_nothing_happens(self):
+        import workbench_menu
+
+        with mock.patch.dict(os.environ):
+            del os.environ["APPIMAGE"]
+            self.assertIsNone(workbench_menu.appimage())
+            self.assertFalse(workbench_menu.follow())
+
+
+class MenuQuestionTests(OverviewWindowBase):
+    def test_the_window_asks_once(self):
+        window = self.make_window(self.roms)
+        with mock.patch("workbench_menu.appimage", return_value=Path("/x/Rom.AppImage")), \
+                mock.patch("workbench_menu.entered", return_value=None), \
+                mock.patch("workbench_menu.add_entry") as added, \
+                mock.patch("rom_cleanup_workbench_window.messagebox.askyesno", return_value=True) as asked:
+            window.offer_menu_entry()
+            window.offer_menu_entry()
+        self.assertEqual((asked.call_count, added.call_count), (1, 1))

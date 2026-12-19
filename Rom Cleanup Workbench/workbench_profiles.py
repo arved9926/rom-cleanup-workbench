@@ -448,8 +448,8 @@ def read_index_file(path: Path) -> bytes | None:
     return data
 
 
-def _referenced(folder: Path, rom: str) -> list[str]:
-    """The files a .cue, .gdi or .m3u names, relative to the folder."""
+def _named_by(folder: Path, rom: str) -> list[str]:
+    """The names in a .cue, .gdi or .m3u, as they are written there."""
     path = folder / rom
     suffix = path.suffix.casefold()
     if suffix not in (".cue", ".gdi", ".m3u"):
@@ -471,16 +471,65 @@ def _referenced(folder: Path, rom: str) -> list[str]:
                 names.append(parts[4].strip('"'))
         elif line and not line.startswith("#"):
             names.append(line)
-    base = PurePosixPath(rom).parent
-    return [str(base / PurePosixPath(name.replace("\\", "/"))) for name in names]
+    return names
 
 
-def belonging(folder: Path, rom: str) -> list[str]:
+def _beside(rom: str, name: str) -> str:
+    return str(PurePosixPath(rom).parent / PurePosixPath(name.replace("\\", "/")))
+
+
+_TRACK = re.compile(r"\(?\btrack\s*0*(\d+)\)?", re.IGNORECASE)
+
+
+def cue_corrections(folder: Path, rom: str, known: dict[str, str], names=None) -> dict[str, str]:
+    """{the name in the .cue rom: the file that is meant} for the files it names that are not there
+    (Merkliste 185): "DRACULA UNLEASHED CD1.BIN" in "Dracula Unleashed (USA) (Disc 1).cue" is the .bin of the
+    .cue's own name beside it, with several tracks the one of that track. Only where it is certain: no file
+    stands for two names, or for one the .cue names rightly. known: casefolded -> the files of the folder."""
+    names = _named_by(folder, rom) if names is None else names
+    missing = [name for name in names if _beside(rom, name).casefold() not in known]
+    if not missing:
+        return {}
+    cue = PurePosixPath(rom)
+    tracks = {}  # (extension, track) -> the files named like the .cue
+    for key, file in known.items():
+        path = PurePosixPath(key)
+        stem = cue.stem.casefold()
+        if str(path.parent) != str(cue.parent).casefold() or not path.stem.startswith(stem):
+            continue
+        rest = path.stem[len(stem):].strip()
+        track = _TRACK.fullmatch(rest)
+        if not rest or track:
+            tracks.setdefault((path.suffix, int(track.group(1)) if track else None), []).append(file)
+    found = {}
+    for name in missing:
+        path = PurePosixPath(name.replace("\\", "/"))
+        track = _TRACK.search(path.stem)
+        meant = tracks.get((path.suffix.casefold(), int(track.group(1)) if track else None), [])
+        if len(meant) != 1:
+            return {}
+        found[name] = meant[0]
+    right = {_beside(rom, name).casefold() for name in names if name not in found}
+    taken = [file.casefold() for file in found.values()]
+    return {} if len(set(taken)) < len(taken) or right & set(taken) else found
+
+
+def _referenced(folder: Path, rom: str, known: dict[str, str] | None = None) -> list[str]:
+    """The files a .cue, .gdi or .m3u names, relative to the folder. known (casefolded -> file): a name in a
+    .cue that is not there gives the file that is meant."""
+    if PurePosixPath(rom).suffix.casefold() not in (".cue", ".gdi", ".m3u"):
+        return []
+    names = _named_by(folder, rom)
+    meant = cue_corrections(folder, rom, known, names) if known and rom.casefold().endswith(".cue") else {}
+    return [meant.get(name) or _beside(rom, name) for name in names]
+
+
+def belonging(folder: Path, rom: str, known: dict[str, str] | None = None) -> list[str]:
     """Every file of a game of several files, without rom itself: what it names, and what those name in turn (an
     .m3u its .cue files, each .cue its tracks), relative to the folder (Merkliste 179)."""
     found, waiting, seen = [], [rom], {rom.casefold()}
     while waiting:
-        for name in _referenced(folder, waiting.pop(0)):
+        for name in _referenced(folder, waiting.pop(0), known):
             if name.casefold() not in seen:
                 seen.add(name.casefold())
                 found.append(name)
@@ -498,7 +547,7 @@ def games_parts(folder: Path, files) -> dict[str, list[str]]:
     if not lists:
         return {}
     with ThreadPoolExecutor(max_workers=16) as pool:  # a network drive answers side by side (Merkliste 52)
-        named = dict(zip(lists, pool.map(lambda file: belonging(folder, file), lists)))
+        named = dict(zip(lists, pool.map(lambda file: belonging(folder, file, known), lists)))
     parts = {file: [known[name.casefold()] for name in names if name.casefold() in known]
              for file, names in named.items()}
     order = {".m3u": 0}

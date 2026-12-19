@@ -378,11 +378,17 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     unless it names others, Merkliste 35); the files an earlier export of it wrote and it no longer takes are
     planned for removal, games no export of it wrote are counted as foreign, and the gamelists are mixed into
     those the target has, unless fresh (after its folders were emptied). offer: with too little room, folders
-    that could be emptied are offered; not again after that was done. progress(text, done, total) counts the
-    platforms."""
+    that could be emptied are offered; not again after that was done. progress(text, done, total) shows
+    one bar over all the passes."""
     from translations import tr
     from workbench_db import _same_content
-    from workbench_golden import _free_space, golden_folder
+    from workbench_golden import Stages, _free_space, golden_folder
+
+    # the profile's games, the folders, the media, the target: the shares of the time (Merkliste 191)
+    stages = Stages(progress, (45, 7, 40, 8) if profile is not None else (15, 85))
+    first = 1 if profile is not None else 0
+    checking, media_step, target_step = (stages.step(first + 1), stages.step(first + 2),
+                                         stages.step(4) if profile is not None else None)
 
     root = Path(root)
     golden = golden_folder(root)
@@ -394,7 +400,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         from workbench_profiles import select
 
         backend = profile.backend
-        selection = (select(root, profile, only_taken=True, progress=progress, infos=infos)
+        selection = (select(root, profile, only_taken=True, progress=stages.step(1), infos=infos)
                      if golden is not None else None)
         chosen = selection.files() if selection is not None else {}
     elif golden is not None:
@@ -444,8 +450,8 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     if chosen is not None:  # a profile: only the folders it takes from are read and counted (Merkliste 76)
         platforms = [(folder, system) for folder, system in platforms if folder in chosen]
     for number, (folder, system) in enumerate(platforms, 1):
-        if progress:
-            progress(tr("export.checking", platform=folder), number, len(platforms))
+        if checking:
+            checking(tr("export.checking", platform=folder), number, len(platforms))
         source_dir = golden / folder
         game_files = _game_files(source_dir)
         if not game_files:
@@ -518,16 +524,16 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             stat = listings.stat(source_dir / relative)
             platform.size += stat.st_size if stat is not None else 0
         plan.platforms.append(platform)
-    _plan_information(plan, infos, listings, progress)
+    _plan_information(plan, infos, listings, media_step)
     if profile is not None:
         wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
         plan.deletions = sorted(path for path in plan.own if path not in wanted
                                 and not _emulator_path(plan.target, path))
         _plan_old_gamelists(plan)
         if not fresh:
-            plan.foreign = _foreign(plan, progress)
+            plan.foreign = _foreign(plan, target_step)
     plan.free = _free_space(target)
-    _check_space(plan, listings, offer and profile is not None, progress)
+    _check_space(plan, listings, offer and profile is not None, target_step)
     return plan
 
 
@@ -1105,6 +1111,9 @@ def _add_medium(platform: ExportPlatform, source: Path, target: Path, used: dict
     """Plans one medium; a target name another source has taken gets the platform folder's name."""
     if used.get(target) not in (None, source):
         target = target.with_name(f"{target.stem} [{platform.folder}]{target.suffix}")
+    if used.get(target) == source:
+        platform.wanted.add(target)
+        return target  # named in two categories (image and mix): copied and counted once (Merkliste 187)
     used[target] = source
     platform.wanted.add(target)
     if not convert and _unchanged(source, target, listings):
@@ -1270,6 +1279,8 @@ class ExportOutcome:
             text += "\n" + tr("export.done_information", gamelists=self.gamelists, converted=self.converted)
         if self.removed:
             text += "\n" + tr("export.removed", count=self.removed)
+        if self.copied or self.converted or self.gamelists or self.removed:
+            text += "\n\n" + tr("export.read_again")  # Merkliste 192
         if self.errors:
             text += "\n\n" + tr("export.errors", errors="\n".join(self.errors[:20]))
         return text
@@ -1328,7 +1339,7 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
     if plan.profile is not None:
         _write_lists(plan, outcome)  # before the files: an export cut short still knows its own (Merkliste 175)
     total, done = plan.files, 0
-    left = TimeLeft(plan.size)
+    left = TimeLeft(plan.size, files=sum(len(platform.copies) + len(platform.media) for platform in plan.platforms))
     made: set[Path] = set()  # folders that are there: asked once, not per file (an SD card answers slowly)
     for platform in plan.platforms:
         source_dir, target_dir = plan.root / platform.folder, plan.target / platform.target
@@ -1350,10 +1361,11 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                     with Image.open(source) as picture:
                         put_in_place(target, lambda part, picture=picture: picture.save(part, "PNG"))
                     outcome.converted += 1
+                    left.add(source.stat().st_size, files=1)  # as planned: the size of the source
                     continue
                 copy_whole(source, target)
                 outcome.copied += 1
-                left.add(target.stat().st_size)
+                left.add(target.stat().st_size, files=1)
             except Exception as error:  # OSError, or a picture Pillow cannot read
                 outcome.errors.append(f"{platform.folder}: {source.name}: {error}")
     for path, text in plan.texts:  # muOS's descriptions

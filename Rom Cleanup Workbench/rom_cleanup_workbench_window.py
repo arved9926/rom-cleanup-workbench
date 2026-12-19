@@ -38,7 +38,7 @@ from workbench_state import (  # noqa: F401  (SETTINGS_PATH and the scope names 
     DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SETTINGS_PATH,
     format_kb, load_confirmed_saves, load_hide_empty, load_last_collection, load_list_sort, load_overview_sort,
     load_scope, save_hide_empty, save_last_collection, save_list_sort, save_overview_sort, save_scope,
-    load_compact, save_compact, load_font_size, save_font_size, folder_line, scan_share,
+    load_compact, save_compact, load_font_size, save_font_size, folder_line, load_menu_asked, save_menu_asked, scan_share,
 )
 from workbench_state import SCOPES as _SCOPES
 from workbench_state import drives as _drives
@@ -988,11 +988,11 @@ class GoldenPanel:
         self.controls = [self.choice]  # greyed out while the program works (Merkliste 38)
         row = self.button_row = _FlowRow(controls)  # what does not fit moves to a further line
         row.grid(row=0, column=2, sticky="ew")
+        self.profile_group = _ButtonGroup(row, tr("profile.group"))
         for key, command in (("profile.new", window.new_profile), ("profile.edit", window.edit_profile),
                              ("profile.delete", window.delete_profile), ("profile.export", window.export_profile)):
-            button = ttk.Button(row, text=tr(key), command=command)
-            row.add(button)
-            self.controls.append(button)
+            self.controls.append(self.profile_group.add(tr(key), command))
+        row.add(self.profile_group)
         # What is missing comes from ScreenScraper (Merkliste 163); while it runs the button stops it.
         self.scrape_button = ttk.Button(row, text=tr("scrape.button"), command=window.scrape)
         row.add(self.scrape_button)
@@ -2148,23 +2148,72 @@ class _FlowRow(ttk.Frame):
             used += need
         return result
 
+    def _height(self, widget) -> int:
+        """Of the buttons of a group only: its heading stands above the line of the other widgets."""
+        group = getattr(widget, "row", None)
+        return (group if group is not None else widget).winfo_reqheight()
+
     def _layout(self) -> None:
         self._pending = False
         width = self.winfo_width()
         if width <= 1:  # not drawn yet: one line, laid out again once the frame has its width
             width = sum(item.winfo_reqwidth() + self._GAP for item in self.items)
+        for item in self.items:
+            if isinstance(item, _ButtonGroup):
+                item.fit(width)
         y = 0
         for line in self.lines(width):
             height = max((widget.winfo_reqheight() for widget in line), default=0)
+            middle = height - max((self._height(widget) for widget in line), default=0) // 2
             x = width
             for widget in reversed(line):
                 x -= widget.winfo_reqwidth()
-                widget.place(x=x, y=y + (height - widget.winfo_reqheight()) // 2)
+                below = self._height(widget) - self._height(widget) // 2
+                widget.place(x=x, y=y + min(height, middle + below) - widget.winfo_reqheight())
                 x -= self._GAP
             y += height + (self._GAP // 2)
         y = max(1, y - self._GAP // 2)
         if int(self.cget("height")) != y:
             self.configure(height=y)
+
+
+class _ButtonGroup(ttk.Frame):
+    """Buttons that belong together under one heading with a line, like the table's headings (Merkliste 184, 186)."""
+
+    def __init__(self, master, title: str) -> None:
+        super().__init__(master)
+        self.heading = ttk.Label(self, text=title, font="TkHeadingFont", foreground=_WHITE, anchor="center")
+        self.heading.pack(fill="x")
+        tk.Frame(self, height=1, background=_LINE_COLOR).pack(fill="x", pady=(1, 3))
+        self.row = ttk.Frame(self)
+        self.row.pack(anchor="e")
+        self.buttons: list = []
+        self._lines: list = []
+
+    def add(self, text: str, command) -> ttk.Button:
+        button = ttk.Button(self.row, text=text, command=command)
+        self.buttons.append(button)
+        self.fit(None)
+        return button
+
+    def fit(self, width: int | None) -> None:
+        """Puts the buttons side by side, in a window too narrow for that into further lines."""
+        lines, used = [[]], 0
+        for button in self.buttons:
+            need = button.winfo_reqwidth() + (_FlowRow._GAP if lines[-1] else 0)
+            if width is not None and lines[-1] and used + need > width:
+                lines.append([])
+                need, used = button.winfo_reqwidth(), 0
+            lines[-1].append(button)
+            used += need
+        if lines == self._lines:
+            return
+        self._lines = lines
+        for line, buttons in enumerate(lines):
+            for column, button in enumerate(buttons):
+                button.grid(row=line, column=column, sticky="ew", padx=(_FlowRow._GAP if column else 0, 0),
+                            pady=(_FlowRow._GAP // 2 if line else 0, 0))
+        self.update_idletasks()  # the new size, for the line the group stands in
 
 
 class OverviewPanel:
@@ -2202,12 +2251,14 @@ class OverviewPanel:
                              ("overview.scan", self.show_scan_menu),
                              ("overview.merge", window._merge_key),
                              ("overview.rename", window._rename_key),
-                             ("overview.sources", window._sources_key),
-                             ("golden.view_button", window._view_golden),
-                             ("golden.button", window.confirm_delete)):
+                             ("overview.sources", window._sources_key)):
             button = ttk.Button(self.controls, text=tr(key), command=command)
             self.controls.add(button)
             self.buttons.append(button)
+        self.golden_group = _ButtonGroup(self.controls, tr("golden.overview.title"))
+        self.buttons.append(self.golden_group.add(tr("golden.view_short"), window._view_golden))
+        self.buttons.append(self.golden_group.add(tr("golden.update_short"), window.confirm_delete))
+        self.controls.add(self.golden_group)
         self.golden_button, self.scan_button = self.buttons[-1], self.buttons[1]
         self.scan_button.configure(text=self.scan_button.cget("text") + " ▾")  # it opens a menu
 
@@ -5213,7 +5264,7 @@ class ReviewWindow:
 
     def build_golden(self) -> None:
         """Plans the golden copy in the background, asks once, then copies; the collection is only read."""
-        from workbench_golden import golden_plan, run_golden
+        from workbench_golden import golden_plan, golden_progress, run_golden
 
         root = self.collection_root
         title = tr("golden.title")
@@ -5256,15 +5307,8 @@ class ReviewWindow:
                                golden=str(plan.golden)).split("\n")[0])
             back()
 
-        def scanning(platform, number, count, done, total, report) -> None:
-            report(tr("overview.scanning", platform=platform, done=done, total=total, number=number, count=count),
-                   *scan_share(number, count, done, total))
-
-        self._in_background(lambda report: golden_plan(root, config, lambda platform, number, count: report(
-            tr("golden.planning", platform=platform, number=number, count=count), number, count), scan=True,
-            scanning=lambda *state: scanning(*state, report), comparing=lambda done, total: report(
-                tr("golden.comparing", done=done, total=total), done, total)), planned,
-            banner=tr("golden.patience"))
+        self._in_background(lambda report: golden_plan(root, config, scan=True, **golden_progress(report)), planned,
+                            banner=tr("golden.patience"))
 
     def _merge_key(self) -> None:
         """j or Merge... in the overview: first on the platform to merge, then on the target."""
@@ -5908,7 +5952,29 @@ class ReviewWindow:
         self.folder_button.state(["disabled"] if self._questions or self.folder_panel or self.settings_panel or busy
                                  else ["!disabled"])
 
+    def offer_menu_entry(self) -> None:
+        """The AppImage asks once whether it may put itself into the desktop's menu (Merkliste 188); an entry that
+        starts another file (moved, or an older version) is set to this one."""
+        import workbench_menu
+
+        program = workbench_menu.appimage()
+        if program is None:
+            return
+        if workbench_menu.follow():
+            self.status.set(tr("menu.followed", file=program))
+        elif workbench_menu.entered() is None and not load_menu_asked(self.settings_path):
+            yes = messagebox.askyesno(tr("menu.title"), tr("menu.question", file=program), parent=self.root)
+            save_menu_asked(self.settings_path)
+            if yes:
+                try:
+                    workbench_menu.add_entry()
+                except OSError as error:
+                    messagebox.showerror(tr("menu.title"), str(error), parent=self.root)
+                else:
+                    self.status.set(tr("menu.done"))
+
     def run(self) -> int:
+        self.root.after(800, self.offer_menu_entry)
         directory = self.directory
         if directory is None and self.practice is not None:
             self.status.set(tr("window.choose_folder_status"))

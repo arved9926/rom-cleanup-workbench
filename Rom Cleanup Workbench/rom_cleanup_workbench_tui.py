@@ -4599,7 +4599,7 @@ class WorkbenchApp(App):
 
     def build_golden(self, screen: OverviewScreen) -> None:
         """F12 in the overview: plans the golden copy in the background, asks once, then copies."""
-        from workbench_golden import GoldenOutcome, golden_plan, run_golden
+        from workbench_golden import GoldenOutcome, golden_plan, golden_progress, run_golden
 
         title = tr("golden.title")
         try:
@@ -4627,16 +4627,8 @@ class WorkbenchApp(App):
 
             self.ask("question", title, plan.message(), then=answered)
 
-        def scanning(platform, number, count, done, total, report) -> None:
-            report(tr("overview.scanning", platform=platform, done=done, total=total, number=number, count=count),
-                   *scan_share(number, count, done, total))
-
         self._in_background(screen, lambda report: golden_plan(
-            self.collection_root, config, lambda platform, number, count: report(
-                tr("golden.planning", platform=platform, number=number, count=count), number, count), scan=True,
-            scanning=lambda *state: scanning(*state, report), comparing=lambda done, total: report(
-                tr("golden.comparing", done=done, total=total), done, total)), planned,
-            banner=tr("golden.patience"))
+            self.collection_root, config, scan=True, **golden_progress(report)), planned, banner=tr("golden.patience"))
 
     def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A

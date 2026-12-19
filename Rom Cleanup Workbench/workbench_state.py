@@ -70,6 +70,7 @@ _LIST_SORT_KEY = "list_sort"
 _COMPACT_KEY = "only_game_names"
 _SORT_KEY = "overview_sort"
 _FONT_KEY = "font_size"
+_MENU_KEY = "menu_entry_asked"  # the AppImage asked for its menu entry (Merkliste 188)
 SCOPE_MARKED = "marked"
 SCOPE_REMOVED = "removed"
 SCOPE_ALL_FILES = "all"
@@ -248,6 +249,14 @@ def load_compact(path: Path) -> bool:
 
 def save_compact(path: Path, compact: bool) -> None:
     _save_settings(path, **{_COMPACT_KEY: bool(compact)})
+
+
+def load_menu_asked(path: Path) -> bool:
+    return _load_settings(path).get(_MENU_KEY) is True
+
+
+def save_menu_asked(path: Path) -> None:
+    _save_settings(path, **{_MENU_KEY: True})
 
 
 def load_font_size(path: Path) -> int | None:
