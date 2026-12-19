@@ -2532,10 +2532,11 @@ class ProfileScreen(Screen):
         from textual.widgets import SelectionList
         from workbench_genres import genre_name
         from workbench_export import backend_label
-        from workbench_platforms import BACKENDS
+        from workbench_platforms import BACKENDS, media_root
         from workbench_profiles import genre_items
 
         profile = self.profile
+        backend = profile.backend if profile is not None and profile.backend in BACKENDS else BACKENDS[0]
         title = tr("profile.form_edit", name=profile.name) if profile is not None else tr("profile.form_new")
         yellow = "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341"
         size = profile.max_bytes / 1024 ** 3 if profile is not None and profile.max_bytes else None
@@ -2548,7 +2549,7 @@ class ProfileScreen(Screen):
             ("profile.field.name", ""), ("profile.field.backend", ""), ("profile.field.years", ""),
             ("profile.field.size", ""), ("profile.field.stars", ""), ("profile.field.metadata", ""),
             ("profile.field.transfer", ""), ("profile.field.doubles", ""),
-            ("profile.field.games_dir", "Targets/…/ROMs"), ("profile.field.esde_dir", "Targets/…/ES-DE"))}
+            ("profile.field.games_dir", "Targets/…/ROMs"), ("profile.field.esde_dir", f"Targets/…/{media_root(backend)}"))}
         from rich.cells import cell_len
 
         width = min(max(cell_len(label) for label, _hint in labels.values()) + 2, 34)  # longer ones wrap
@@ -2568,7 +2569,6 @@ class ProfileScreen(Screen):
                             placeholder=labels["profile.field.name"][1], compact=True)
             with Horizontal(classes="edit-row"):
                 yield label("profile.field.backend")
-                backend = profile.backend if profile is not None and profile.backend in BACKENDS else BACKENDS[0]
                 yield Select([(backend_label(name), name) for name in BACKENDS], value=backend, allow_blank=False,
                              id="profile-backend", compact=True)
             with Horizontal(classes="edit-row profile-group"):
@@ -2696,6 +2696,14 @@ class ProfileScreen(Screen):
             self.action_cancel()
         elif event.button.id in ("profile-games-dir-choose", "profile-esde-dir-choose"):
             self.choose_folder(event.button.id.removesuffix("-choose"))
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        """Another device: the folder an empty field stands for is another for muOS (Merkliste 193)."""
+        if event.select.id == "profile-backend":
+            from workbench_platforms import media_root
+
+            self.query_one("#profile-esde-dir", Input).placeholder = split_hint(
+                tr("profile.field.esde_dir", default=f"Targets/…/{media_root(event.value)}"))[1]
 
     def choose_folder(self, ident: str) -> None:
         """The program's own folder choice for a target folder (Merkliste 112); it starts at the typed folder, or

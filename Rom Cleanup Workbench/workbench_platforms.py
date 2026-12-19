@@ -182,6 +182,11 @@ def base_backend(backend: str) -> str:
     return BASES.get(backend, backend)
 
 
+def media_root(backend: str) -> str:
+    """The folder beside the games that takes the information and media: MUOS for muOS, ES-DE for Android."""
+    return "MUOS" if backend == MUOS else "ES-DE"
+
+
 # RetroPie's system folders: the systems of its platforms.cfg (RetroPie-Setup, platforms.cfg, 85 systems).
 RETROPIE_FOLDERS = frozenset("""
 3do ags amiga amstradcpc apple2 arcade arcadia atari2600 atari5200 atari7800 atari800 atarijaguar atarilynx

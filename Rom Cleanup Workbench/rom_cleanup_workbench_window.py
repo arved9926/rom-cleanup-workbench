@@ -1404,7 +1404,7 @@ class ProfileForm:
     def __init__(self, window: "ReviewWindow", profile, folders: list[str]):
         from workbench_export import backend_label
         from workbench_genres import genre_name
-        from workbench_platforms import BACKENDS
+        from workbench_platforms import BACKENDS, media_root
         from workbench_profiles import genre_items
 
         self.window = window
@@ -1501,9 +1501,9 @@ class ProfileForm:
         self.esde_dir = tk.StringVar(frame, (profile.esde_dir or "") if profile is not None else "")
         for row, (key, variable, default) in enumerate((
                 ("profile.field.games_dir", self.games_dir, "Targets/…/ROMs"),
-                ("profile.field.esde_dir", self.esde_dir, "Targets/…/ES-DE")), 8):
-            ttk.Label(fields, text=tr(key, default=default), wraplength=label_width).grid(
-                row=row, column=0, sticky="w", pady=3)
+                ("profile.field.esde_dir", self.esde_dir, f"Targets/…/{media_root(self.backends[self.backend.current()])}")), 8):
+            label = ttk.Label(fields, text=tr(key, default=default), wraplength=label_width)
+            label.grid(row=row, column=0, sticky="w", pady=3)
             place = ttk.Frame(fields)
             place.grid(row=row, column=1, sticky="w", padx=(12, 0), pady=3)
             entry = ttk.Entry(place, textvariable=variable, width=44)
@@ -1511,6 +1511,9 @@ class ProfileForm:
             entries.append(entry)
             ttk.Button(place, text=tr("profile.choose_folder"),
                        command=lambda variable=variable: self._choose_folder(variable)).pack(side="left", padx=(8, 0))
+        self.esde_label = label  # the last one: its folder is another for muOS than for Android (Merkliste 193)
+        self.backend.bind("<<ComboboxSelected>>", lambda _event: self.esde_label.configure(text=tr(
+            "profile.field.esde_dir", default=f"Targets/…/{media_root(self.backends[self.backend.current()])}")))
         for widget in entries:  # what is typed stays text: the window's keys do not act here
             widget.bindtags((str(widget), widget.winfo_class(), "all"))
             widget.bind("<Escape>", lambda _event: window.leave_profile_form() or "break")
