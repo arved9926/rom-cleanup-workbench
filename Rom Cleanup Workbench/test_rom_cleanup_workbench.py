@@ -10652,7 +10652,9 @@ class ExportInformationTests(OverviewWindowBase):
         self.assertEqual((target_name("fbneo", MUOS), muos_catalogue("fbneo")), ("fbneo", "Arcade"))
         self.assertIsNone(target_name("ps2", MUOS))
         media = {"boxart": ["b.jpg"], "screenshot": ["s.png"], "manual": ["m.pdf"], "video": ["v.mp4"]}
-        self.assertEqual(muos_media(media), [("box", "b.jpg"), ("preview", "s.png"), ("manual", "m.pdf")])
+        self.assertEqual(muos_media(media), [("box", "b.jpg"), ("preview", "s.png")])
+        media["manual"].append("m.txt")  # Merkliste 194: muOS shows a manual only as text, no PDF
+        self.assertEqual(muos_media(media)[2:], [("manual", "m.txt")])
 
     def test_a_picture_that_is_no_png_is_counted(self):
         import workbench_db
@@ -14272,6 +14274,17 @@ class ProfilePageTests(GoldenViewTests):
             window.export_to("batocera")
         self.assertEqual(background.call_args.kwargs["banner"], translations.tr("export.dry_run"))
 
+    def test_the_folder_an_empty_field_stands_for_follows_the_device(self):
+        """Merkliste 193: muOS takes MUOS, not ES-DE."""
+        window = self.page()
+        window.new_profile()
+        form = window.profile_form
+        for backend, folder in (("muos", "Targets/…/MUOS"), ("anbernic_android", "Targets/…/ES-DE")):
+            form.backend.current(form.backends.index(backend))
+            form.backend.event_generate("<<ComboboxSelected>>")
+            window.root.update()
+            self.assertIn(folder, str(form.esde_label.cget("text")))
+
     def test_a_target_folder_is_chosen_with_the_program_s_own_folder_choice(self):
         """Merkliste 112: Choose... opens the own folder choice in place of the form, not Windows' dialog; it starts
         at the typed folder (or the nearest that exists), and Cancel brings the form back unchanged."""
@@ -15029,6 +15042,11 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertIs(app.screen, form)
             self.assertEqual(form.query_one("#profile-esde-dir", Input).value, str(card))
+            field = form.query_one("#profile-esde-dir", Input)  # Merkliste 193: the folder follows the device
+            for backend, folder in (("muos", "Targets/…/MUOS"), ("anbernic_android", "Targets/…/ES-DE")):
+                form.query_one("#profile-backend").value = backend
+                await pilot.pause()
+                self.assertIn(folder, field.placeholder)
 
     async def test_the_short_fields_can_be_told_apart(self):
         """Merkliste 111: year, size and stars stand one under the other; each has its own width and, when empty,
@@ -16004,6 +16022,25 @@ class ExportFolderTests(TargetProfileTests):
         self.assertEqual(plan.files, 0)  # sizes and times from the listing: everything is there already
         self.assertTrue([text for text in said if "Checking the media: " in text])
         self.assertTrue([text for text in said if "Checking the target: " in text])
+
+    def test_a_pdf_an_earlier_export_put_into_muos_goes(self):
+        """Merkliste 194: muOS cannot show it."""
+        import workbench_db
+        import workbench_export
+        import workbench_golden
+
+        media = self.roms / "snes" / "manuals"
+        media.mkdir()
+        rom = next(path for path in sorted((self.roms / "snes").iterdir()) if path.suffix in (".sfc", ".zip"))
+        (media / f"{rom.stem}.pdf").write_bytes(b"%PDF")
+        workbench_db.scan_all(self.roms)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
+        profile = self.profile(backend="muos", games_dir=str(self.card("ROMS")), esde_dir=str(self.card("MUOS")))
+        with mock.patch.object(workbench_export, "_MUOS_MANUALS", (".pdf", ".txt")):
+            self.export(profile)  # as before the change
+        self.assertEqual(len(list(self.card("MUOS").rglob("*.pdf"))), 1)
+        self.export(profile)
+        self.assertEqual(list(self.card("MUOS").rglob("*.pdf")), [])
 
     def test_the_folders_are_stored_and_checked(self):
         import workbench_profiles

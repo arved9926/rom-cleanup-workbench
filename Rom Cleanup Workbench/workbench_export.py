@@ -26,7 +26,7 @@ Game information and media go along in the form of the target, read from the gol
 Knulli and Batocera get the gamelist.xml and the media in the platform folder, as in the golden copy;
 Anbernic's stock Linux one picture per game, Imgs/<ROM name>.png, and no gamelist; Android (ES-DE)
 ES-DE/gamelists/<system>/gamelist.xml and the media in ES-DE/downloaded_media/<system>/<covers, screenshots
-...>, named like the ROM; muOS the games in ROMS/<folder muOS knows> and box art, preview, manual and the
+...>, named like the ROM; muOS the games in ROMS/<folder muOS knows> and box art, preview, a manual that is a text and the
 description in MUOS/info/catalogue/<system>/<box, preview, manual, text>/<ROM name> (Merkliste 80).
 """
 from __future__ import annotations
@@ -37,8 +37,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from workbench_platforms import (
-    ANBERNIC_ANDROID, ANBERNIC_LINUX, BACKENDS, BATOCERA, MUOS, ONION, RETROPIE, base_backend, muos_catalogue,
-    target_name,
+    ANBERNIC_ANDROID, ANBERNIC_LINUX, BACKENDS, BATOCERA, MUOS, ONION, RETROPIE, base_backend, media_root,
+    muos_catalogue, target_name,
 )
 
 # The folder below the target that holds the platform folders.
@@ -419,7 +419,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         plan.parents = len(selection.parents())
         plan.orphans = selection.orphans
     plan.esde = (Path(profile.esde_dir) if profile is not None and profile.esde_dir
-                 else plan.target.parent / ("MUOS" if backend == MUOS else "ES-DE"))
+                 else plan.target.parent / media_root(backend))
     if profile is not None:
         plan.own = set(_exported_before(plan.target))
         if backend in (ANBERNIC_ANDROID, MUOS):
@@ -1179,7 +1179,7 @@ def exported_media(backend: str, media: dict) -> list:
 
 
 _MUOS_PREVIEW = ("image", "screenshot", "titlescreen", "titleshot", "mix", "miximage")
-_MUOS_MANUALS = (".pdf", ".epub", ".cbz", ".txt")  # what muOS opens as a manual
+_MUOS_MANUALS = (".txt",)  # muOS shows a manual only as plain text, no PDF (Merkliste 194)
 
 
 def muos_media(media: dict) -> list:
@@ -1204,8 +1204,8 @@ def muos_media(media: dict) -> list:
 
 def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, item: dict,
                 converting: bool, listings: _Listings) -> None:
-    """muOS: MUOS/info/catalogue/<system's catalogue>/box|preview/<ROM name>.png, manual/<ROM name>.pdf and the
-    description as text/<ROM name>.txt (Merkliste 80); a picture in another format is converted if Pillow is
+    """muOS: MUOS/info/catalogue/<system's catalogue>/box|preview/<ROM name>.png, manual/<ROM name>.txt (only
+    a text, no PDF) and the description as text/<ROM name>.txt (Merkliste 80, 194); a picture in another format is converted if Pillow is
     there, else counted as left out."""
     catalogue = muos_catalogue(platform.system)
     if catalogue is None:
