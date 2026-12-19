@@ -531,13 +531,31 @@ def _platform_jobs(root: Path, folder: str, results, name: str, taken: dict, job
     # goes ("001 Game.cue" named "001 Game.bin", which was Game.bin) or stays, F2.
     moved = {PurePosixPath(old).name: PurePosixPath(new).name for old, new in names.items()
              if PurePosixPath(old).name != PurePosixPath(new).name}
-    for relative, destination in names.items() if moved else ():
+    wrong = corrected_cues(directory, names)  # a .cue that names a file that is not there (Merkliste 185)
+    for relative, destination in names.items() if moved or wrong else ():
         path = PurePosixPath(relative)
         if path.suffix.casefold() in _REFERENCING and jobs.get(f"{name}/{destination}") is not None:
-            text = _renamed_references(directory / relative, moved)
+            text = _renamed_references(directory / relative, moved | {
+                named: PurePosixPath(names[file]).name for named, file in wrong.get(relative, {}).items()})
             if text is not None:
                 jobs[f"{name}/{destination}"] = Job(f"{name}/{destination}", folder, directory / relative, text)
     return names
+
+
+def corrected_cues(directory: Path, files) -> dict[str, dict[str, str]]:
+    """.cue -> {the name it gives: the file beside it that is meant}, for the .cue among files (relative to
+    directory) that name a file that is not there."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from workbench_profiles import cue_corrections
+
+    cues = [file for file in files if PurePosixPath(file).suffix.casefold() == ".cue"]
+    if not cues:
+        return {}
+    known = {file.casefold(): file for file in files}
+    with ThreadPoolExecutor(max_workers=16) as pool:  # a network drive answers side by side (Merkliste 52)
+        found = zip(cues, pool.map(lambda cue: cue_corrections(directory, cue, known), cues))
+    return {cue: corrections for cue, corrections in found if corrections}
 
 
 def _placed_files(directory: Path, files, results, places: dict) -> dict[str, str]:
@@ -554,7 +572,7 @@ def _placed_files(directory: Path, files, results, places: dict) -> dict[str, st
     beside: dict[tuple[str, str], str] = {}  # (folder, stem) -> its folder
     inside: dict[str, str] = {}  # a game's folder -> its folder
     for relative, folder in list(placed.items()):
-        for other in belonging(directory, relative):
+        for other in belonging(directory, relative, known):
             if other.casefold() in known:
                 placed[known[other.casefold()]] = folder
         path = PurePosixPath(_without_initial(relative))
@@ -1158,12 +1176,13 @@ def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
 
 
 def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=None,
-                comparing=None) -> GoldenPlan:
+                comparing=None, filling=None) -> GoldenPlan:
     """What updating the golden copy does; reads the collection, writes nothing there (only the database).
     progress(platform, number, count) counts the platforms. scan: platforms never scanned or changed since
     their scan are scanned first (quickly: only what changed), rather than left as their golden copy is;
     scanning(platform, number, count, done, total) reports that. comparing(done, total) counts the files
-    compared with the golden copy at the end."""
+    compared with the golden copy at the end; filling, like progress, the platforms of the collections only for
+    information and media (without it progress counts them). golden_progress makes one bar of them all."""
     from translations import tr
     from workbench_db import (
         CHANGED, NO_GAMES, NO_GAMES_STATES, NOT_SCANNED, Collection, _inside, folder_path, golden_target,
@@ -1198,8 +1217,8 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         from translations import tr as _tr
         from workbench_enrich import enrich_from_donors, enrich_within
 
-        plan.enriched = enrich_from_donors(root, config, progress)
-        within = enrich_within(root, config, progress)  # the arcade folders among themselves (Merkliste 69)
+        plan.enriched = enrich_from_donors(root, config, filling or progress)
+        within = enrich_within(root, config, filling or progress)  # the arcade folders among themselves (Merkliste 69)
         if within:
             plan.enriched.append((_tr("golden.within"), within))
     with Collection(root) as collection:
@@ -1481,17 +1500,20 @@ class GoldenOutcome:
 
 class TimeLeft:
     """The time left while files are written (Merkliste 63): from the bytes written so far and the time
-    they took, not from the number of files (a CD image is a hundred times an NES ROM). Nothing in the
+    they took; a file counts as FILE_COST bytes more, for making it takes a card or a network drive that long
+    (Merkliste 190: after hundreds of tiny files of a port the big ones seemed to need hours). Nothing in the
     first 20 seconds, when the guess would still jump."""
 
-    def __init__(self, total: int, clock=None):
+    FILE_COST = 1024 * 1024
+
+    def __init__(self, total: int, clock=None, files: int = 0):
         import time
 
         self.clock = clock or time.monotonic
-        self.total, self.done, self.start = max(total, 0), 0, self.clock()
+        self.total, self.done, self.start = max(total, 0) + files * self.FILE_COST, 0, self.clock()
 
-    def add(self, size: int) -> None:
-        self.done += max(size, 0)
+    def add(self, size: int, files: int = 0) -> None:
+        self.done += max(size, 0) + files * self.FILE_COST
 
     def text(self) -> str:
         """", noch etwa 2 h 10 min" for the end of a progress line, or nothing yet."""
@@ -1511,6 +1533,49 @@ class TimeLeft:
         return tr("time.left", span=span)
 
 
+class Stages:
+    """One bar over a work of several passes that each count from the beginning: it only moves forward, and the
+    line names the step (Merkliste 191). weights: the share of the time each pass usually takes."""
+
+    def __init__(self, report, weights):
+        self.report, self.weights, self.reached = report, list(weights), 0
+
+    def step(self, number: int):
+        """report(text, done, total) for the pass number (from 1); None if nobody wants the progress."""
+        from translations import tr
+
+        if self.report is None:
+            return None
+        whole, before = sum(self.weights), sum(self.weights[:number - 1])
+
+        def report(text: str, done: int, total: int) -> None:
+            share = min(1, done / max(total, 1))
+            self.reached = max(self.reached, round(1000 * (before + self.weights[number - 1] * share) / whole))
+            self.report(tr("progress.step", step=number, steps=len(self.weights), text=text), self.reached, 1000)
+
+        return report
+
+
+def golden_progress(report) -> dict:
+    """golden_plan's arguments that show its passes as one bar: scanning, filling from other collections,
+    planning, comparing. The first two have nothing to do where everything is current."""
+    from translations import tr
+    from workbench_state import scan_share
+
+    stages = Stages(report, (15, 10, 70, 5))
+    scan, fill, planning, compare = (stages.step(number) for number in (1, 2, 3, 4))
+
+    def platforms(step):
+        return lambda platform, number, count: step(
+            tr("golden.planning", platform=platform, number=number, count=count), number, count)
+
+    return {"scanning": lambda platform, number, count, done, total: scan(
+                tr("overview.scanning", platform=platform, done=done, total=total, number=number, count=count),
+                *scan_share(number, count, done, total)),
+            "filling": platforms(fill), "progress": platforms(planning),
+            "comparing": lambda done, total: compare(tr("golden.comparing", done=done, total=total), done, total)}
+
+
 def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
     """Brings the golden copy up to date: real copies, an older file of ours is deleted before it is
     replaced; deletes only files of ours. A file that fails is named and the others go on.
@@ -1522,7 +1587,6 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
     if plan.problem is not None:
         return outcome
     total, done = len(plan.jobs) + len(plan.deletions), 0
-    left = TimeLeft(plan.needed)
     plan.golden.mkdir(parents=True, exist_ok=True)
     with Collection(plan.root) as collection:
         moved = _moved_games(plan, collection)
@@ -1539,6 +1603,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
                 _remove_empty_folders(target.parent, plan.golden)
             except OSError as error:
                 outcome.errors.append(f"{path}: {error}")
+        left = TimeLeft(plan.needed, files=len(plan.jobs))
         for job in plan.jobs:
             done += 1
             if progress:
@@ -1560,7 +1625,7 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
                     outcome.copied += 1
                     source = _source_key(plan.root, job.source)
                 size, mtime = _stamp(target)
-                left.add(size)
+                left.add(size, files=1)
                 collection.set_golden_file(job.path, job.folder, source, size, mtime)
             except OSError as error:
                 outcome.errors.append(f"{job.path}: {error}")

@@ -1710,6 +1710,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--deep-scan", "--full", dest="full", action="store_true",
                         help="with --scan-all: read every file again (deep scan)")
+    mode.add_argument("--remove-menu-entry", action="store_true",
+                      help="Linux: take the menu entry of the AppImage away again")
     parser.add_argument(
         "--tui", action="store_true",
         help="use the terminal version instead of the window (automatic on Linux without a graphical display)",
@@ -1902,6 +1904,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _apply_language(args)
+    if args.remove_menu_entry:
+        from workbench_menu import remove_entry
+
+        print(tr("menu.removed" if remove_entry() else "menu.none"))
+        return 0
     if args.tutorial is not None:
         error = _open_tutorial(args)
         if error is not None:

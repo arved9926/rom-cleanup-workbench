@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Linux program of Rom Cleanup Workbench (Merkliste 116): a folder made by PyInstaller, packed
-# as .tar.gz (with install.sh for the menu entry) and as AppImage, for x86_64.
+# as AppImage, for x86_64. It puts itself into the desktop's menu (workbench_menu.py, Merkliste 188).
 #
 #   sh installer/build_linux.sh [version]
 #
@@ -10,8 +10,7 @@
 # The build happens in BUILD_DIR (default /tmp/rom-cleanup-workbench-build), on a Linux file system, so that
 # the files keep their execute bits; appimagetool is fetched once into it, APPIMAGETOOL names another one.
 # Without a version the last Git tag gives it (v0.32 -> 0.32).
-# Results in installer/Output: rom-cleanup-workbench-<version>-linux-x86_64.tar.gz and
-# RomCleanupWorkbench-<version>-x86_64.AppImage. Nothing of it belongs in the repository.
+# Result in installer/Output: RomCleanupWorkbench-<version>-x86_64.AppImage. Nothing of it belongs in the repository.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -54,17 +53,7 @@ Name[fr]=Tutoriel
 Name[ja]=チュートリアル
 Exec=$name --tutorial"
 
-# .tar.gz: the program folder, the icon, the menu entry and install.sh
-package="$work/$name"
-cp -a "$dist/$name" "$package"
-cp "$work/$name.png" "$package/$name.png"
-printf '%s\n' "$desktop" > "$package/$name.desktop"
-cp "$here/linux/install.sh" "$package/install.sh"
-chmod +x "$package/install.sh" "$package/$name"
-tarball="$output/$name-$version-linux-$arch.tar.gz"
-tar -C "$work" --owner=0 --group=0 -czf "$tarball" "$name"
-
-# AppImage: the same folder in an AppDir
+# AppImage: the program folder, the icon and the menu entry in an AppDir
 appdir="$work/AppDir"
 mkdir -p "$appdir/usr/lib"
 cp -a "$dist/$name" "$appdir/usr/lib/$name"
@@ -84,4 +73,4 @@ appimage="$output/RomCleanupWorkbench-$version-$arch.AppImage"
 # extract-and-run: also without FUSE (WSL, containers)
 ARCH=$arch "$tool" --appimage-extract-and-run --no-appstream "$appdir" "$appimage"
 
-ls -la "$tarball" "$appimage"
+ls -la "$appimage"
