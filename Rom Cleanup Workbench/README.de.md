@@ -97,7 +97,7 @@ Es prüft keine Sets gegen DAT-Dateien; dafür sind Programme wie RomVault oder 
 | :--- | :--- | :--- |
 | **Knulli / Batocera** | `snes`, `megadrive` | `gamelist.xml` und `Media` |
 | **RetroPie** | wie Batocera, mit RetroPies eigenen Namen | `gamelist.xml` und `Media` |
-| **muOS** | `snes`, `wsc` | Katalog von muOS: Box, Vorschau, Anleitung, Text |
+| **muOS** | `snes`, `wsc` | Katalog von muOS: Box, Vorschau, Text |
 | **Onion (Miyoo Mini)** | `FC`, `PS` | ein Bild je Spiel in `Imgs`; keine Ports, kein ScummVM |
 | **Anbernic Linux** (Stock-Firmware) | `SFC`, `MD`, `PS` | ein Bild je Spiel in `Imgs` |
 | **Anbernic Android** | Namen von ES-DE: `snes`, `genesis` | `gamelists` und `downloaded_media` von ES-DE |

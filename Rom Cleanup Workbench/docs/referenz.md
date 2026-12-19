@@ -260,7 +260,7 @@ Die Liste `Profil:` über den Zeilen (oder `p`, das zum nächsten Profil weiters
 | Anbernic Linux | `Anbernic Linux/Roms` | Großbuchstaben der Stock-Firmware (`SFC`, `MD`, `PS`) |
 | Onion (Miyoo Mini) | `Onion/Roms` | wie Anbernic Linux (ein Bild je Spiel in `Imgs`), mit Onions Ordnern (`FC`, `PS`, `SEVENTYEIGHTHUNDRED`); Ports und ScummVM nicht, sie brauchen Onions eigene Verknüpfungen |
 | Anbernic Android | `Anbernic Android/ROMs` und `Anbernic Android/ES-DE` | ES-DE-Namen (`snes`, `genesis`), die auch Daijišhō und der RGLauncher nehmen |
-| muOS | `muOS/ROMS` und `muOS/MUOS/info/catalogue` | Namen, denen muOS selbst einen Kern zuordnet (`snes`, `wsc`); Box, Vorschau, Handbuch und Beschreibung im Katalog `<System>/box`, `preview`, `manual`, `text` |
+| muOS | `muOS/ROMS` und `muOS/MUOS/info/catalogue` | Namen, denen muOS selbst einen Kern zuordnet (`snes`, `wsc`); Box, Vorschau und Beschreibung im Katalog `<System>/box`, `preview`, `text`; ein Handbuch nur als Textdatei (`manual`), denn PDF zeigt muOS nicht. Verdecken die Bilder auf dem Gerät die Spielenamen: `Box Art Scale` unter `Configuration`, `Customisation` etwa auf 50 % |
 
 - Fehlt die Golden Copy einer Plattform oder ist sie veraltet, fragt `b` zuerst: *Erst aktualisieren* (wie `F12`, danach der Export), *So exportieren* oder *Abbrechen*. Ohne jede Golden Copy gibt es nichts zu exportieren.
 - RetroPie und Onion sind Varianten: Sie übernehmen Aufbau, Medien und Spielinformationen von Knulli / Batocera bzw. Anbernic Linux und haben nur eigene Ordnernamen. In der Auswahl stehen sie unter ihrer Basis.
