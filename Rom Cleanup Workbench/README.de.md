@@ -19,7 +19,7 @@ Macht aus mehreren ROM-Sammlungen eine saubere Kopie, die Golden Copy, und darau
 
 ## Installation
 
-Die fertigen Pakete stehen beim [neuesten Release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) unter **Assets**. Python brauchst du dafür nicht. `<Version>` steht für die Nummer, etwa `0.50`.
+Die fertigen Pakete stehen beim [neuesten Release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) unter **Assets**. Python brauchst du dafür nicht. `<Version>` steht für die Nummer, etwa `0.50.1`.
 
 ### Windows
 
@@ -31,43 +31,24 @@ Administratorrechte sind nicht nötig. Ohne Setup geht es auch: `RomCleanupWorkb
 
 ### Linux
 
-Die Pakete laufen auf PCs mit x86_64, unter den gängigen Distributionen ab etwa 2022. Fenster und Terminal-Version sind beide enthalten.
-
-**AppImage, eine einzige Datei:**
+Das AppImage ist eine einzige Datei und läuft auf PCs mit x86_64, unter den gängigen Distributionen ab etwa 2022 ([welche genau](docs/referenz.md#installation)). Fenster und Terminal-Version sind beide enthalten. Lege die Datei in einen Ordner, in dem sie bleiben soll, öffne dort ein Terminal und starte sie, hier für die Version 0.50.1:
 
 ```bash
-chmod +x RomCleanupWorkbench-*.AppImage
-./RomCleanupWorkbench-*.AppImage
+chmod +x RomCleanupWorkbench-0.50.1-x86_64.AppImage
+./RomCleanupWorkbench-0.50.1-x86_64.AppImage
 ```
 
-Fehlt `libfuse.so.2`, installiere `libfuse2` (auf Ubuntu ab 24.04 `libfuse2t64`) oder starte mit `--appimage-extract-and-run`.
-
-**tar.gz, mit Eintrag im Menü:**
-
-```bash
-tar -xzf rom-cleanup-workbench-*.tar.gz
-./rom-cleanup-workbench/install.sh
-```
+Beim ersten Start fragt das Programm, ob es sich in das Menü des Desktops eintragen soll.
 
 Über SSH startet von selbst die Terminal-Version, sonst mit `--tui`.
 
 ### Docker auf einem NAS
 
-Im Container läuft die Terminal-Version. Ein fertiges Image gibt es noch nicht, du baust es aus dem Quellcode:
-
-```bash
-cd "/volume1/docker/rom-cleanup-workbench/Rom Cleanup Workbench"
-sudo docker build -t rom-cleanup-workbench .
-sudo sh workbench-docker.sh -m /volume1/Spiele/Test /volume1/Spiele/Test/Game-Repository
-```
-
-- `-m` nennt den Ordner, in dem Sammlungen und Game-Repository liegen. Der Container sieht nur die Ordner, die du ihm gibst.
-- **ScreenScraper** geht hier nur mit eigenen Entwickler-Zugangsdaten, denn der Zugang des Programms steckt nur in den fertigen Paketen.
-- Ein unter Windows angelegtes Game-Repository öffnet das Programm im Container nicht. Lege dort ein eigenes an.
+Auf einem NAS läuft die Terminal-Version in einem Container, den du aus dem Quellcode baust. ScreenScraper geht dort nicht, denn der Zugang dafür steckt nur in den fertigen Paketen. Die Schritte stehen im [Benutzerhandbuch](<docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>), Abschnitt 6.3, und in der [Referenz](docs/referenz.md#docker-zum-beispiel-auf-einer-synology).
 
 ### Neue Version
 
-Unter Windows das neue Setup ausführen, unter Linux die alte Datei oder den Ordner ersetzen. Einstellungen und Game-Repositorys bleiben.
+Unter Windows das neue Setup ausführen, unter Linux die neue Datei einmal starten: Der Eintrag im Menü zieht von selbst nach. Einstellungen und Game-Repositorys bleiben.
 
 ## Erste Schritte
 
