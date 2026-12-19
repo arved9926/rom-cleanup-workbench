@@ -19,7 +19,7 @@ Transforme plusieurs collections de ROM en une seule copie propre, la copie de r
 
 ## Installation
 
-Les paquets prêts à l'emploi se trouvent dans la [dernière version publiée](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), sous **Assets**. Vous n'avez pas besoin de Python. `<Version>` désigne le numéro, par exemple `0.50`.
+Les paquets prêts à l'emploi se trouvent dans la [dernière version publiée](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), sous **Assets**. Vous n'avez pas besoin de Python. `<Version>` désigne le numéro, par exemple `0.50.1`.
 
 ### Windows
 
@@ -31,43 +31,24 @@ Aucun droit d'administrateur n'est nécessaire. Cela marche aussi sans le setup�
 
 ### Linux
 
-Les paquets fonctionnent sur les PC x86_64, avec les distributions courantes depuis 2022 environ. Ils contiennent la fenêtre et la version terminal.
-
-**AppImage, un seul fichier :**
+L'AppImage est un seul fichier et fonctionne sur les PC x86_64, avec les distributions courantes depuis 2022 environ ([lesquelles exactement](docs/reference.md#installation), en anglais). Elle contient la fenêtre et la version terminal. Placez le fichier dans un dossier où il peut rester, ouvrez-y un terminal et lancez-le, ici pour la version 0.50.1 :
 
 ```bash
-chmod +x RomCleanupWorkbench-*.AppImage
-./RomCleanupWorkbench-*.AppImage
+chmod +x RomCleanupWorkbench-0.50.1-x86_64.AppImage
+./RomCleanupWorkbench-0.50.1-x86_64.AppImage
 ```
 
-S'il manque `libfuse.so.2`, installez `libfuse2` (sur Ubuntu à partir de 24.04 `libfuse2t64`) ou lancez avec `--appimage-extract-and-run`.
-
-**tar.gz, avec une entrée de menu :**
-
-```bash
-tar -xzf rom-cleanup-workbench-*.tar.gz
-./rom-cleanup-workbench/install.sh
-```
+Au premier démarrage, le programme demande s'il doit s'ajouter au menu du bureau.
 
 Par SSH, la version terminal démarre d'elle-même, sinon avec `--tui`.
 
 ### Docker sur un NAS
 
-La version terminal tourne dans le conteneur. Il n'y a pas encore d'image prête à l'emploi ; vous la construisez à partir du code source :
-
-```bash
-cd "/volume1/docker/rom-cleanup-workbench/Rom Cleanup Workbench"
-sudo docker build -t rom-cleanup-workbench .
-sudo sh workbench-docker.sh -m /volume1/jeux/Test /volume1/jeux/Test/Game-Repository
-```
-
-- `-m` indique le dossier qui contient les collections et le dépôt de jeux. Le conteneur ne voit que les dossiers que vous lui donnez.
-- **ScreenScraper** ne fonctionne ici qu'avec vos propres identifiants de développeur, car seuls les paquets prêts à l'emploi contiennent l'accès du programme.
-- Dans le conteneur, le programme n'ouvre pas un dépôt de jeux créé sous Windows. Créez-y un dépôt à part.
+Sur un NAS, la version terminal tourne dans un conteneur que vous construisez à partir du code source. ScreenScraper n'y fonctionne pas, car seuls les paquets prêts à l'emploi contiennent l'accès nécessaire. Les étapes se trouvent dans le [guide utilisateur](<docs/Rom Cleanup Workbench - Guide utilisateur.pdf>), section 6.3, et dans la [référence](docs/reference.md#docker-for-example-on-a-synology) (en anglais).
 
 ### Nouvelle version
 
-Sous Windows, exécutez le nouveau setup ; sous Linux, remplacez l'ancien fichier ou l'ancien dossier. Les paramètres et les dépôts de jeux restent.
+Sous Windows, exécutez le nouveau setup ; sous Linux, lancez une fois le nouveau fichier : l'entrée du menu suit d'elle-même. Les paramètres et les dépôts de jeux restent.
 
 ## Premiers pas
 
@@ -116,7 +97,7 @@ Il ne vérifie pas les sets avec des fichiers DAT ; des programmes comme RomVau
 | :--- | :--- | :--- |
 | **Knulli / Batocera** | `snes`, `megadrive` | `gamelist.xml` et `Media` |
 | **RetroPie** | comme Batocera, avec les noms propres à RetroPie | `gamelist.xml` et `Media` |
-| **muOS** | `snes`, `wsc` | catalogue de muOS : boîte, aperçu, manuel, texte |
+| **muOS** | `snes`, `wsc` | catalogue de muOS : boîte, aperçu, texte |
 | **Onion (Miyoo Mini)** | `FC`, `PS` | une image par jeu dans `Imgs` ; ni ports ni ScummVM |
 | **Anbernic Linux** (firmware d'origine) | `SFC`, `MD`, `PS` | une image par jeu dans `Imgs` |
 | **Anbernic Android** | noms d'ES-DE : `snes`, `genesis` | `gamelists` et `downloaded_media` d'ES-DE |
