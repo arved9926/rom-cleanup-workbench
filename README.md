@@ -44,7 +44,7 @@ Is yours missing? Suggest it under [Ideas](https://github.com/arved9926/rom-clea
 
 ## Getting started
 
-1. Download the package from the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest): `Setup.exe` or ZIP for Windows, AppImage or `.tar.gz` for Linux. You do not need Python.
+1. Download the package from the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest): `Setup.exe` or ZIP for Windows, AppImage for Linux. You do not need Python.
 2. Windows warns at the first start, because the program is not signed: **More info**, then **Run anyway**.
 3. Want to practise first? The start menu entry `Rom Cleanup Workbench - Tutorial` creates small collections with made-up games (on Linux with `--tutorial`).
 

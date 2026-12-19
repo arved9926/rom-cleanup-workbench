@@ -19,7 +19,7 @@ Turns several ROM collections into one clean copy, the golden copy, and that int
 
 ## Installation
 
-The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.50`.
+The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.50.1`.
 
 ### Windows
 
@@ -31,43 +31,24 @@ You need no administrator rights. It also works without the setup: unpack `RomCl
 
 ### Linux
 
-The packages run on x86_64 PCs, under the common distributions from about 2022 on. The window and the terminal version are both included.
-
-**AppImage, a single file:**
+The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.50.1:
 
 ```bash
-chmod +x RomCleanupWorkbench-*.AppImage
-./RomCleanupWorkbench-*.AppImage
+chmod +x RomCleanupWorkbench-0.50.1-x86_64.AppImage
+./RomCleanupWorkbench-0.50.1-x86_64.AppImage
 ```
 
-If `libfuse.so.2` is missing, install `libfuse2` (on Ubuntu from 24.04 on `libfuse2t64`) or start with `--appimage-extract-and-run`.
-
-**tar.gz, with a menu entry:**
-
-```bash
-tar -xzf rom-cleanup-workbench-*.tar.gz
-./rom-cleanup-workbench/install.sh
-```
+On the first start the program asks whether it should add itself to the desktop menu.
 
 Over SSH the terminal version starts by itself, otherwise with `--tui`.
 
 ### Docker on a NAS
 
-The terminal version runs in the container. There is no finished image yet; you build it from the source code:
-
-```bash
-cd "/volume1/docker/rom-cleanup-workbench/Rom Cleanup Workbench"
-sudo docker build -t rom-cleanup-workbench .
-sudo sh workbench-docker.sh -m /volume1/games/Test /volume1/games/Test/Game-Repository
-```
-
-- `-m` names the folder that holds the collections and the game repository. The container sees only the folders you give it.
-- **ScreenScraper** works here only with developer credentials of your own, because only the finished packages hold the program's access.
-- The program does not open a game repository in the container that was created under Windows. Create one of its own there.
+On a NAS the terminal version runs in a container that you build from the source code. ScreenScraper does not work there, because only the finished packages hold the access for it. The steps are in the [user guide](<docs/Rom Cleanup Workbench - User Guide.pdf>), section 6.3, and in the [reference](docs/reference.md#docker-for-example-on-a-synology).
 
 ### New version
 
-On Windows run the new setup, on Linux replace the old file or folder. Settings and game repositories stay.
+On Windows run the new setup, on Linux start the new file once: the menu entry follows by itself. Settings and game repositories stay.
 
 ## First steps
 
@@ -116,7 +97,7 @@ It does not check sets against DAT files; programs such as RomVault or clrmamepr
 | :--- | :--- | :--- |
 | **Knulli / Batocera** | `snes`, `megadrive` | `gamelist.xml` and `Media` |
 | **RetroPie** | as Batocera, with RetroPie's own names | `gamelist.xml` and `Media` |
-| **muOS** | `snes`, `wsc` | catalogue of muOS: box, preview, manual, text |
+| **muOS** | `snes`, `wsc` | catalogue of muOS: box, preview, text |
 | **Onion (Miyoo Mini)** | `FC`, `PS` | one picture per game in `Imgs`; no ports, no ScummVM |
 | **Anbernic Linux** (stock firmware) | `SFC`, `MD`, `PS` | one picture per game in `Imgs` |
 | **Anbernic Android** | names of ES-DE: `snes`, `genesis` | `gamelists` and `downloaded_media` of ES-DE |

@@ -19,7 +19,7 @@
 
 ## インストール
 
-完成したパッケージは[最新リリース](https://github.com/arved9926/rom-cleanup-workbench/releases/latest)の **Assets** にあります。Python は必要ありません。`<Version>` は `0.50` のような番号を表します。
+完成したパッケージは[最新リリース](https://github.com/arved9926/rom-cleanup-workbench/releases/latest)の **Assets** にあります。Python は必要ありません。`<Version>` は `0.50.1` のような番号を表します。
 
 ### Windows
 
@@ -31,43 +31,24 @@
 
 ### Linux
 
-パッケージは x86_64 の PC で、2022 年ごろ以降の主なディストリビューションで動きます。ウィンドウ版とターミナル版の両方が入っています。
-
-**AppImage (1 つのファイル):**
+AppImage は 1 つのファイルで、x86_64 の PC で、2022 年ごろ以降の主なディストリビューションで動きます ([対応する版の詳細](docs/reference.md#installation)、英語)。ウィンドウ版とターミナル版の両方が入っています。ファイルをそのまま置いておけるフォルダーに入れ、そこでターミナルを開いて起動します。次はバージョン 0.50.1 の例です。
 
 ```bash
-chmod +x RomCleanupWorkbench-*.AppImage
-./RomCleanupWorkbench-*.AppImage
+chmod +x RomCleanupWorkbench-0.50.1-x86_64.AppImage
+./RomCleanupWorkbench-0.50.1-x86_64.AppImage
 ```
 
-`libfuse.so.2` がない場合は `libfuse2` (Ubuntu 24.04 以降は `libfuse2t64`) をインストールするか、`--appimage-extract-and-run` を付けて起動します。
-
-**tar.gz (メニュー項目付き):**
-
-```bash
-tar -xzf rom-cleanup-workbench-*.tar.gz
-./rom-cleanup-workbench/install.sh
-```
+初回の起動時に、デスクトップのメニューに項目を追加するかどうかをプログラムが尋ねます。
 
 SSH ではターミナル版が自動的に起動します。それ以外では `--tui` を付けます。
 
 ### NAS 上の Docker
 
-コンテナーではターミナル版が動きます。完成したイメージはまだないため、ソースコードからビルドします。
-
-```bash
-cd "/volume1/docker/rom-cleanup-workbench/Rom Cleanup Workbench"
-sudo docker build -t rom-cleanup-workbench .
-sudo sh workbench-docker.sh -m /volume1/games/Test /volume1/games/Test/Game-Repository
-```
-
-- `-m` には、コレクションとゲームリポジトリが入っているフォルダーを指定します。コンテナーから見えるのは、指定したフォルダーだけです。
-- **ScreenScraper** は、ここでは自分の開発者用認証情報がある場合だけ使えます。プログラムのアクセス情報は完成したパッケージにしか入っていないためです。
-- Windows で作ったゲームリポジトリは、コンテナーでは開けません。コンテナー用に別のものを作ってください。
+NAS では、ソースコードからビルドしたコンテナーでターミナル版が動きます。ScreenScraper はそこでは使えません。必要なアクセス情報は完成したパッケージにしか入っていないためです。手順は[ユーザーガイド](<docs/Rom Cleanup Workbench - ユーザーガイド.pdf>)の 6.3 節と[リファレンス](docs/reference.md#docker-for-example-on-a-synology) (英語) にあります。
 
 ### 新しいバージョン
 
-Windows では新しいセットアップを実行し、Linux では古いファイルまたはフォルダーを置き換えます。設定とゲームリポジトリは残ります。
+Windows では新しいセットアップを実行し、Linux では新しいファイルを一度起動します。メニュー項目は自動的に新しい版を指します。設定とゲームリポジトリは残ります。
 
 ## 最初のステップ
 
@@ -116,7 +97,7 @@ DAT ファイルとの照合は行いません。それには RomVault や clrma
 | :--- | :--- | :--- |
 | **Knulli / Batocera** | `snes`、`megadrive` | `gamelist.xml` と `Media` |
 | **RetroPie** | Batocera と同じで、一部は RetroPie 独自の名前 | `gamelist.xml` と `Media` |
-| **muOS** | `snes`、`wsc` | muOS のカタログ: 箱、プレビュー、マニュアル、テキスト |
+| **muOS** | `snes`、`wsc` | muOS のカタログ: 箱、プレビュー、テキスト |
 | **Onion (Miyoo Mini)** | `FC`、`PS` | `Imgs` にゲームごとの画像 1 枚。ports と ScummVM は除く |
 | **Anbernic Linux** (純正ファームウェア) | `SFC`、`MD`、`PS` | `Imgs` にゲームごとの画像 1 枚 |
 | **Anbernic Android** | ES-DE の名前: `snes`、`genesis` | ES-DE の `gamelists` と `downloaded_media` |
