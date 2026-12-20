@@ -11,7 +11,7 @@
 
 Turns several ROM collections into one clean collection, and that into the right version for each of your devices. Free software for Windows and Linux, in six languages.
 
-[Download](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) · [Watch the video](https://youtu.be/D1yXZQXg-iM) · [Questions and ideas](https://github.com/arved9926/rom-cleanup-workbench/discussions) · [Report a bug](https://github.com/arved9926/rom-cleanup-workbench/issues)
+[Download](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) · [Questions and ideas](https://github.com/arved9926/rom-cleanup-workbench/discussions) · [Report a bug](https://github.com/arved9926/rom-cleanup-workbench/issues)
 
 > **Beta version:** The program only reads your collections. Keep a backup anyway, and check an export before you rely on it.
 
