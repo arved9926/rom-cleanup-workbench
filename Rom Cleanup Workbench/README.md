@@ -5,13 +5,15 @@
 </picture>
 </p>
 
-# Rom Cleanup Workbench
+<h1 align="center">Rom Cleanup Workbench</h1>
+
+<h3 align="center"><em>Clean up once, scrape once, export everywhere.</em></h3>
 
 **English** · [Deutsch](README.de.md) · [Italiano](README.it.md) · [Español](README.es.md) · [Français](README.fr.md) · [日本語](README.ja.md)
 
 Turns several ROM collections into one clean copy, the golden copy, and that into the right version for each device. What it is about, and the way as a picture: [front page of the project](../README.md).
 
-> **Alpha version:** The program only reads your collections. Keep a backup anyway, and check an export before you rely on it.
+> **Beta version:** The program only reads your collections, but it is still being tested. So keep a backup, and check an export before you rely on it.
 
 **On this page:** [Installation](#installation) · [First steps](#first-steps) · [What the program can do](#what-the-program-can-do) · [Target systems](#target-systems) · [Important keys](#important-keys) · [Help](#help)
 
@@ -44,7 +46,7 @@ Over SSH the terminal version starts by itself, otherwise with `--tui`.
 
 ### Docker on a NAS
 
-On a NAS the terminal version runs in a container that you build from the source code. ScreenScraper does not work there, because only the finished packages hold the access for it. The steps are in the [user guide](<docs/Rom Cleanup Workbench - User Guide.pdf>), section 6.3, and in the [reference](docs/reference.md#docker-for-example-on-a-synology).
+On a NAS the terminal version runs in a container that you build from the source code. ScreenScraper.fr is not supported in the container at present, because only the finished packages hold the access for it. The steps are in the [user guide](<docs/Rom Cleanup Workbench - User Guide.pdf>), section 6.3, and in the [reference](docs/reference.md#docker-for-example-on-a-synology).
 
 ### New version
 
@@ -64,14 +66,17 @@ The best way to get to know the program is the **tutorial**: the start menu entr
 
 ## What the program can do
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/overview-dark.jpg">
+  <img src="docs/logo/overview.jpg" alt="The way at a glance: several collections come together in one view; from it the program builds one golden copy, and from the golden copy a version for each target platform">
+</picture>
+
 ### Duplicate games
 
-- It recognizes the same game in spite of different spellings: `Pac-Man` and `Pac Man`, `Final Fantasy VII` and `Final Fantasy 7`.
-- It chooses by region, language and version number. You set the order; the preset is USA, Europe, no region, Japan, Beta.
-- If you like, it also discards files with certain words in the name, such as `Hack` or `Proto`.
+- It recognizes the same game in spite of different spellings: `Pac-Man` and `Pac Man`, `Final Fantasy VII` and `Final Fantasy 7`, `The Simpsons` and `Simpsons, The`.
+- It chooses by region, language and version number. You set the priority; the preset is USA > Europe > no region > Japan > Beta. Version 2.1 of a game wins over version 1.0.
+- If you like, it also discards files with certain words in the name, such as `Hack`, `Chinese` or `Proto`, and with them sometimes a whole game.
 - What belongs together stays together: several discs of a game, or `.cue` and `.bin`.
-
-It does not check sets against DAT files; programs such as RomVault or clrmamepro are for that.
 
 ### Golden copy
 
@@ -81,14 +86,14 @@ It does not check sets against DAT files; programs such as RomVault or clrmamepr
 
 ### Pictures and descriptions
 
-- **ScreenScraper.fr:** You need a free account of your own; enter it under `Settings...` → `ScreenScraper...`. Only gaps are filled, your own information stays. You can stop at any time, continue later and take everything back.
-- **Other sources** are not supported at present. For those, point a scraper of your own such as Skraper or ARRM at the folder `Golden Copy`. The next `F12` takes over what it added there.
+- **ScreenScraper.fr:** You need a free account of your own with the provider; enter it under `Settings...` → `ScreenScraper...`. Only gaps are filled, your own information stays. You can stop at any time, continue later and take everything back.
+- **Other scraping sources** are not supported at present. For those, point a scraper of your own such as Skraper or ARRM at the folder `Golden Copy`. The next `F12` takes over what it added there.
 
 ### Profiles for your devices
 
-- A profile chooses what goes to a device: by platform, genre, year of the console, stars or maximum size, for example *consoles before 2000, at most 32 GB*.
+- A profile sets what goes from the golden copy to one of your devices: by platform, genre, year of the console, stars or maximum size, for example *consoles before 2000, genre adventure, at least 3 stars, at most 32 GB*.
 - BIOS files and the parent sets of arcade clones go along by themselves.
-- You leave out single games in the game view with `Exclude from export`.
+- You leave out single games in the game view of the golden copy with `Exclude from export`.
 - The export does not overwrite saved games on the device.
 
 ## Target systems
@@ -136,6 +141,6 @@ The program was written with [Claude Code](https://claude.com/claude-code), and 
 
 Copyright (C) 2026 M. Kärcher. Free software under the GNU General Public License, version 3 or later; see [LICENSE](../LICENSE). Use at your own risk, without any warranty. Keep a backup of your collection.
 
-- Idea: M. Kärcher
+- Idea and concept: M. Kärcher
 - Programming: Claude Code
 - Game information and media on request - from [ScreenScraper.fr](https://www.screenscraper.fr) and its users

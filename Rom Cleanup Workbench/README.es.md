@@ -5,13 +5,15 @@
 </picture>
 </p>
 
-# Rom Cleanup Workbench
+<h1 align="center">Rom Cleanup Workbench</h1>
+
+<h3 align="center"><em>Clean up once, scrape once, export everywhere.</em></h3>
 
 [English](README.md) · [Deutsch](README.de.md) · [Italiano](README.it.md) · **Español** · [Français](README.fr.md) · [日本語](README.ja.md)
 
 Convierte varias colecciones de ROM en una sola copia limpia, la copia maestra, y esta en la versión adecuada para cada dispositivo. De qué se trata, con el camino en una imagen: [página de inicio del proyecto](../README.md) (en inglés).
 
-> **Versión alfa:** El programa solo lee tus colecciones. Aun así, ten una copia de seguridad y comprueba una exportación antes de confiar en ella.
+> **Versión beta:** El programa solo lee tus colecciones, pero todavía está en pruebas. Por eso, ten una copia de seguridad y comprueba una exportación antes de confiar en ella.
 
 **En esta página:** [Instalación](#instalación) · [Primeros pasos](#primeros-pasos) · [Qué puede hacer el programa](#qué-puede-hacer-el-programa) · [Sistemas de destino](#sistemas-de-destino) · [Teclas importantes](#teclas-importantes) · [Ayuda](#ayuda)
 
@@ -44,7 +46,7 @@ Por SSH la versión para terminal se inicia sola; si no, con `--tui`.
 
 ### Docker en un NAS
 
-En un NAS la versión para terminal funciona en un contenedor que creas a partir del código fuente. ScreenScraper no funciona allí, porque el acceso necesario solo está en los paquetes listos. Los pasos están en la [guía del usuario](<docs/Rom Cleanup Workbench - Guía del usuario.pdf>), sección 6.3, y en la [referencia](docs/reference.md#docker-for-example-on-a-synology) (en inglés).
+En un NAS la versión para terminal funciona en un contenedor que creas a partir del código fuente. ScreenScraper.fr no es compatible por ahora con el contenedor, porque el acceso necesario solo está en los paquetes listos. Los pasos están en la [guía del usuario](<docs/Rom Cleanup Workbench - Guía del usuario.pdf>), sección 6.3, y en la [referencia](docs/reference.md#docker-for-example-on-a-synology) (en inglés).
 
 ### Nueva versión
 
@@ -64,14 +66,17 @@ La mejor forma de conocer el programa es el **tutorial**: la entrada `Rom Cleanu
 
 ## Qué puede hacer el programa
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/overview-es-dark.jpg">
+  <img src="docs/logo/overview-es.jpg" alt="El camino de un vistazo: varias colecciones se reúnen en una vista; a partir de ella el programa crea una copia maestra y, de la copia maestra, una versión para cada plataforma de destino">
+</picture>
+
 ### Juegos duplicados
 
-- Reconoce el mismo juego aunque se escriba de otra forma: `Pac-Man` y `Pac Man`, `Final Fantasy VII` y `Final Fantasy 7`.
-- Elige por región, idioma y número de versión. El orden lo decides tú; el predeterminado es EE. UU., Europa, sin región, Japón, Beta.
-- Si quieres, descarta también los archivos con ciertas palabras en el nombre, como `Hack` o `Proto`.
+- Reconoce el mismo juego aunque se escriba de otra forma: `Pac-Man` y `Pac Man`, `Final Fantasy VII` y `Final Fantasy 7`, `The Simpsons` y `Simpsons, The`.
+- Elige por región, idioma y número de versión. La prioridad la decides tú; la predeterminada es EE. UU. > Europa > sin región > Japón > Beta. La versión 2.1 de un juego gana a la versión 1.0.
+- Si quieres, descarta también los archivos con ciertas palabras en el nombre, como `Hack`, `Chinese` o `Proto`, y con ellos a veces un juego entero.
 - Lo que va junto se queda junto: varios discos de un juego, o `.cue` y `.bin`.
-
-No comprueba los sets con archivos DAT; para eso están programas como RomVault o clrmamepro.
 
 ### Copia maestra
 
@@ -81,14 +86,14 @@ No comprueba los sets con archivos DAT; para eso están programas como RomVault 
 
 ### Imágenes y descripciones
 
-- **ScreenScraper.fr:** Necesitas una cuenta propia y gratuita; introdúcela en `Ajustes...` → `ScreenScraper...`. Solo se rellenan los huecos; tus propios datos se quedan. Puedes parar en cualquier momento, continuar más tarde y deshacerlo todo.
-- **Otras fuentes** no están disponibles por ahora. Para ellas, dirige un scraper propio, como Skraper o ARRM, a la carpeta `Golden Copy`. El siguiente `F12` recoge lo que haya añadido allí.
+- **ScreenScraper.fr:** Necesitas una cuenta propia y gratuita del proveedor; introdúcela en `Ajustes...` → `ScreenScraper...`. Solo se rellenan los huecos; tus propios datos se quedan. Puedes parar en cualquier momento, continuar más tarde y deshacerlo todo.
+- **Otras fuentes de scraping** no están disponibles por ahora. Para ellas, dirige un scraper propio, como Skraper o ARRM, a la carpeta `Golden Copy`. El siguiente `F12` recoge lo que haya añadido allí.
 
 ### Perfiles para tus dispositivos
 
-- Un perfil elige lo que va a un dispositivo: por plataforma, género, año de la consola, estrellas o tamaño máximo, por ejemplo *consolas anteriores a 2000, como máximo 32 GB*.
+- Un perfil determina lo que va de la copia maestra a uno de tus dispositivos: por plataforma, género, año de la consola, estrellas o tamaño máximo, por ejemplo *consolas anteriores a 2000, género aventura, desde 3 estrellas, como máximo 32 GB*.
 - Los archivos BIOS y los sets principales de los clones arcade van incluidos automáticamente.
-- Los juegos sueltos los excluyes en la vista del juego con `Excluir de la exportación`.
+- Los juegos sueltos los excluyes en la vista del juego de la copia maestra con `Excluir de la exportación`.
 - La exportación no sobrescribe las partidas guardadas del dispositivo.
 
 ## Sistemas de destino
@@ -136,6 +141,6 @@ El programa se escribió con [Claude Code](https://claude.com/claude-code), y pu
 
 Copyright (C) 2026 M. Kärcher. Software libre bajo la GNU General Public License, versión 3 o posterior; consulta [LICENSE](../LICENSE). Uso bajo tu propio riesgo, sin ninguna garantía. Ten una copia de seguridad de tu colección.
 
-- Idea: M. Kärcher
+- Idea y concepto: M. Kärcher
 - Programación: Claude Code
 - Datos y medios a petición - de [ScreenScraper.fr](https://www.screenscraper.fr) y sus usuarios
