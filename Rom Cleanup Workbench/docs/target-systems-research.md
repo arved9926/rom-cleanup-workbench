@@ -35,7 +35,7 @@ The details for MinUI (`.res`) and NextUI (`.media`) come from user reports, not
 | Anbernic Android (ES-DE) | N1 (ES-DE names) | M2 |
 | muOS | N4 (names muOS itself maps to a core) | M4 (`box`, `preview`, `text`, `manual`) |
 
-RetroPie and Onion are variants of Knulli / Batocera and Anbernic Linux: the same layout, folder names of their own. What exactly the export writes for each target system is in the [reference](reference.md) under "Exporting".
+RetroPie and Onion are variants of Knulli / Batocera and Anbernic Linux: the same layout, folder names of their own. What exactly the export writes for each target system is in the [reference](reference.md) under "Export".
 
 ## What is still missing, most useful first
 
