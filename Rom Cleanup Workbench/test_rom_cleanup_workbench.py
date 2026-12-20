@@ -11129,10 +11129,12 @@ class TutorialCollectionTests(unittest.TestCase):
         import workbench_db
         import workbench_export
         import workbench_golden
+        import workbench_scrape
+        import workbench_scrape_run
 
         self.assertEqual(self.make(), 0)
         self.assertEqual(sorted(path.name for path in self.target.iterdir() if not path.name.startswith(".")),
-                         ["handheld_roms", "my_roms", "old_roms", "tutorial_config.json"])
+                         ["handheld_roms", "my_roms", "old_roms", "scrape_roms", "tutorial_config.json"])
         config = self.config()
         roms = self.roms
         self.repository()  # section 1
@@ -11188,6 +11190,16 @@ class TutorialCollectionTests(unittest.TestCase):
         self.assertIn("20 Datei(en)", export)
         self.assertIn("12 Medien zu kopieren, 0 schon da; 4 gamelist.xml", export)
 
+        with workbench_db.Collection(roms) as collection:  # the end of section 7, for those with an account
+            collection.add_source("scrape_roms", self.target / "scrape_roms")
+        plan = workbench_golden.golden_plan(roms, config, scan=True)
+        self.assertIn("2 Datei(en) zu schreiben", plan.message())  # the game and its gamelist.xml
+        self.assertFalse(workbench_golden.run_golden(plan).errors)
+        wanted = workbench_scrape.DEFAULT_WANTED
+        jobs = workbench_scrape_run.scrape_plan(roms, config, wanted, ["de"], "gba").jobs
+        self.assertEqual([(job.rom, job.system) for job in jobs], [("Anguna - Warriors of Virtue (World).gba", 12)])
+        self.assertEqual(jobs[0].path.stat().st_size, 1_710_888)  # as the real game has it
+
     def test_every_game_gets_a_picture_that_is_one(self):
         import make_tutorial_collection as tutorial
 
@@ -11237,7 +11249,7 @@ class TutorialStartWindowTests(OverviewWindowBase):
         self.assertIn("my_roms", window.status.get())
         names = [window.folder_panel.tree.item(child, "text")
                  for child in window.folder_panel.tree.get_children(window.folder_panel._key(practice))]
-        self.assertEqual(names, ["handheld_roms", "my_roms", "old_roms"])
+        self.assertEqual(names, ["handheld_roms", "my_roms", "old_roms", "scrape_roms"])
 
     def test_another_folder_and_cancel(self):
         home = self.roms.parent / "home"
