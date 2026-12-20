@@ -1,6 +1,6 @@
 # Zielsysteme: Ordnernamen und Medien-Ablage
 
-Stand 2026-12-11. Ergänzt die Recherche vom 2026-11-30, die nur die **Ordnernamen** in vier Familien geteilt hat. Hier kommt die **Ablage von Informationen und Medien** dazu. Ein Zielsystem ist erst durch beides bestimmt.
+Recherche vom 2026-12-11, Stand des Programms: 0.50.1 (2026-12-20). Ergänzt die Recherche vom 2026-11-30, die nur die **Ordnernamen** in vier Familien geteilt hat. Hier kommt die **Ablage von Informationen und Medien** dazu. Ein Zielsystem ist erst durch beides bestimmt.
 
 ## Achse 1: Ordnernamen (Recherche 2026-11-30)
 
@@ -29,25 +29,30 @@ Die Angaben zu MinUI (`.res`) und NextUI (`.media`) sind aus Nutzerberichten, ni
 | Zielsystem im Programm | Namen | Medien |
 |---|---|---|
 | Knulli / Batocera | N1 | M1 |
+| RetroPie | N1 (Namen aus RetroPies `platforms.cfg`) | M1 |
 | Anbernic Linux | N2 | M3 |
+| Onion (Miyoo Mini) | N2 (Onions eigene Ordner) | M3 |
 | Anbernic Android (ES-DE) | N1 (ES-DE-Namen) | M2 |
+| muOS | N4 (Namen, denen muOS selbst einen Kern zuordnet) | M4 (`box`, `preview`, `text`, `manual`) |
+
+RetroPie und Onion sind Varianten von Knulli / Batocera und Anbernic Linux: gleicher Aufbau, eigene Ordnernamen. Was der Export je Zielsystem genau schreibt, steht in der [Referenz](referenz.md) unter „Exportieren“.
 
 ## Was noch fehlt, nach Nutzen geordnet
 
-1. **muOS** (N4 + M4; Katalog je System mit `box`, `grid`, `preview`, `splash`, `text`, `manual`; 127 bekannte Ordnernamen in `share/info/name/folder.json` des Quellcodes MustardOS/internal): verbreitet auf Anbernic-Geräten (RG35XX-Familie, RG40XX, RG CubeXX). Freie Namen, die muOS über eine Liste einem Kern zuordnet; Bilder, Vorschau und Beschreibung zentral im Katalog. Eigenes Zielsystem nötig.
-2. **MinUI / NextUI** (N3 + M3): nur ein Bild je Spiel, wie Anbernic Linux, aber Ordnernamen `Anzeigename (KÜRZEL)` und andere Bildablage. Als Variante von Anbernic Linux machbar.
-3. **Onion / GarlicOS / Miyoo Stock** (N2 + M3): wie Anbernic Linux, mit eigenen Kürzeln (Onion etwa `PS` statt `PSX` je nach Version). Wahrscheinlich nur eine weitere Namenstabelle.
-4. **RetroPie, ArkOS, Recalbox** (N1 + M1/M2): passen fast auf Knulli / Batocera. Unterschiede: einzelne Ordnernamen; RetroPie legt die gamelists standardmäßig zentral ab, Recalbox die Medien in `media/`. Kleine Varianten.
-5. **Pegasus** (N4 + M5): eigenes Textformat. Nur bei Bedarf.
-6. **Daijišhō, LaunchBox, Beacon** (M6): nicht sinnvoll; auf Android nutzen sie ohnehin die ES-DE-Ablage, die wir schon schreiben.
+1. **MinUI / NextUI** (N3 + M3): nur ein Bild je Spiel, wie Anbernic Linux, aber Ordnernamen `Anzeigename (KÜRZEL)` und andere Bildablage. Als Variante von Anbernic Linux machbar.
+2. **GarlicOS / Miyoo Stock** (N2 + M3): wie Anbernic Linux und Onion, mit eigenen Kürzeln. Wahrscheinlich nur eine weitere Namenstabelle.
+3. **ArkOS, Recalbox** (N1 + M1): passen fast auf Knulli / Batocera. Unterschiede: einzelne Ordnernamen; Recalbox legt die Medien in `media/`. Die Namenslisten der beiden sind noch nicht geprüft.
+4. **Pegasus** (N4 + M5): eigenes Textformat. Nur bei Bedarf.
+5. **Daijišhō, LaunchBox, Beacon** (M6): kein eigenes Zielsystem sinnvoll, ihre Datenbank liegt in der App. Daijišhō nimmt die Ordner des Exports für Anbernic Android.
 
 ## Ergebnis
 
-Die vier Familien der Ordnernamen stimmen. Bei der Medien-Ablage gibt es sechs Arten, von denen zwei (M5, M6) für uns kaum zählen. Mit drei Zielsystemen deckt der Workbench die drei häufigsten Paare ab. Der wirklich fehlende vierte Grundtyp ist **muOS** (freie Namen, zentraler Katalog). Alles andere sind Varianten der drei vorhandenen.
+Die vier Familien der Ordnernamen stimmen. Bei der Medien-Ablage gibt es sechs Arten, von denen zwei (M5, M6) für uns kaum zählen. Die übrigen vier (M1 bis M4) deckt der Workbench mit sechs Zielsystemen ab. Was noch fehlt, sind bis auf Pegasus Varianten der vorhandenen.
 
 ## Quellen
 
 - [muOS: Artwork](https://muos.dev/help/artwork), [muOS: Struktur](https://muos.dev/help/structure)
+- [muOS: Katalog](https://muos.dev/installation/catalogue)
 - [Onion: Scraping](https://onionui.github.io/docs/advanced/scraping), [Onion: FAQ](https://onionui.github.io/docs/faq)
 - [MinUI Starter Guide](https://retrogamecorps.com/2025/10/24/minui-starter-guide/)
 - [ES-DE General Guide (RetroDECK)](https://retrodeck.readthedocs.io/en/latest/wiki_frontend_guides/es-de/esde-guide/), [RetroDECK Ordner](https://retrodeck.readthedocs.io/en/latest/wiki_management/retrodeck-folders/)
