@@ -5,13 +5,15 @@
 </picture>
 </p>
 
-# Rom Cleanup Workbench
+<h1 align="center">Rom Cleanup Workbench</h1>
+
+<h3 align="center"><em>Clean up once, scrape once, export everywhere.</em></h3>
 
 [English](README.md) · **Deutsch** · [Italiano](README.it.md) · [Español](README.es.md) · [Français](README.fr.md) · [日本語](README.ja.md)
 
 Macht aus mehreren ROM-Sammlungen eine saubere Kopie, die Golden Copy, und daraus die passende Fassung für jedes Gerät. Worum es geht und der Weg als Bild: [Startseite des Projekts](../README.md) (Englisch).
 
-> **Alpha-Version:** Das Programm liest deine Sammlungen nur. Halte trotzdem eine Sicherung bereit und prüfe einen Export, bevor du dich darauf verlässt.
+> **Beta-Version:** Das Programm liest deine Sammlungen nur, ist aber noch im Test. Halte deshalb eine Sicherung bereit und prüfe einen Export, bevor du dich darauf verlässt.
 
 **Auf dieser Seite:** [Installation](#installation) · [Erste Schritte](#erste-schritte) · [Was das Programm kann](#was-das-programm-kann) · [Zielsysteme](#zielsysteme) · [Wichtige Tasten](#wichtige-tasten) · [Hilfe](#hilfe)
 
@@ -44,7 +46,7 @@ Beim ersten Start fragt das Programm, ob es sich in das Menü des Desktops eintr
 
 ### Docker auf einem NAS
 
-Auf einem NAS läuft die Terminal-Version in einem Container, den du aus dem Quellcode baust. ScreenScraper geht dort nicht, denn der Zugang dafür steckt nur in den fertigen Paketen. Die Schritte stehen im [Benutzerhandbuch](<docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>), Abschnitt 6.3, und in der [Referenz](docs/referenz.md#docker-zum-beispiel-auf-einer-synology).
+Auf einem NAS läuft die Terminal-Version in einem Container, den du aus dem Quellcode baust. ScreenScraper.fr wird im Container derzeit nicht unterstützt, denn der Zugang dafür steckt nur in den fertigen Paketen. Die Schritte stehen im [Benutzerhandbuch](<docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>), Abschnitt 6.3, und in der [Referenz](docs/referenz.md#docker-zum-beispiel-auf-einer-synology).
 
 ### Neue Version
 
@@ -64,14 +66,17 @@ Am besten lernst du das Programm mit dem **Tutorial** kennen: Der Startmenü-Ein
 
 ## Was das Programm kann
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/overview-de-dark.jpg">
+  <img src="docs/logo/overview-de.jpg" alt="Der Weg auf einen Blick: Mehrere Sammlungen kommen in einer Ansicht zusammen, daraus baut das Programm eine Golden Copy und aus ihr eine Fassung für jede Zielplattform">
+</picture>
+
 ### Doppelte Spiele
 
-- Es erkennt dasselbe Spiel trotz verschiedener Schreibweisen: `Pac-Man` und `Pac Man`, `Final Fantasy VII` und `Final Fantasy 7`.
-- Es wählt nach Region, Sprache und Versionsnummer. Die Reihenfolge legst du fest, voreingestellt ist USA, Europa, ohne Region, Japan, Beta.
-- Auf Wunsch verwirft es auch Dateien mit bestimmten Wörtern im Namen, etwa `Hack` oder `Proto`.
+- Es erkennt dasselbe Spiel trotz verschiedener Schreibweisen: `Pac-Man` und `Pac Man`, `Final Fantasy VII` und `Final Fantasy 7`, `The Simpsons` und `Simpsons, The`.
+- Es wählt nach Region, Sprache und Versionsnummer. Die Priorität legst du fest, voreingestellt ist USA > Europa > ohne Region > Japan > Beta. Version 2.1 eines Spiels gewinnt gegen Version 1.0.
+- Auf Wunsch verwirft es auch Dateien mit bestimmten Wörtern im Namen, etwa `Hack`, `Chinese` oder `Proto`, und damit manchmal ein ganzes Spiel.
 - Was zusammengehört, bleibt zusammen: mehrere Discs eines Spiels oder `.cue` und `.bin`.
-
-Es prüft keine Sets gegen DAT-Dateien; dafür sind Programme wie RomVault oder clrmamepro da.
 
 ### Golden Copy
 
@@ -81,14 +86,14 @@ Es prüft keine Sets gegen DAT-Dateien; dafür sind Programme wie RomVault oder 
 
 ### Bilder und Beschreibungen
 
-- **ScreenScraper.fr:** Du brauchst ein eigenes, kostenloses Konto; trage es unter `Einstellungen...` → `ScreenScraper...` ein. Gefüllt werden nur Lücken, deine eigenen Angaben bleiben. Du kannst jederzeit anhalten, später weitermachen und alles wieder zurücknehmen.
-- **Andere Quellen** unterstützt das Programm derzeit nicht. Richte dafür einen eigenen Scraper wie Skraper oder ARRM auf den Ordner `Golden Copy` aus. Das nächste `F12` übernimmt, was er dort ergänzt hat.
+- **ScreenScraper.fr:** Du brauchst ein eigenes, kostenloses Konto beim Anbieter; trage es unter `Einstellungen...` → `ScreenScraper...` ein. Gefüllt werden nur Lücken, deine eigenen Angaben bleiben. Du kannst jederzeit anhalten, später weitermachen und alles wieder zurücknehmen.
+- **Andere Scraping-Quellen** unterstützt das Programm derzeit nicht. Richte dafür einen eigenen Scraper wie Skraper oder ARRM auf den Ordner `Golden Copy` aus. Das nächste `F12` übernimmt, was er dort ergänzt hat.
 
 ### Profile für deine Geräte
 
-- Ein Profil wählt aus, was auf ein Gerät kommt: nach Plattform, Genre, Baujahr der Konsole, Sternen oder Höchstgröße, zum Beispiel *Konsolen vor 2000, höchstens 32 GB*.
+- Ein Profil legt fest, was aus der Golden Copy auf eines deiner Geräte kommt: nach Plattform, Genre, Baujahr der Konsole, Sternen oder Höchstgröße, zum Beispiel *Konsolen vor 2000, Genre Adventure, ab 3 Sterne, höchstens 32 GB*.
 - BIOS-Dateien und die Eltern-Sets von Arcade-Klonen gehen von selbst mit.
-- Einzelne Spiele schließt du in der Spielansicht mit `Vom Export ausschließen` aus.
+- Einzelne Spiele schließt du in der Spielansicht der Golden Copy mit `Vom Export ausschließen` aus.
 - Spielstände auf dem Gerät überschreibt der Export nicht.
 
 ## Zielsysteme
@@ -136,6 +141,6 @@ Das Programm wurde mit [Claude Code](https://claude.com/claude-code) programmier
 
 Copyright (C) 2026 M. Kärcher. Freie Software unter der GNU General Public License, Version 3 oder später, siehe [LICENSE](../LICENSE). Nutzung auf eigenes Risiko, ohne Gewährleistung. Halte eine Sicherung deiner Sammlung bereit.
 
-- Idee: M. Kärcher
+- Idee, Konzept: M. Kärcher
 - Programmierung: Claude Code
 - Spielinfos und Medien auf Wunsch - von [ScreenScraper.fr](https://www.screenscraper.fr) und seinen Nutzern

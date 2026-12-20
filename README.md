@@ -5,13 +5,15 @@
 </picture>
 </p>
 
-# Rom Cleanup Workbench
+<h1 align="center">Rom Cleanup Workbench</h1>
 
-**Clean up once, scrape once, export everywhere.** Turns several ROM collections into one clean collection, and that into the right version for each of your devices. Free software for Windows and Linux, in six languages.
+<h3 align="center"><em>Clean up once, scrape once, export everywhere.</em></h3>
+
+Turns several ROM collections into one clean collection, and that into the right version for each of your devices. Free software for Windows and Linux, in six languages.
 
 [Download](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) · [Watch the video](https://youtu.be/D1yXZQXg-iM) · [Questions and ideas](https://github.com/arved9926/rom-cleanup-workbench/discussions) · [Report a bug](https://github.com/arved9926/rom-cleanup-workbench/issues)
 
-> **Alpha version:** The program only reads your collections. Keep a backup anyway, and check an export before you rely on it.
+> **Beta version:** The program only reads your collections. Keep a backup anyway, and check an export before you rely on it.
 
 ## Does this sound familiar?
 
@@ -31,10 +33,10 @@ Rom Cleanup Workbench takes care of this in one place, and your collections stay
 
 1. **Include your collections:** folders, SD cards and ROM packs. The program only reads them.
 2. **Decide:** Your rules decide which version of a game stays, for example USA before Japan. You can change every decision by hand.
-3. **Build the golden copy:** one clean collection as a copy of its own, without the discarded duplicates and with uniform names. Missing pictures, videos and descriptions come from [ScreenScraper.fr](https://www.screenscraper.fr).
-4. **Export:** a version of its own for each device, with the right folders and media. Profiles choose by platform, genre, stars or size.
+3. **Build the golden copy:** one clean collection as a copy of its own, without the discarded duplicates and with uniform names. Missing pictures, videos and descriptions come from [ScreenScraper.fr](https://www.screenscraper.fr) or from a scraper of your choice.
+4. **Export:** a version of its own for each device, with the right folders and media, tailored to your device's storage. Profiles choose by platform, genre, stars or size.
 
-If another collection comes along later, you go the same way again. Only what is new or has changed is copied then.
+If another collection comes along later, you go the same way again. Only what is new or has changed is added.
 
 ## For these systems
 
