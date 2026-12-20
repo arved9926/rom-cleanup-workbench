@@ -5,6 +5,7 @@ Größere Vorhaben für die Zeit nach der Public Beta. Hier stehen Ideen, keine 
 | Nr. | Eingetragen | Projekt | Wann | Stand |
 | --- | --- | --- | --- | --- |
 | P1 | 2026-12-20 | [Prüfung gegen DAT-Dateien](#p1-prüfung-gegen-dat-dateien) | mittelfristig | Idee |
+| P2 | 2026-12-20 | [Karte mit Medien auffüllen, bis sie voll ist](#p2-karte-mit-medien-auffüllen-bis-sie-voll-ist) | offen | Idee |
 
 ## P1: Prüfung gegen DAT-Dateien
 
@@ -38,3 +39,28 @@ Größere Vorhaben für die Zeit nach der Public Beta. Hier stehen Ideen, keine 
 - **Rechte:** DAT-Dateien nicht mitliefern, bevor die Bedingungen der Projekte geklärt sind.
 
 **Abgrenzung:** Kein Ersatz für RomVault. Das Reparieren und Vervollständigen ganzer Sets bleibt dort.
+
+## P2: Karte mit Medien auffüllen, bis sie voll ist
+
+**Worum es geht** (User 2026-12-20): Beim Export für ein Gerät soll das Programm den freien Speicher mit zusätzlichen Informationen und Medien füllen, bis er voll ist.
+
+- **Immer dabei, zählt zum Spiel:** Bewertung, Genre, Jahr, Spieler, Bild und Text (Beschreibung).
+- **Alles andere,** etwa Logo, Video, Anleitung und weitere Medien, kommt der Reihe nach dazu, bis die Karte voll ist.
+
+**Wie es heute ist:** Ein Profil kennt eine Höchstgröße in GB und eine feste Auswahl, was übertragen wird. Alle gewählten Medien zählen dabei zum Spiel. Große Videos verdrängen deshalb Spiele: Wer viele Spiele will, muss Videos ganz abwählen, auch wenn am Ende noch Platz bleibt.
+
+**Was es bringt:** Erst kommen alle Spiele, die passen, dann so viele Videos und Anleitungen, wie der Rest der Karte hergibt. Niemand muss vorher ausrechnen, was passt.
+
+**Mögliche Schritte**
+
+1. Spiele mit ihrem festen Teil auswählen, wie heute bei der Höchstgröße.
+2. Den Rest des Platzes mit den übrigen Medien füllen, in einer Reihenfolge, die im Profil steht.
+3. Der Probelauf zeigt vorher, was mitkommt, etwa „Videos für 800 von 2.000 Spielen“.
+
+**Vorher zu klären**
+
+- **Reihenfolge:** erst eine Art für alle Spiele (alle Logos, dann alle Videos) oder Spiel für Spiel alles? Vorschlag: nach Art, und innerhalb einer Art die bestbewerteten Spiele zuerst.
+- **Grenze:** der freie Platz der Karte, die Höchstgröße des Profils oder beides. Vorschlag: was zuerst erreicht ist, mit etwas Reserve für Spielstände.
+- **Nächster Export:** Kommen neue Spiele dazu, müssen zusätzliche Medien wieder weichen können. Entfernt wird dabei nur, was das Programm selbst auf die Karte geschrieben hat.
+- **Geräte:** Nicht jedes zeigt alles an. Aufgefüllt wird nur, was das Zielsystem auch nutzt.
+- **Ohne festes Bild:** Was als „Bild“ zählt, wenn ein Spiel nur eine Boxart oder nur einen Screenshot hat.
