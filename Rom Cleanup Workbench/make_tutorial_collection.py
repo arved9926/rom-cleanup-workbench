@@ -12,7 +12,7 @@
 # You should have received a copy of the GNU General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
-"""Creates the practice collection of the tutorial: three small roms folders of fake ROMs to try everything on.
+"""Creates the practice collection of the tutorial: four small roms folders of fake ROMs to try everything on.
 
     python make_tutorial_collection.py [folder] [--language de] [--replace]
 
@@ -22,11 +22,13 @@ The folder (default: RCW-Tutorial in your home folder) gets:
     my_roms/               the own collection: nes, famicom, snes, megadrive (only ever read)
     handheld_roms/         the SD card of a handheld, included whole in lesson 2: FC, SFC, GB
     old_roms/              an older scraped collection, included for information and media only in lesson 7
+    scrape_roms/           one file for the practice with ScreenScraper, included whole at the end of lesson 7: gba
     tutorial_config.json   the settings of the tutorial, so that yours stay as they are
 The game repository comes in lesson 1, when the first collection is chosen: that is part of the exercise.
 
-The ROMs are a few KB of random bytes: no emulator can start them, and nothing real is at risk. The games are
-made up, and so are their covers: simple drawings the program makes.
+The ROMs are random bytes: no emulator can start them, and nothing real is at risk. The games are made up, and so
+are their covers: simple drawings the program makes. Only the file in scrape_roms has the name and the size of a real
+game, since ScreenScraper has nothing for made-up ones; its content is random too, not the game.
 """
 from __future__ import annotations
 
@@ -42,7 +44,7 @@ from pathlib import Path
 MARKER = ".rcw-tutorial"  # only a folder with this file is ever replaced
 SETTINGS = "tutorial_config.json"
 FOLDER = "RCW-Tutorial"
-OWN, HANDHELD, OLD = "my_roms", "handheld_roms", "old_roms"
+OWN, HANDHELD, OLD, SCRAPE = "my_roms", "handheld_roms", "old_roms", "scrape_roms"
 LANGUAGES = ("en", "de", "it", "es", "fr", "ja")
 
 
@@ -135,6 +137,8 @@ HANDHELD_ROMS = {  # folder names of a handheld: FC is nes, SFC is snes
         "Brick Bakery (World).gb": None,
     },
 }
+# A free homebrew game ScreenScraper finds by its name: (folder, file name, size of the real file in bytes).
+SCRAPE_ROM = ("gba", "Anguna - Warriors of Virtue (World).gba", 1_710_888)
 # game -> (name, description, rating, year, studio, genre, players)
 INFORMATION = {
     "Jungle Lynx": ("Two lynxes fight their way through the jungle to the base of an invader.", "0.8", 1988,
@@ -226,6 +230,11 @@ def build(target: Path, language: str) -> None:
     (old / "genesis" / "Midnight Janitors (W) [!].md").write_bytes(rom("megadrive/Midnight Janitors (World).md"))
     (old / "nes" / "Lantern Quest (USA).nes").write_bytes(rom("old/Lantern Quest (USA).nes"))
     (old / "snes" / "Cloud Otter World (USA).sfc").write_bytes(rom("snes/Cloud Otter World (USA).sfc"))
+
+    # For ScreenScraper: a real game's name and size, but random bytes.
+    platform, name, size = SCRAPE_ROM
+    (target / SCRAPE / platform).mkdir(parents=True)
+    (target / SCRAPE / platform / name).write_bytes(random.Random(name).randbytes(size))
 
     config = {"region_priority": ["USA", "Europe", "none", "Japan", "Beta"], "delete_tags": [],
               "prefer_zip": False, "prefer_played": False, "language": language}
