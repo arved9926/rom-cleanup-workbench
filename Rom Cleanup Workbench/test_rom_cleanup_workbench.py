@@ -3089,6 +3089,39 @@ class GeneralSettingsInOverviewTests(OverviewWindowBase):
         self.assertIsNotNone(window.overview_panel)
         self.assertEqual(window.directory, self.roms)
 
+    def test_the_button_works_in_the_overview_as_the_key(self):
+        """Merkliste 197: Settings... was gray in the overview, although s worked."""
+        config = self.roms.parent / "redundanz_config.json"
+        config.write_text('{"language": "en", "region_priority": ["USA", "none", "Japan"]}', encoding="utf-8")
+        window = self.make_window(self.roms)
+        window.config_file = rf.ConfigFile(config)
+        window.open_folder(self.roms)
+        button = window.settings_button
+        self.assertIsNotNone(window.overview_panel)
+        self.assertFalse(button.instate(["disabled"]))
+        button.invoke()
+        self.assertIsNotNone(window.settings_panel)
+        self.assertFalse(button.instate(["disabled"]))
+        button.invoke()  # a second time: the overview again
+        self.assertIsNotNone(window.overview_panel)
+        self.assertFalse(button.instate(["disabled"]))
+        window.toggle_keys()  # the help lies on top of the overview
+        self.assertTrue(button.instate(["disabled"]))
+        window.toggle_keys()
+        self.assertFalse(button.instate(["disabled"]))
+        window._busy = "writing"  # F12 in the background
+        window._refresh_locks()
+        self.assertTrue(button.instate(["disabled"]))
+        window.root.deiconify()
+        window.root.update()
+        window.root.focus_force()
+        window.root.event_generate("<KeyPress-s>")  # the key waits too, with a note
+        self.assertIsNone(window.settings_panel)
+        self.assertIsNotNone(window._wait_note)
+        window._busy = None
+        window._refresh_locks()
+        self.assertFalse(button.instate(["disabled"]))
+
 
 class GeneralSettingsInOverviewTerminalTests(OverviewTerminalBase):
     """Merkliste 102 and 105 in the terminal version: s opens the general settings, and the overview has the

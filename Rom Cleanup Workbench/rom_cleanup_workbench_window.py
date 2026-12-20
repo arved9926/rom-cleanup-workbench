@@ -3612,7 +3612,7 @@ class ReviewWindow:
             "j": self._merge_key, "t": self._system_key, "v": self._normalize_key,
             "b": self._export_key,
         }
-        waiting = set("adhnjitvbr")  # the overview's keys: they wait for work in the background, with a note
+        waiting = set("adhnjitvbrs")  # the overview's keys: they wait for work in the background, with a note
         for key, action in keys.items():
             for variant in (key, key.upper()):
                 self.root.bind(f"<KeyPress-{variant}>", lambda _event, action=action, key=key: None
@@ -5949,9 +5949,11 @@ class ReviewWindow:
         for widget in self._list_controls:
             widget.state(["disabled"] if locked else ["!disabled"])
         self._refresh_filter()
-        self.settings_button.state(["disabled"] if self._questions or self.folder_panel or self.overview_panel
-                                   else ["!disabled"])
         busy = self._busy is not None or self._batch is not None  # Enrich, F12, a scan in the background
+        # In the overview as the key s: the general settings, unless something runs or lies on top (Merkliste 197).
+        blocked = self.overview_panel is not None and (busy or not self._overview_keys_work())
+        self.settings_button.state(["disabled"] if self._questions or self.folder_panel or blocked
+                                   else ["!disabled"])
         self.folder_button.state(["disabled"] if self._questions or self.folder_panel or self.settings_panel or busy
                                  else ["!disabled"])
 
