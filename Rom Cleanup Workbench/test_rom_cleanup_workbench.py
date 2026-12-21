@@ -41,6 +41,8 @@ import translations
 # What GitHub also runs on Linux (Merkliste 199) leaves these out there.
 windows_only = unittest.skipUnless(sys.platform == "win32", "only Windows mixes up names that differ in case")
 windows_fonts = unittest.skipUnless(sys.platform == "win32", "measures with the fonts of Windows")
+# On a 4K screen under Linux the window takes twice the size; these count on the usual one.
+usual_font = mock.patch("rom_cleanup_workbench_window.ReviewWindow._usual_font_size", lambda _window: 11)
 
 
 class CollectionSnapshot:
@@ -4316,7 +4318,7 @@ class ReviewWindowTests(RedundanzTestCase):
         window.open_settings()
         self.assertTrue(window.settings_panel.prefers_zip())
 
-    @windows_fonts
+    @usual_font
     def test_label_of_the_priority_list_wraps_instead_of_being_cut(self):
         window = self.window_with_settings()
         window.open_settings()
@@ -4615,7 +4617,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertEqual(style.lookup("Treeview", "foreground"), "#ffffff")
         self.assertEqual(str(window.root.cget("background")), "#000000")
 
-    @windows_fonts
+    @usual_font
     def test_font_is_lucida_sans_typewriter_11(self):
         self.write("Title (USA).bin")
         window = self.open_window()
@@ -4626,7 +4628,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertEqual(default.cget("family"), "Lucida Sans Typewriter")
         self.assertEqual(default.cget("size"), 11)
 
-    @windows_fonts
+    @usual_font
     def test_font_size_changes_text_bold_rows_and_stays_in_limits(self):
         self.write("Title (USA).bin")
         window = self.open_window()
@@ -4643,7 +4645,7 @@ class ReviewWindowTests(RedundanzTestCase):
         window.change_font_size(-100)
         self.assertEqual(default.cget("size"), 8)
 
-    @windows_fonts
+    @usual_font
     def test_mouse_wheel_direction_changes_size_and_stops_scrolling(self):
         self.write("Title (USA).bin")
         window = self.open_window()
@@ -5079,7 +5081,7 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertIsNone(window._blink_job)
         self.assertEqual(window.tree.get_children(), ("g0",))
 
-    @windows_fonts
+    @usual_font
     def test_nothing_to_do_grows_with_the_font(self):
         window = self.open_window()
         window.change_font_size(1)
@@ -13724,7 +13726,7 @@ class GoldenViewTests(OverviewWindowBase):
         workbench_db.overview(self.roms, self.config)
         workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
 
-    @windows_fonts
+    @usual_font
     def test_a_narrow_window_wraps_the_buttons_of_the_golden_copy_instead_of_cutting_them_off(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
@@ -13760,7 +13762,7 @@ class GoldenViewTests(OverviewWindowBase):
             if lines < 4:
                 self.assertLessEqual(group.row.winfo_reqwidth(), width)
 
-    @windows_fonts
+    @usual_font
     def test_the_labels_of_the_profile_form_make_room_for_its_fields(self):
         window = self.make_window(self.roms)
         window.open_folder(self.roms)
@@ -14393,7 +14395,7 @@ class ProfilePageTests(GoldenViewTests):
         self.assertIs(window.profile_form, form)
         window.close_profile_form()
 
-    @windows_fonts
+    @usual_font
     def test_the_form_scrolls_in_a_low_window_and_save_stays_visible(self):
         """Merkliste 118: without a scroll bar the lower fields and Save could not be reached."""
         window = self.page()
