@@ -6652,6 +6652,15 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("More", self.text(app, "#folder"))
             self.assertIs(app.focused, app.query_one("#games"))
 
+    @staticmethod
+    async def row_to_click(app, pilot, tree):
+        """The row of the cursor. With many folders beside the test's own it is the last one, and Pilot takes no click
+        there: it counts the screen without its padding, so the padding goes."""
+        app.screen.styles.padding = 0
+        await pilot.pause()
+        await pilot.pause()
+        return tree.cursor_node.line - tree.scroll_offset.y
+
     async def test_double_click_chooses_the_folder(self):
         app = self.app_for(self.TWO_GAMES)
         (app.directory / "More").mkdir()
@@ -6665,7 +6674,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             more = tree.cursor_node
             self.assertEqual(str(more.label), "More")
-            row = more.line - tree.scroll_offset.y
+            row = await self.row_to_click(app, pilot, tree)
             await pilot.click(tree, offset=(12, row), times=2)
             await self.analyzed(app, pilot)
             self.assertFalse(app.folder_open())
@@ -6680,7 +6689,7 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             tree, path = await self.open_folder_choice(app, pilot)
             await pilot.press("right")
             await pilot.pause()
-            row = tree.cursor_node.line - tree.scroll_offset.y
+            row = await self.row_to_click(app, pilot, tree)
             await pilot.click(tree, offset=(12, row))
             await pilot.pause()
             self.assertTrue(app.folder_open())
