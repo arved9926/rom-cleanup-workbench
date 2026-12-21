@@ -2726,7 +2726,7 @@ class ReviewWindow:
                                                  or self._usual_font_size()))
         self.root.title("Rom Cleanup Workbench")
         self._use_icon()
-        self.root.geometry("1100x650")
+        self.root.geometry("{}x{}".format(*self._start_size()))
         self.root.minsize(_MIN_WIDTH, _MIN_HEIGHT)
         # An explicit choice at startup takes precedence over the saved state.
         self.scope = tk.StringVar(self.root, scope or load_scope(settings_path))
@@ -3365,6 +3365,15 @@ class ReviewWindow:
             return _FONT_SIZE
         factor = self.root.winfo_screenheight() / 1080
         return min(2 * _FONT_SIZE, round(_FONT_SIZE * factor)) if factor > 1.4 else _FONT_SIZE
+
+    def _start_size(self) -> tuple[int, int]:
+        """The window grows with the usual font size: twice the letters in the same window cut off buttons and labels
+        on a 4K screen under Linux (Merkliste 201). It leaves room for the bars of the desktop."""
+        factor = self._usual_font_size() / _FONT_SIZE
+        if factor <= 1:
+            return 1100, 650
+        return (min(round(1100 * factor), self.root.winfo_screenwidth() * 9 // 10),
+                min(round(650 * factor), self.root.winfo_screenheight() * 9 // 10))
 
     def _on_zoom(self, event) -> str:
         self.change_font_size(1 if event.delta > 0 else -1)

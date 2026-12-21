@@ -5394,6 +5394,19 @@ class ReviewWindowTests(RedundanzTestCase):
             tags = window.tree.item(row, "tags")
             self.assertTrue("keep" in tags or "marked" in tags, tags)
 
+    def test_the_window_starts_larger_with_a_larger_font(self):
+        """Merkliste 201: on a 4K screen under Linux the font was doubled but not the window; buttons were cut off."""
+        def start(font, screen):
+            with mock.patch("rom_cleanup_workbench_window.ReviewWindow._usual_font_size", lambda _window: font), \
+                    mock.patch("tkinter.Misc.winfo_screenwidth", lambda _root: screen[0]), \
+                    mock.patch("tkinter.Misc.winfo_screenheight", lambda _root: screen[1]):
+                return self.open_window()._start_size()
+
+        self.assertEqual(start(11, (1920, 1080)), (1100, 650))
+        self.assertEqual(start(11, (1024, 600)), (1100, 650))  # as before
+        self.assertEqual(start(22, (3840, 2160)), (2200, 1300))
+        self.assertEqual(start(22, (2160, 1200)), (1944, 1080))  # never larger than the screen
+
     def test_double_click_chooses_the_folder(self):
         self.no_system_popups()
         (self.dir / "More").mkdir()
