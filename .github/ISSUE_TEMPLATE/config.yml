@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💡 Idea / Idee
+    url: https://github.com/arved9926/rom-cleanup-workbench/discussions/categories/ideas
+    about: A device or frontend you are missing, or anything that would save you work. / Ein Gerät oder Frontend, das dir fehlt, oder was dir Arbeit abnehmen würde.
+  - name: 🙏 Question / Frage
+    url: https://github.com/arved9926/rom-cleanup-workbench/discussions/categories/q-a
+    about: Help with installing, your rules, ScreenScraper or an export. / Hilfe bei Installation, Regeln, ScreenScraper oder Export.
+  - name: 🙌 It works on my device / Es läuft auf meinem Gerät
+    url: https://github.com/arved9926/rom-cleanup-workbench/discussions/categories/show-and-tell
+    about: Tell us which device an export worked on, above all Onion (Miyoo Mini). / Sag uns, auf welchem Gerät ein Export geklappt hat, vor allem bei Onion (Miyoo Mini).
