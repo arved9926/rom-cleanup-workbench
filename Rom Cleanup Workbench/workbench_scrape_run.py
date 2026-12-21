@@ -250,6 +250,13 @@ def free_today(limits: Limits) -> int:
     return max(0, (limits.per_day or 0) - limits.today)
 
 
+def _used_today(limits: Limits) -> str:
+    """The end of the progress line: what ScreenScraper counted today; nothing before it told the account's limit."""
+    if limits.per_day is None:
+        return ""
+    return tr("scrape.running_today", used=_number(limits.today), limit=_number(limits.per_day))
+
+
 def _number(value: int) -> str:
     return f"{value:,}".replace(",", tr("number.thousands"))
 
@@ -551,7 +558,8 @@ class _Run:
             if self.progress:
                 total = len(self.plan.jobs)
                 self.progress(tr("scrape.running", platform=_shown(job.folder), game=PurePosixPath(job.rom).name,
-                                 number=_number(self.started), count=_number(total), left=self.left.text()),
+                                 number=_number(self.started), count=_number(total), left=self.left.text(),
+                                 today=_used_today(self.client.limits)),
                               self.done, total)
             return job
 
