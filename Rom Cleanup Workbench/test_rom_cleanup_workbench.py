@@ -5416,9 +5416,9 @@ class ReviewWindowTests(RedundanzTestCase):
         key = panel._key(self.dir / "More")
         if sys.platform != "win32":
             window.root.deiconify()  # Linux does not draw a hidden window, and the tree then has no places
-        panel.tree.see(key)
         for _ in range(100):  # until the tree is drawn (under WSLg this takes a moment)
             window.root.update()
+            panel.tree.see(key)  # each time: shown, the window may get another size, and the row slips out of view
             if panel.tree.bbox(key):
                 break
             time.sleep(0.02)
