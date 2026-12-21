@@ -21,7 +21,7 @@ Turns several ROM collections into one clean copy, the golden copy, and that int
 
 ## Installation
 
-The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.50.1`.
+The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.51`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ You need no administrator rights. It also works without the setup: unpack `RomCl
 
 ### Linux
 
-The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.50.1:
+The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.51:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.50.1-x86_64.AppImage
-./RomCleanupWorkbench-0.50.1-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.51-x86_64.AppImage
+./RomCleanupWorkbench-0.51-x86_64.AppImage
 ```
 
 On the first start the program asks whether it should add itself to the desktop menu.
