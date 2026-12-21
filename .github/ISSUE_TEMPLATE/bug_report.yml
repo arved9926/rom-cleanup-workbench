@@ -1,0 +1,111 @@
+name: 🐛 Bug report / Fehler melden
+description: Something does not work as it should / Etwas funktioniert nicht, wie es soll
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping to improve **Rom Cleanup Workbench**! You can write in English or German.
+        *Danke, dass du hilfst, die **Rom Cleanup Workbench** zu verbessern! Du kannst auf Englisch oder Deutsch schreiben.*
+
+        **Please do not attach ROMs, BIOS files or passwords, and no links to ROMs. / Bitte keine ROMs, BIOS-Dateien oder Passwörter anhängen und keine Links zu ROMs.**
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / Was ist passiert?
+      description: And what did you expect instead? / Und was hast du stattdessen erwartet?
+      placeholder: "e.g. / z. B.: After an export to muOS, a game on several discs has no .m3u file. / Nach einem Export für muOS fehlt bei einem Spiel auf mehreren Discs die .m3u-Datei."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Schritte zum Nachstellen
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Program version / Programmversion
+      description: It is part of the name of the file you downloaded. / Sie steht im Namen der heruntergeladenen Datei.
+      placeholder: "0.51"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows, Setup
+        - Windows, ZIP
+        - Linux, AppImage
+        - Docker, image built by yourself / selbst gebautes Image
+        - Source code / Quellcode
+    validations:
+      required: true
+
+  - type: input
+    id: system_version
+    attributes:
+      label: Windows or Linux version / Version von Windows oder Linux
+      placeholder: "Windows 11, Ubuntu 24.04, ..."
+
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Interface / Oberfläche
+      options:
+        - Window / Fenster
+        - Terminal version / Terminal-Version (--tui)
+        - Command line / Kommandozeile (--scan-all, --report-only, ...)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen? / Wo tritt es auf?
+      options:
+        - Scan or rules / Scan oder Regeln
+        - Golden copy (F12)
+        - ScreenScraper
+        - "Export: Knulli / Batocera"
+        - "Export: muOS"
+        - "Export: Onion (Miyoo Mini)"
+        - "Export: RetroPie"
+        - "Export: Anbernic Linux"
+        - "Export: Anbernic Android (ES-DE)"
+        - Installation or start / Installation oder Start
+        - Something else / Etwas anderes
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Target device and firmware / Zielgerät und Firmware
+      description: Only for errors in an export. / Nur bei Fehlern im Export.
+      placeholder: "Anbernic RG35XX Pro, muOS ..."
+
+  - type: textarea
+    id: messages
+    attributes:
+      label: Messages and screenshots / Meldungen und Screenshots
+      description: Paste the text of a message, or drag pictures into this field. Check that they show nothing private. / Text einer Meldung einfügen oder Bilder in dieses Feld ziehen. Achte darauf, dass nichts Privates zu sehen ist.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it / Vor dem Absenden
+      options:
+        - label: This report contains no ROMs, no BIOS files and no passwords. / Diese Meldung enthält keine ROMs, keine BIOS-Dateien und keine Passwörter.
+          required: true
+        - label: I looked whether the error has already been reported. / Ich habe nachgesehen, ob der Fehler schon gemeldet ist.
