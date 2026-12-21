@@ -17704,6 +17704,20 @@ class ScrapeRunTests(ScrapeRunBase):
         plan = self.plan()  # what ScreenScraper does not have is no longer asked for
         self.assertEqual((plan.jobs, plan.known_gaps), ([], 2))
 
+    def test_the_progress_line_reads_without_a_riddle(self):
+        """Merkliste 196: which game of how many, the time left and the requests of the day."""
+        plan, client, lines = self.plan(only="snes"), self.client(), []
+        plan.jobs *= 3116
+        run = self.run._Run(plan, client, self.config, lambda text, done, total: lines.append(text), None)
+        run.started = 76
+        run.left.text = lambda: ", about 2 h 33 min left"
+        run._next()  # the account has not told its limit yet
+        client.limits.per_day, client.limits.today = 20000, 2838
+        run._next()
+        self.assertEqual(lines, ["snes: Game (USA).sfc, game 77 of 3,116, about 2 h 33 min left",
+                                 "snes: Game (USA).sfc, game 78 of 3,116, about 2 h 33 min left"
+                                 " \u00b7 2,838 of 20,000 requests used today"])
+
     def several(self, threads=3):
         """A client whose account may ask several times at once, and a server that answers by the content asked for;
         returns (client, what was asked)."""
