@@ -5401,6 +5401,8 @@ class ReviewWindowTests(RedundanzTestCase):
         window.choose_directory()
         panel = window.folder_panel
         key = panel._key(self.dir / "More")
+        if sys.platform != "win32":
+            window.root.deiconify()  # Linux does not draw a hidden window, and the tree then has no places
         panel.tree.see(key)
         for _ in range(100):  # until the tree is drawn (under WSLg this takes a moment)
             window.root.update()
@@ -5408,7 +5410,7 @@ class ReviewWindowTests(RedundanzTestCase):
                 break
             time.sleep(0.02)
         else:
-            self.skipTest("The folder tree was not drawn")
+            self.fail("The folder tree was not drawn")
         x, y, width, height = panel.tree.bbox(key)
         event = mock.Mock(x=x + width - 5, y=y + height // 2)
         with mock.patch.object(window, "start_analysis") as analysis:
