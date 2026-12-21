@@ -21,7 +21,7 @@ Macht aus mehreren ROM-Sammlungen eine saubere Kopie, die Golden Copy, und darau
 
 ## Installation
 
-Die fertigen Pakete stehen beim [neuesten Release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) unter **Assets**. Python brauchst du dafür nicht. `<Version>` steht für die Nummer, etwa `0.51`.
+Die fertigen Pakete stehen beim [neuesten Release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) unter **Assets**. Python brauchst du dafür nicht. `<Version>` steht für die Nummer, etwa `0.51.1`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ Administratorrechte sind nicht nötig. Ohne Setup geht es auch: `RomCleanupWorkb
 
 ### Linux
 
-Das AppImage ist eine einzige Datei und läuft auf PCs mit x86_64, unter den gängigen Distributionen ab etwa 2022 ([welche genau](docs/referenz.md#installation)). Fenster und Terminal-Version sind beide enthalten. Lege die Datei in einen Ordner, in dem sie bleiben soll, öffne dort ein Terminal und starte sie, hier für die Version 0.51:
+Das AppImage ist eine einzige Datei und läuft auf PCs mit x86_64, unter den gängigen Distributionen ab etwa 2022 ([welche genau](docs/referenz.md#installation)). Fenster und Terminal-Version sind beide enthalten. Lege die Datei in einen Ordner, in dem sie bleiben soll, öffne dort ein Terminal und starte sie, hier für die Version 0.51.1:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.51-x86_64.AppImage
-./RomCleanupWorkbench-0.51-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.51.1-x86_64.AppImage
+./RomCleanupWorkbench-0.51.1-x86_64.AppImage
 ```
 
 Beim ersten Start fragt das Programm, ob es sich in das Menü des Desktops eintragen soll.
