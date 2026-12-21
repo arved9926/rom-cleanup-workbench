@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
@@ -67,9 +68,19 @@ class DistributedFolder(type(Path())):
     """The files of a mixed folder that belong to one platform: the path is the real folder's, platform says
     which of its files count. Paths built from it (folder / name) are ordinary paths of the real files."""
 
+    platform = None
+
     def __init__(self, *args, platform: str | None = None):
-        super().__init__(*args)
+        if sys.version_info >= (3, 12):
+            super().__init__(*args)
+        else:  # __new__ has read the path already (Merkliste 200: the AppImage has Python 3.10)
+            super().__init__()
         self.platform = platform
+
+    if sys.version_info < (3, 12):  # what with_segments does from 3.12 on
+        @classmethod
+        def _from_parsed_parts(cls, *parsed):
+            return type(Path())._from_parsed_parts(*parsed)
 
     def with_segments(self, *segments):
         return Path(*segments)
