@@ -43,9 +43,12 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb
       - name: Run the tests
+        env:  # not the short form RUNNER~1 of Windows, which the folder choice does not find
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a python run_tests.py --full
+            xvfb-run -a -s "-screen 0 1920x1080x24" python run_tests.py --full
           else
             python run_tests.py --full
           fi
