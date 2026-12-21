@@ -63,7 +63,7 @@ Is yours missing? Suggest it under [Ideas](https://github.com/arved9926/rom-clea
 
 - The program contains no games and downloads none.
 - For ScreenScraper.fr you need a free account of your own there. Other sources are not supported at present; for those, point a scraper of your own at the golden copy.
-- It does not check sets against DAT files as RomVault or clrmamepro do; it chooses by your rules.
+- It chooses by your rules and does not check sets against DAT files yet, as RomVault or clrmamepro do. That is on the roadmap for the next major release, 0.60.
 - It was programmed with [Claude Code](https://claude.com/claude-code).
 
 ## License
