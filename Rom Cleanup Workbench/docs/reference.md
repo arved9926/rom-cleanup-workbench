@@ -68,7 +68,7 @@ Start Rom Cleanup Workbench from the Start menu or with the shortcut on the desk
 Start Rom Cleanup Workbench from the desktop menu or in a terminal, if you like with the folder of your games:
 
 ```bash
-./RomCleanupWorkbench-0.51-x86_64.AppImage ~/roms
+./RomCleanupWorkbench-0.51.1-x86_64.AppImage ~/roms
 ```
 
 With a graphical display the window opens; without one, for example over SSH, the terminal version starts by itself. With `--tui` it also starts where there is a graphical display. More under [Terminal version (Linux)](#terminal-version-linux).

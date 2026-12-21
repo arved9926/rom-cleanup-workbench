@@ -21,7 +21,7 @@ Trasforma più raccolte di ROM in un'unica copia pulita, la copia master, e ques
 
 ## Installazione
 
-I pacchetti pronti si trovano nell'[ultima release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) sotto **Assets**. Python non serve. `<Version>` sta per il numero, per esempio `0.51`.
+I pacchetti pronti si trovano nell'[ultima release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) sotto **Assets**. Python non serve. `<Version>` sta per il numero, per esempio `0.51.1`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ Non servono diritti di amministratore. Funziona anche senza setup: decomprimi `R
 
 ### Linux
 
-L'AppImage è un solo file e funziona sui PC x86_64, con le distribuzioni più diffuse dal 2022 circa in poi ([quali esattamente](docs/reference.md#installation), in inglese). Contiene sia la finestra sia la versione per terminale. Metti il file in una cartella in cui può restare, apri lì un terminale e avvialo, qui per la versione 0.51:
+L'AppImage è un solo file e funziona sui PC x86_64, con le distribuzioni più diffuse dal 2022 circa in poi ([quali esattamente](docs/reference.md#installation), in inglese). Contiene sia la finestra sia la versione per terminale. Metti il file in una cartella in cui può restare, apri lì un terminale e avvialo, qui per la versione 0.51.1:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.51-x86_64.AppImage
-./RomCleanupWorkbench-0.51-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.51.1-x86_64.AppImage
+./RomCleanupWorkbench-0.51.1-x86_64.AppImage
 ```
 
 Al primo avvio il programma chiede se deve aggiungersi al menu del desktop.
