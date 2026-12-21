@@ -68,7 +68,7 @@ Start Rom Cleanup Workbench from the Start menu or with the shortcut on the desk
 Start Rom Cleanup Workbench from the desktop menu or in a terminal, if you like with the folder of your games:
 
 ```bash
-./RomCleanupWorkbench-0.50.1-x86_64.AppImage ~/roms
+./RomCleanupWorkbench-0.51-x86_64.AppImage ~/roms
 ```
 
 With a graphical display the window opens; without one, for example over SSH, the terminal version starts by itself. With `--tui` it also starts where there is a graphical display. More under [Terminal version (Linux)](#terminal-version-linux).
@@ -179,7 +179,7 @@ Beforehand the program plans in the background and asks once: where to, how many
 
 **ScreenScraper.** If you like, the program fetches what a game lacks from [ScreenScraper.fr](https://www.screenscraper.fr). You need a free account of your own there; enter it in the settings under `ScreenScraper...` (user name, not e-mail address). There you also choose what counts as a gap (preset: description, rating, players, publisher, release date, box art, video; also available: developer, genre, screenshot, logo, manual) and the language of the descriptions. The password stays on your computer, encrypted under Windows, and only goes to ScreenScraper.
 
-- **Many games:** `Scrape...` on the page of the golden copy (`g`) asks for the highlighted folder or all platforms, counts the gaps of the kept games and names the requests, the time and what your account has left today; only `Start` sends requests. `Stop` ends it at any time, and the same button continues there later. After that `F12` brings the new data into the golden copy.
+- **Many games:** `Scrape...` on the page of the golden copy (`g`) asks for the highlighted folder or all platforms, counts the gaps of the kept games and names the requests, the time and what your account has left today; only `Start` sends requests. The line at the bottom then shows which game of how many is being fetched, the time left and the requests used today. `Stop` ends it at any time, and the same button continues there later. After that `F12` brings the new data into the golden copy.
 - **One game:** `Search ScreenScraper...` in the game view (`s` in the terminal) searches by name, for example for hacks and translations, and fills the gaps from the match you take.
 - **Taking back:** `Discard everything from ScreenScraper...` in the settings takes back everything that ever came from there.
 - Only gaps are filled; information from your `gamelist.xml`, what you changed by hand and what was added from other collections stays. A game is recognized by the content of its file; if ScreenScraper does not know the content, a match only counts if the name fits too. What ScreenScraper does not know is not asked for again for 90 days; what is not a game there is discarded (`k` keeps it). The media are in the game repository under `Donor Media/ScreenScraper`; the collection stays untouched.

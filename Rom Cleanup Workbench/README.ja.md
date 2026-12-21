@@ -21,7 +21,7 @@
 
 ## インストール
 
-完成したパッケージは[最新リリース](https://github.com/arved9926/rom-cleanup-workbench/releases/latest)の **Assets** にあります。Python は必要ありません。`<Version>` は `0.50.1` のような番号を表します。
+完成したパッケージは[最新リリース](https://github.com/arved9926/rom-cleanup-workbench/releases/latest)の **Assets** にあります。Python は必要ありません。`<Version>` は `0.51` のような番号を表します。
 
 ### Windows
 
@@ -33,11 +33,11 @@
 
 ### Linux
 
-AppImage は 1 つのファイルで、x86_64 の PC で、2022 年ごろ以降の主なディストリビューションで動きます ([対応する版の詳細](docs/reference.md#installation)、英語)。ウィンドウ版とターミナル版の両方が入っています。ファイルをそのまま置いておけるフォルダーに入れ、そこでターミナルを開いて起動します。次はバージョン 0.50.1 の例です。
+AppImage は 1 つのファイルで、x86_64 の PC で、2022 年ごろ以降の主なディストリビューションで動きます ([対応する版の詳細](docs/reference.md#installation)、英語)。ウィンドウ版とターミナル版の両方が入っています。ファイルをそのまま置いておけるフォルダーに入れ、そこでターミナルを開いて起動します。次はバージョン 0.51 の例です。
 
 ```bash
-chmod +x RomCleanupWorkbench-0.50.1-x86_64.AppImage
-./RomCleanupWorkbench-0.50.1-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.51-x86_64.AppImage
+./RomCleanupWorkbench-0.51-x86_64.AppImage
 ```
 
 初回の起動時に、デスクトップのメニューに項目を追加するかどうかをプログラムが尋ねます。
