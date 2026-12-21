@@ -40,7 +40,8 @@ import translations
 
 # What GitHub also runs on Linux (Merkliste 199) leaves these out there.
 windows_only = unittest.skipUnless(sys.platform == "win32", "only Windows mixes up names that differ in case")
-windows_fonts = unittest.skipUnless(sys.platform == "win32", "measures with the fonts of Windows")
+ON_GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"  # its Windows has a small screen and lacks Lucida
+windows_fonts = unittest.skipUnless(sys.platform == "win32" and not ON_GITHUB, "measures with the fonts of Windows")
 # On a 4K screen under Linux the window takes twice the size; these count on the usual one.
 usual_font = mock.patch("rom_cleanup_workbench_window.ReviewWindow._usual_font_size", lambda _window: 11)
 
@@ -14396,6 +14397,7 @@ class ProfilePageTests(GoldenViewTests):
         window.close_profile_form()
 
     @usual_font
+    @unittest.skipIf(ON_GITHUB and sys.platform == "win32", "the screen is too low for the whole form")
     def test_the_form_scrolls_in_a_low_window_and_save_stays_visible(self):
         """Merkliste 118: without a scroll bar the lower fields and Save could not be reached."""
         window = self.page()
