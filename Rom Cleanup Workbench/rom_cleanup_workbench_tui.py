@@ -2139,7 +2139,7 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
             # oldest console first.
             numbers = [by_folder.get(folder.name, (0, 0, 0)) if selection is not None else (0, 0, folder.size)
                        for folder in members]
-            heading = {"folder": _padded(label, style=f"bold {_green(self.app)}"),  # yellow means outdated
+            heading = {"folder": _padded(label, style=f"bold {yellow}"),  # the golden copy's color
                        "taken": _padded(tr("profile.taken_value", taken=sum(n[0] for n in numbers),
                                            total=sum(n[1] for n in numbers)) if selection is not None else "",
                                         justify="right", style="bold"),
@@ -2163,7 +2163,7 @@ class GoldenOverviewScreen(PlatformFilter, Screen):
     def _add_folder(self, table, columns, folder, selection, by_folder) -> None:
         from workbench_golden import megabytes
 
-        style = self._yellow() if folder.state in ("outdated", "scraped") else ""
+        style = _blue(self.app) if folder.state in ("outdated", "scraped") else ""  # Merkliste 205
         size = megabytes(folder.size)
         cells = {}
         if selection is not None:
@@ -3149,6 +3149,11 @@ class ScreenScraperSearchScreen(Screen):
             self.stop.set()
         else:
             self.dismiss(None)
+
+
+def _blue(app) -> str:
+    """A folder of the golden copy that is not up to date; yellow is the color of its headings."""
+    return "#5555ff" if getattr(app, "colors16", False) else "#58a6ff"
 
 
 def _green(app) -> str:

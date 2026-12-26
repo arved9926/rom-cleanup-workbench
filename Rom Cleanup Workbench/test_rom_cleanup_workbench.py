@@ -2886,6 +2886,29 @@ class ManualMovesTests(PlatformFromDatabaseBase):
         review.promote(result, usa)  # back where the rules put it
         self.assertEqual(self.moved(self.review()), {})
 
+    def test_k_and_x_taken_back_restore_the_place_of_the_file(self):
+        """Merkliste 206: the file went to the end of the game, and the notes stood at other rows."""
+        for region in ("USA", "Europe", "Japan"):
+            self.write("nes", f"Title ({region}).nes", region.encode())
+
+        def shown(review):
+            return [(entry.path.name, [str(note) for note in entry.notes])
+                    for entry in review.results[0].keep + review.results[0].marked]
+
+        start = shown(self.review())
+        for reopen in (False, True):
+            for index in range(len(start)):
+                with self.subTest(reopen=reopen, file=start[index][0]):
+                    review = self.review()
+                    for _twice in range(2):
+                        result = review.results[0]
+                        entry = next(entry for entry in result.keep + result.marked
+                                     if entry.path.name == start[index][0])
+                        (review.demote if entry in result.keep else review.promote)(result, entry)
+                        if reopen:
+                            review = self.review()
+                    self.assertEqual(shown(review), start)
+
     def test_a_changed_file_forgets_its_move(self):
         self.two_files()
         review = self.review()
@@ -5380,6 +5403,29 @@ class ReviewWindowTests(RedundanzTestCase):
                 panel.choose()
             analysis.assert_called_once()
             self.assertEqual(window.directory, Path(other))
+
+    def test_a_note_that_does_not_fit_gets_a_horizontal_scrollbar(self):
+        """Merkliste 203."""
+        self.write("Title (USA).bin", b"usa")
+        self.write("Title (Japan).bin", b"jap")
+        window = self.open_window()
+        window.root.deiconify()
+        window.root.geometry("1100x650")
+        window.root.update()
+        entry = window.review.results[0].marked[0]
+        for text, shown in (("short", False), ("a long reason " * 40, True), ("short", False)):
+            with self.subTest(shown=shown):
+                entry.notes[:] = [text]
+                window._show_all_groups()
+                window.root.update()
+                self.assertEqual(bool(window.note_scrollbar.winfo_manager()), shown)
+                self.assertGreaterEqual(window.tree.column("hint", "width"), window.bold_font.measure(text))
+        entry.notes[:] = ["a long reason " * 40]
+        window._show_all_groups()
+        window.root.update()
+        window.tree.xview_moveto(1)
+        window.root.update()
+        self.assertEqual(window.tree.xview()[1], 1.0)  # the end of the note can be reached
 
     def test_kept_files_are_green_and_marked_files_red(self):
         import rom_cleanup_workbench_window as window_module
@@ -10410,6 +10456,51 @@ class ExportTests(OverviewWindowBase):
         outcome = workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
         self.assertEqual(outcome.errors, [])
 
+    def test_an_export_whose_target_goes_away_stops_and_says_so(self):
+        """Merkliste 204: 199 files and every gamelist.xml were missing, and it reported itself done."""
+        import workbench_export
+        import workbench_golden
+
+        plan, copy = self.plan(), workbench_golden.copy_whole
+        files = sum(len(platform.copies) + len(platform.media) for platform in plan.platforms)
+        away, tried = plan.target.with_name("away"), []
+
+        def cut(source, target):
+            tried.append(source)
+            if len(tried) == 3:
+                plan.target.rename(away)  # the share is gone
+            copy(source, target)
+
+        with mock.patch.object(workbench_golden, "copy_whole", cut), \
+                mock.patch.object(workbench_export, "_LOST_WAITS", ()):
+            outcome = workbench_export.run_export(plan)
+        self.assertEqual((outcome.lost, len(tried), outcome.copied), (True, 3, 2))
+        self.assertEqual((outcome.missing, outcome.missing_gamelists), (files - 2, len(plan.gamelists)))
+        self.assertFalse(plan.target.exists())  # never made anew where the share was
+        message = outcome.message(plan)
+        self.assertTrue(message.startswith("The export is incomplete: "), message)
+        self.assertIn("can no longer be reached", message)
+        away.rename(plan.target)
+        again = workbench_export.run_export(self.plan())  # copies only what is missing
+        self.assertEqual((again.copied, again.missing, again.missing_gamelists, again.errors), (files - 2, 0, 0, []))
+        self.assertTrue(again.message(plan).startswith(f"{files - 2} file(s) exported"))
+
+    def test_an_export_with_one_bad_file_goes_on_and_counts_it(self):
+        import workbench_export
+        import workbench_golden
+
+        plan, copy = self.plan(), workbench_golden.copy_whole
+
+        def refuse(source, target):
+            if source.name.startswith("C "):
+                raise OSError("no")
+            copy(source, target)
+
+        with mock.patch.object(workbench_golden, "copy_whole", refuse):
+            outcome = workbench_export.run_export(plan)
+        self.assertEqual((outcome.lost, outcome.missing, outcome.missing_gamelists), (False, 1, 0))
+        self.assertTrue(outcome.message(plan).startswith("The export is incomplete: 1 file(s) and 0 "))
+
     def plan(self, backend="anbernic_linux"):
         import workbench_export
 
@@ -14961,6 +15052,15 @@ class GoldenPageLookTests(GoldenViewTests):
         self.assertEqual(window.status.get(), status)
 
 
+    def test_headings_are_yellow_and_outdated_folders_blue(self):
+        """Merkliste 205."""
+        window = self.make_window(self.roms)
+        window.open_folder(self.roms)
+        window._g_key()
+        tree = window.golden_panel.tree
+        self.assertEqual(str(tree.tag_configure("maker", "foreground")), "#e3b341")
+        self.assertEqual(str(tree.tag_configure("outdated", "foreground")), "#58a6ff")
+
     @windows_fonts
     def test_the_folder_column_holds_the_longest_name_at_every_font_size(self):
         # Merkliste 124: megadrive was cut off, and zooming on the page left the columns as they were.
@@ -15024,6 +15124,28 @@ class GoldenPageLookTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertIs(app.screen, page)
             self.assertEqual(len(table.rows), 5)
+
+
+    async def test_headings_are_yellow_and_outdated_folders_blue(self):
+        """Merkliste 205."""
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        (self.roms / "nes" / "New (USA).nes").write_bytes(b"new")
+        workbench_db.scan_all(self.roms, config=self.config)
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("g")
+            await pilot.pause()
+            table = app.screen.query_one("#golden-table")
+            self.assertEqual(app.screen.rows["nes"].state, "outdated")
+            self.assertIn("#e3b341", str(table.get_row("*maker*Nintendo")[0].style).lower()
+                          + str(table.get_row("*maker*Nintendo")[0].spans).lower())
+            self.assertIn("#58a6ff", str(table.get_row("nes")[0].style).lower()
+                          + str(table.get_row("nes")[0].spans).lower())
 
 
 class NumberTerminalTests(OverviewTerminalBase):

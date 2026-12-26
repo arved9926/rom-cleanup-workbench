@@ -1270,19 +1270,28 @@ class ExportOutcome:
     gamelists: int = 0
     removed: int = 0  # files of an earlier export of the profile it no longer takes
     errors: list = field(default_factory=list)
+    missing: int = 0  # planned files that are not in the target
+    missing_gamelists: int = 0
+    lost: bool = False  # the target went away: the export stopped (Merkliste 204)
 
     def message(self, plan: ExportPlan) -> str:
         from translations import tr
 
         text = tr("export.done", files=self.copied + self.converted, target=str(plan.target))
+        if self.missing or self.missing_gamelists:  # first of all: this export is not whole (Merkliste 204)
+            text = (tr("export.incomplete", files=self.missing, gamelists=self.missing_gamelists) + "\n"
+                    + (tr("export.lost", target=str(plan.target)) + "\n" if self.lost else "")
+                    + tr("export.again") + "\n\n" + text)
         if self.gamelists or self.converted:
             text += "\n" + tr("export.done_information", gamelists=self.gamelists, converted=self.converted)
         if self.removed:
             text += "\n" + tr("export.removed", count=self.removed)
-        if self.copied or self.converted or self.gamelists or self.removed:
+        if not self.lost and (self.copied or self.converted or self.gamelists or self.removed):
             text += "\n\n" + tr("export.read_again")  # Merkliste 192
         if self.errors:
             text += "\n\n" + tr("export.errors", errors="\n".join(self.errors[:20]))
+            if len(self.errors) > 20:
+                text += "\n" + tr("export.more_errors", count=len(self.errors) - 20)
         return text
 
 
@@ -1315,14 +1324,39 @@ def _write_lists(plan: ExportPlan, outcome: ExportOutcome) -> None:
             outcome.errors.append(f"{old}: {error}")
 
 
+_LOST_WAITS = (1, 3)  # seconds: a short gap in the network is no lost target
+
+
+def _target_lost(target: Path) -> bool:
+    """After a failed copy: the target folder is gone (network, card), also after a short wait."""
+    import time
+
+    for wait in (*_LOST_WAITS, None):
+        if os.path.isdir(target):
+            return False
+        if wait is not None:
+            time.sleep(wait)
+    return True
+
+
 def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
     """Copies the planned files, always as real copies. The golden copy is only read. A file that cannot be
-    copied is named and the others go on. progress(text, done, total) counts the files."""
-    from translations import tr
-
+    copied is named and the others go on; if the target itself is gone, the export stops (Merkliste 204).
+    progress(text, done, total) counts the files."""
     outcome = ExportOutcome()
     if plan.problem is not None:
         return outcome
+    _copy_export(plan, outcome, progress)
+    files = sum(len(platform.copies) + len(platform.media) for platform in plan.platforms) + len(plan.texts)
+    outcome.missing = max(files - outcome.copied - outcome.converted, 0)
+    outcome.missing_gamelists = len(plan.gamelists) - outcome.gamelists
+    return outcome
+
+
+def _copy_export(plan: ExportPlan, outcome: ExportOutcome, progress) -> None:
+    """The work of run_export; ends early, with outcome.lost, when the target is gone."""
+    from translations import tr
+
     for path in plan.deletions:  # what an earlier export of the profile wrote and it no longer takes
         try:
             if path.is_file():
@@ -1351,6 +1385,8 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                          done, total)
             try:
                 if target.parent not in made:
+                    if made and not os.path.isdir(plan.target):  # an unmounted share: never made anew on this disk
+                        raise FileNotFoundError(str(plan.target))
                     target.parent.mkdir(parents=True, exist_ok=True)
                     made.add(target.parent)
                 if target.exists():
@@ -1368,6 +1404,9 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
                 left.add(target.stat().st_size, files=1)
             except Exception as error:  # OSError, or a picture Pillow cannot read
                 outcome.errors.append(f"{platform.folder}: {source.name}: {error}")
+                if isinstance(error, OSError) and _target_lost(plan.target):
+                    outcome.lost = True
+                    return
     for path, text in plan.texts:  # muOS's descriptions
         done += 1
         try:
@@ -1376,6 +1415,9 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
             outcome.copied += 1
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
+            if _target_lost(plan.target):
+                outcome.lost = True
+                return
     for path, text in plan.gamelists:
         done += 1
         if progress:
@@ -1390,4 +1432,6 @@ def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
             outcome.gamelists += 1
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
-    return outcome
+            if _target_lost(plan.target):
+                outcome.lost = True
+                return

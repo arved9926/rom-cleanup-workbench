@@ -692,6 +692,19 @@ class GroupResult:
     keep: list[Entry]
     marked: list[Entry]
     problems: list[str] = field(default_factory=list)
+    # The files as the rules placed them, noted at the first k or x, so that taking it back restores the place.
+    ruled: list[Entry] | None = field(default=None, repr=False, compare=False)
+
+    def place(self, entry: Entry) -> int:
+        """Where the rules had the file in the game; noted now, if nothing was moved yet."""
+        if self.ruled is None:
+            self.ruled = self.keep + self.marked
+        return next((index for index, other in enumerate(self.ruled) if other is entry), len(self.ruled))
+
+    def retitle(self) -> None:
+        """After k or x: the spelling of the first kept file; if none is kept, of the one the rules had first."""
+        first = self.keep[0] if self.keep else min(self.marked, key=self.place)
+        self.title = game_title(first, self.keep + self.marked)
 
 
 def read_zip(entry: Entry) -> None:
@@ -1589,26 +1602,34 @@ class Review:
         """Keeps the file and sorts it in where the rules place it."""
         if entry not in result.marked:
             return False
+        place = result.place(entry)
         result.marked.remove(entry)
-        key = _sort_key(entry, self.config)
-        position = next(
-            (index for index, other in enumerate(result.keep) if key < _sort_key(other, self.config)),
-            len(result.keep),
-        )
-        result.keep.insert(position, entry)
         entry.moved = not entry.moved
-        result.title = game_title((result.keep or result.marked)[0], result.keep + result.marked)  # the spelling of the first kept file
+        if entry.moved:
+            key = _sort_key(entry, self.config)
+            position = next(
+                (index for index, other in enumerate(result.keep) if key < _sort_key(other, self.config)),
+                len(result.keep),
+            )
+        else:  # taken back: where it was (Merkliste 206)
+            position = next((index for index, other in enumerate(result.keep)
+                             if not other.moved and place < result.place(other)), len(result.keep))
+        result.keep.insert(position, entry)
+        result.retitle()
         self._record_move(entry, kept=True)
         return True
 
     def demote(self, result: GroupResult, entry: Entry) -> bool:
-        """Marks the file for deletion and puts it at the end of the game."""
+        """Marks the file for deletion and puts it at the end of the game; a k taken back goes where it was."""
         if entry not in result.keep:
             return False
+        result.place(entry)  # before the first move: notes the places
         result.keep.remove(entry)
-        result.marked.append(entry)
         entry.moved = not entry.moved
-        result.title = game_title((result.keep or result.marked)[0], result.keep + result.marked)
+        result.marked.append(entry)
+        # The files of the rules in their places, then those marked by hand: the same after opening again.
+        result.marked.sort(key=lambda other: (other.moved, result.place(other)))
+        result.retitle()
         self._record_move(entry, kept=False)
         return True
 

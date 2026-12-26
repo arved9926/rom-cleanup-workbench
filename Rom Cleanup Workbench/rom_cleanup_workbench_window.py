@@ -67,6 +67,7 @@ _LINE_COLOR = "#888888"
 _LOCKED_TEXT = "#b0b0b0"  # light grey: a game of the golden copy locked by hand (Merkliste 29)
 _MANY_CHOICES = 8  # more check boxes below a question than this scroll
 _CHANGED_TEXT = "#e3b341"  # yellow: a platform that changed since its last scan
+_OUTDATED_TEXT = "#58a6ff"  # blue: a folder of the golden copy that is not up to date
 # The list has no real dividing lines, so each line is a row of its own.
 _LINE_TEXT = "─" * 400
 _SEPARATOR_SUFFIX = "s"
@@ -1010,8 +1011,8 @@ class GoldenPanel:
             tree.column(column, anchor=anchor, stretch=column == "sources")
         self.fit_columns()
         tree.tag_configure("total", font=window.bold_font)
-        tree.tag_configure("maker", font=window.bold_font, foreground=_KEEP_TEXT)  # as in the overview: yellow means outdated
-        tree.tag_configure("outdated", foreground=_CHANGED_TEXT)
+        tree.tag_configure("maker", font=window.bold_font, foreground=_CHANGED_TEXT)  # yellow, the golden copy's color
+        tree.tag_configure("outdated", foreground=_OUTDATED_TEXT)  # blue: not the headings' yellow (Merkliste 205)
         tree.tag_configure("out", foreground=_LINE_COLOR)  # the profile takes nothing from it
         tree.grid(row=2, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
@@ -3442,8 +3443,9 @@ class ReviewWindow:
         style.configure("Horizontal.TProgressbar", background=_GREEN, troughcolor=_DARK_GRAY, bordercolor=_GRAY, thickness=24)
         style.configure(_GOLDEN_BAR_STYLE, background=_CHANGED_TEXT, troughcolor=_DARK_GRAY, bordercolor=_GRAY,
                         thickness=24)
-        style.configure("Vertical.TScrollbar", background=_GRAY, troughcolor=_BLACK, arrowcolor=_WHITE, bordercolor=_BLACK)
-        style.map("Vertical.TScrollbar", background=[("active", _LIGHT_GRAY)])
+        for bar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+            style.configure(bar, background=_GRAY, troughcolor=_BLACK, arrowcolor=_WHITE, bordercolor=_BLACK)
+            style.map(bar, background=[("active", _LIGHT_GRAY)])
 
     def _leave_room_for_taskbar(self, event=None) -> None:
         if event is not None and event.widget is not self.root:
@@ -3586,9 +3588,14 @@ class ReviewWindow:
         self.tree.column("hint", width=500, stretch=True)
         self._fit_size_column()
         scrollbar = ttk.Scrollbar(self.list_frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scrollbar.set)
+        # Only there while the notes do not fit (Merkliste 203); Shift and the mouse wheel scroll too.
+        self.note_scrollbar = ttk.Scrollbar(self.list_frame, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=scrollbar.set, xscrollcommand=self._note_scrolled)
         scrollbar.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
+        self._wanted_widths = (0, 0)  # what the longest file name and the longest note need
+        self._set_widths = None
+        self.tree.bind("<Configure>", lambda _event: self._fit_list_columns(), add="+")
 
         self.nothing_font = self.bold_font.copy()
         self.nothing_font.configure(size=self.font_size * _NOTHING_TO_DO_SCALE)
@@ -4716,11 +4723,60 @@ class ReviewWindow:
                 tags=self._tags(group_id, "problem" if result.problems else "game"),
             )
             self._fill_group(result)
+        self._measure_list()
         self._restore_selection(selection)
         self._update_status()
         # Also when an analysis ends during typing: In the list, the next letter could be an x or k.
         if self.root.focus_get() is not self.search_entry and not self._list_locked():
             self.tree.focus_set()
+
+    def _note_scrolled(self, first: str, last: str) -> None:
+        self.note_scrollbar.set(first, last)
+        fits = float(first) <= 0 and float(last) >= 1
+        if fits and self.note_scrollbar.winfo_manager():
+            self.note_scrollbar.pack_forget()
+        elif not fits and not self.note_scrollbar.winfo_manager():
+            self.note_scrollbar.pack(side="bottom", fill="x", before=self.tree)
+
+    def _measure_list(self, games=None) -> None:
+        """What the longest name and the longest note of the list need; measured in bold, the widest font.
+        games: only these changed (k, x), the others need what they needed."""
+        names, notes = set(), set()
+        before = (0, 0) if games is None else self._wanted_widths
+        for game in self.tree.get_children() if games is None else games:
+            if game.endswith(_SEPARATOR_SUFFIX):
+                continue
+            notes.add(self.tree.set(game, "hint"))
+            for section in self.tree.get_children(game):
+                for row in self.tree.get_children(section):
+                    names.add(self.tree.item(row, "text"))
+                    notes.add(self.tree.set(row, "hint"))
+
+        def widest(texts) -> int:  # measuring is slow: only the longest ones
+            longest = sorted(texts, key=len, reverse=True)[:20]
+            return max((self.bold_font.measure(text) for text in longest), default=0)
+
+        indent = round(self.root.winfo_fpixels(ttk.Style(self.root).lookup("Treeview", "indent") or 20))  # may be "15p"
+        self._wanted_widths = (max(widest(names) + 4 * indent, before[0]), max(widest(notes) + 24, before[1]))
+        self._fit_list_columns()
+
+    def _fit_list_columns(self) -> None:
+        """The note gets the width of its longest text; the file name keeps up to half of the window."""
+        width = self.tree.winfo_width()
+        if width <= 1 or not self._wanted_widths[1]:
+            return
+        others = sum(self.tree.column(column, "width") for column in self.tree["displaycolumns"] if column != "hint")
+        name = max(min(self._wanted_widths[0], width // 2), 200)
+        note = max(self._wanted_widths[1], width - others - name)
+        if note + others + name <= width:  # all fits: the space left over goes to both
+            spare = width - others - self._wanted_widths[0] - self._wanted_widths[1]
+            name = self._wanted_widths[0] + max(spare, 0) // 2
+            note = width - others - name
+        if (width, name, note, others) == self._set_widths:
+            return  # a width the user dragged stays
+        self._set_widths = (width, name, note, others)
+        self.tree.column("#0", width=name, minwidth=name if name + others + note > width else 200)  # else Tk narrows it
+        self.tree.column("hint", width=note, minwidth=self._wanted_widths[1])
 
     def _scope_flags(self) -> tuple[bool, str, bool]:
         """Translates the choice into the values show_all, pattern and only_removed of the Review."""
@@ -5038,6 +5094,7 @@ class ReviewWindow:
         for result in changed:
             self._fill_group(result)
         if changed:
+            self._measure_list([self._group_ids[id(result)] for result in changed])
             self._restore_selection(rows)
             self._update_status()
 

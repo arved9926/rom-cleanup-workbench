@@ -6,6 +6,7 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 | --- | --- | --- | --- |
 | P1 | 2026-12-20 | [Prüfung gegen DAT-Dateien](#p1-prüfung-gegen-dat-dateien) | auf der Roadmap für 0.60, zuerst nur No-Intro (User 2026-12-21), Konzept fehlt noch |
 | P2 | 2026-12-20 | [Karte mit Medien auffüllen, bis sie voll ist](#p2-karte-mit-medien-auffüllen-bis-sie-voll-ist) | Idee |
+| P3 | 2026-12-26 | [Testsuite für alle wesentlichen Plattformen](#p3-testsuite-für-alle-wesentlichen-plattformen) | Idee, Konzept fehlt noch |
 
 ## P1: Prüfung gegen DAT-Dateien
 
@@ -64,3 +65,15 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 - **Nächster Export:** Kommen neue Spiele dazu, müssen zusätzliche Medien wieder weichen können. Entfernt wird dabei nur, was das Programm selbst auf die Karte geschrieben hat.
 - **Geräte:** Nicht jedes zeigt alles an. Aufgefüllt wird nur, was das Zielsystem auch nutzt.
 - **Ohne festes Bild:** Was als „Bild“ zählt, wenn ein Spiel nur eine Boxart oder nur einen Screenshot hat.
+
+## P3: Testsuite für alle wesentlichen Plattformen
+
+**Worum es geht** (User 2026-12-26): Wir machen uns Gedanken zu einer Testsuite, die alle wesentlichen Plattformen abdeckt.
+
+**Anlass:** Auf welchem Gerät und mit welcher muOS-Version der Export geprüft wurde, ist nicht mehr bekannt. Änderungen an der Ordnerstruktur oder den XML-Dateien der Zielsysteme hält der User für unwahrscheinlich; wenn sie kommen, wohl mit einer automatischen Umstellung.
+
+**Vorher zu klären**
+
+- **Was „Plattform“ meint:** die Zielsysteme des Exports (etwa Batocera, muOS, Knulli), die Spielplattformen (etwa nes, psx, mame) oder beides.
+- **Was geprüft wird:** nur Ordner, Dateinamen und XML-Dateien am PC, oder auch, ob die Spiele auf dem Gerät starten.
+- **Was festgehalten wird:** Vorschlag: je Prüfung auf einem Gerät das Gerät, die Version des Systems und das Datum.
