@@ -7,6 +7,7 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 | P1 | 2026-12-20 | [Prüfung gegen DAT-Dateien](#p1-prüfung-gegen-dat-dateien) | auf der Roadmap für 0.60, zuerst nur No-Intro (User 2026-12-21), Konzept fehlt noch |
 | P2 | 2026-12-20 | [Karte mit Medien auffüllen, bis sie voll ist](#p2-karte-mit-medien-auffüllen-bis-sie-voll-ist) | Idee |
 | P3 | 2026-12-26 | [Testsuite für alle wesentlichen Plattformen](#p3-testsuite-für-alle-wesentlichen-plattformen) | Idee, Konzept fehlt noch |
+| P4 | 2026-12-26 | [Spiele in der ganzen Sammlung suchen](#p4-spiele-in-der-ganzen-sammlung-suchen) | Idee |
 
 ## P1: Prüfung gegen DAT-Dateien
 
@@ -77,3 +78,24 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 - **Was „Plattform“ meint:** die Zielsysteme des Exports (etwa Batocera, muOS, Knulli), die Spielplattformen (etwa nes, psx, mame) oder beides.
 - **Was geprüft wird:** nur Ordner, Dateinamen und XML-Dateien am PC, oder auch, ob die Spiele auf dem Gerät starten.
 - **Was festgehalten wird:** Vorschlag: je Prüfung auf einem Gerät das Gerät, die Version des Systems und das Datum.
+
+## P4: Spiele in der ganzen Sammlung suchen
+
+**Worum es geht** (User 2026-12-26): Wer in der Übersicht der Sammlung (Collection View) einen Suchbegriff eingibt, etwa „Prince of Persia“, soll eine Liste sehen: wo das Spiel vorkommt und die Spiele selbst.
+
+**Wie es heute ist:** Das Feld heißt dort `Plattformnamen filtern` und findet nur Plattformen nach Name, Hersteller und Ordner. Bei einem Spielnamen bleibt die Liste leer. Spiele findet nur der Filter innerhalb einer geöffneten Plattform; wer nicht weiß, wo ein Spiel liegt, muss jede Plattform einzeln öffnen.
+
+**Was es bringt:** Ein Spiel über alle Plattformen hinweg finden und direkt dorthin springen.
+
+**Mögliche Schritte**
+
+1. Das Feld findet Plattformen wie bisher und dazu Spiele. Jede Plattform mit Treffern steht in der Liste, darunter ihre gefundenen Spiele.
+2. `Enter` auf einem Spiel öffnet seine Plattform an dieser Stelle.
+
+**Vorher zu klären**
+
+- **Wonach gesucht wird:** nur im Dateinamen, wie beim Filter einer Plattform, oder auch im Titel aus der `gamelist.xml`. Vorschlag: beides.
+- **Welche Spiele:** alle oder nur behaltene. Vorschlag: alle, verworfene wie in der Spieleliste gekennzeichnet.
+- **Tempo:** Bei großen Sammlungen muss die Liste beim Tippen flüssig bleiben.
+- **Noch nicht gescannte Plattformen:** Dort kennt das Programm keine Spiele; ein Hinweis sollte das sagen.
+- **Seite der Golden Copy:** Sie hat dasselbe Feld. Soll es dort genauso suchen?
