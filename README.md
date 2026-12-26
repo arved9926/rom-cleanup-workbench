@@ -31,7 +31,7 @@ Rom Cleanup Workbench takes care of this in one place, and your collections stay
   <img src="Rom%20Cleanup%20Workbench/docs/logo/overview.jpg" alt="The way at a glance: several collections come together in one view; from it the program builds one golden copy, and from the golden copy a version for each target platform">
 </picture>
 
-1. **Include your collections:** folders, SD cards and ROM packs. The program only reads them.
+1. **Include your collections:** game folders and SD cards. The program only reads them.
 2. **Decide:** Your rules decide which version of a game stays, for example USA before Japan. You can change every decision by hand.
 3. **Build the golden copy:** one clean collection as a copy of its own, without the discarded duplicates and with uniform names. Missing pictures, videos and descriptions come from [ScreenScraper.fr](https://www.screenscraper.fr) or from a scraper of your choice.
 4. **Export:** a version of its own for each device, with the right folders and media, tailored to your device's storage. Profiles choose by platform, genre, stars or size.
