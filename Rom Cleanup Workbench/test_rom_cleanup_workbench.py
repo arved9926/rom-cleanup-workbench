@@ -1884,6 +1884,27 @@ class OverviewWindowTests(OverviewWindowBase):
         window.show_overview()  # anything else: the whole overview
         self.assertEqual(window.overview_panel.rows["snes"].state, "changed")
 
+    def test_back_from_a_platform_it_is_the_one_highlighted_and_in_view(self):
+        self.fill()
+        for name in ("atari2600", "atari7800", "dreamcast", "gamegear", "gb", "gba", "gbc", "genesis", "lynx",
+                     "mame", "mastersystem", "n64", "ngp", "pcengine", "psp", "psx", "saturn", "sega32x"):
+            (self.roms / name).mkdir()
+            self.write(name, "Some Game (USA).zip", b"s")
+        window = self.make_window(self.roms)
+        window.root.geometry("1100x500")
+        window.open_folder(self.roms)
+        window.root.update()
+        order = window.overview_panel.shown()[:-2]  # without line and total
+        for folder in (order[-1], order[len(order) // 2], order[0]):  # Merkliste 207
+            window.overview_panel.select(folder)
+            window.overview_panel.open()
+            self.wait(window)
+            window._on_escape()
+            window.root.update()
+            self.assertEqual(window.overview_panel.selected(), folder)
+            self.assertEqual(window.overview_panel.tree.focus(), folder)
+            self.assertTrue(window.overview_panel.tree.bbox(folder), f"{folder} is out of view")
+
     def test_refresh_rows_computes_only_the_platform_and_its_folders(self):
         import workbench_db
 
@@ -2688,6 +2709,28 @@ class OverviewTerminalTests(OverviewTerminalBase):
             await pilot.press("escape")
             await pilot.pause()
             self.assertFalse(app.is_running)
+
+    async def test_back_from_a_platform_the_cursor_is_on_it_and_in_view(self):
+        for name in ("atari2600", "dreamcast", "gamegear", "gb", "gba", "genesis", "mame", "n64", "psp", "psx"):
+            (self.roms / name).mkdir()
+            (self.roms / name / "Some Game (USA).zip").write_bytes(b"s")
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 20)) as pilot:
+            await self.settle(app, pilot)
+            for folder, key in (("psx", "escape"), ("nes", "o"), ("genesis", "q")):  # Merkliste 207
+                table = app.screen.query_one("#overview-table")
+                table.move_cursor(row=table.get_row_index(folder))
+                await pilot.pause()
+                await pilot.press("enter")
+                await self.settle(app, pilot)
+                self.assertEqual(app.directory, self.roms / folder)
+                await pilot.press(key)
+                await self.settle(app, pilot)
+                self.assertTrue(app.overview_open())
+                self.assertEqual(app.screen.selected(), folder)
+                table = app.screen.query_one("#overview-table")
+                top = int(table.scroll_y)
+                self.assertTrue(top <= table.cursor_row < top + table.size.height, f"{folder} is out of view")
 
     async def test_q_goes_back_to_the_overview_and_ends_there(self):
         app = self.app(self.roms)

@@ -4467,7 +4467,8 @@ class WorkbenchApp(App):
 
     def _show_overview(self, message: str | None = None, select: str | None = None,
                        back_from: Path | None = None) -> None:
-        from workbench_db import overview, refresh_rows
+        """select: the platform the cursor starts on; without it the one shown so far, back_from (Merkliste 207)."""
+        from workbench_db import folder_key, overview, refresh_rows
 
         self._analysis += 1  # a running analysis no longer counts
         self.query_one("#progress", ProgressBar).display = False
@@ -4487,6 +4488,8 @@ class WorkbenchApp(App):
             self.show_message("error", tr("window.analysis_failed_title"), str(error))
             return
         screen = OverviewScreen(self.collection_root, rows, message)
+        if select is None and back_from is not None and back_from != self.collection_root:
+            select = folder_key(self.collection_root, back_from)
         screen.select_after = select
         self.push_screen(screen, self._overview_closed)
         self._hint_case_twins(rows)

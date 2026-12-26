@@ -2510,7 +2510,8 @@ class OverviewPanel:
         self.tree.see(folder)
         group = self._group_of.get(folder)
         if group and self.tree.exists(group):
-            self.tree.see(group)  # right above the platform: both in view
+            self.tree.see(group)  # above the platform: both in view
+            self.tree.see(folder)  # a long group: rather the platform than its heading
 
     def shown(self) -> tuple:
         """The platforms in the order shown (without the manufacturers' headings; a folder that goes into
@@ -2537,6 +2538,7 @@ class OverviewPanel:
             self.tree.selection_set(folder)
             self.tree.focus(folder)
             self.tree.see(folder)
+            self.tree.after_idle(self._show_with_heading, folder)  # after the same for the first platform
 
     def _open_clicked(self, event) -> str | None:
         from workbench_db import own_row_folder
@@ -3083,8 +3085,9 @@ class ReviewWindow:
 
     def show_overview(self, back_from: Path | None = None) -> None:
         """The platforms of the collection in place of the list; the numbers come from the database. back_from:
-        the platform shown so far; the rows of the last overview are kept and only its own computed again."""
-        from workbench_db import overview, refresh_rows
+        the platform shown so far; the rows of the last overview are kept and only its own computed again. It is
+        the one highlighted (Merkliste 207)."""
+        from workbench_db import folder_key, overview, refresh_rows
 
         if self.collection_root is None or self._questions:
             return
@@ -3123,6 +3126,8 @@ class ReviewWindow:
         self._show_panel(panel.frame)
         self._refresh_overview_button()
         panel.tree.focus_set()
+        if back_from is not None and back_from != self.collection_root:
+            panel.select(folder_key(self.collection_root, back_from))
         self._hint_case_twins(rows)
 
     def _hint_case_twins(self, rows) -> None:
