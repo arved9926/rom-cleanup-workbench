@@ -24,6 +24,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path, PurePosixPath
 
 GAMELIST_NAME = "gamelist.xml"
@@ -216,6 +217,55 @@ def _text(element) -> str:
     return (element.text or "").strip()
 
 
+def is_year(value) -> bool:
+    """A release date of which only the year is known, as many arcade lists have it: "1998"."""
+    return isinstance(value, str) and re.fullmatch(r"[0-9]{4}", value) is not None
+
+
+def plausible_date(value) -> str | None:
+    """YYYY-MM-DD if a game can have come out then, else None: 0101-01-01 and 0000-00-00 stand for "unknown", and
+    no game is older than 1950 or announced for later than next year (Merkliste 242). 1969-12-31 is what an empty
+    date becomes in some programs, unknown too (282). A date without a day or month (1994-00-00) begins there;
+    a year alone stays just that (Merkliste 251)."""
+    if is_year(value):
+        return value if 1950 <= int(value) <= date.today().year + 1 else None
+    match = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(value or ""))
+    if match is None:
+        return None
+    year, month, day = (int(part) for part in match.groups())
+    try:
+        found = date(year, month or 1, day or 1)
+    except ValueError:
+        return None
+    if found == date(1969, 12, 31):
+        return None
+    return found.isoformat() if 1950 <= year <= date.today().year + 1 else None
+
+
+def common_scale(ratings: list) -> list:
+    """The ratings of one gamelist.xml as 0 to 1. Some lists count from 0 to 10, which shows by a rating above 1;
+    a 1 is a tenth there, unless the list has fractions as well. Outside 0 to 10: None, not known (Merkliste 281)."""
+    known = [rating for rating in ratings if rating is not None]
+    tenths = any(rating > 1 for rating in known) and not any(0 < rating < 1 for rating in known)
+
+    def scaled(rating):
+        if rating is None or not 0 <= rating <= 10:  # nan too
+            return None
+        return round(rating / 10, 4) if rating > 1 or tenths and rating == 1 else rating
+
+    return [scaled(rating) for rating in ratings]
+
+
+def scale_ratings(infos: list[dict]) -> None:
+    """Brings the ratings of one gamelist.xml's entries (column -> value) to 0 to 1, in place."""
+    rated = [info for info in infos if "rating" in info]
+    for info, rating in zip(rated, common_scale([info["rating"] for info in rated])):
+        if rating is None:
+            del info["rating"]
+        else:
+            info["rating"] = rating
+
+
 def _value(tag: str, text: str):
     """The column value of a known tag; None if it cannot be read (it is then kept as extra)."""
     if tag == "rating":
@@ -224,8 +274,10 @@ def _value(tag: str, text: str):
         except ValueError:
             return None
     if tag == "releasedate":
+        if is_year(text):
+            return plausible_date(text)
         match = _DATE.match(text)
-        return f"{match[1]}-{match[2]}-{match[3]}" if match else None
+        return plausible_date(f"{match[1]}-{match[2]}-{match[3]}") if match else None
     if tag in _BOOLS:
         return {"true": 1, "1": 1, "yes": 1, "false": 0, "0": 0, "no": 0}.get(text.casefold())
     if tag in _INTS:
@@ -277,6 +329,7 @@ def read_gamelist(path: Path, directory: Path, rom_names, any_rom: bool = False)
             del entries[entry.rom]  # the last one counts, in its place
         entries[entry.rom] = entry
     result.entries = list(entries.values())
+    scale_ratings([entry.values for entry in result.entries])
     return result
 
 
@@ -331,6 +384,8 @@ def _read_entry(element, directory: Path, rom_names: set, resolver: Resolver, re
             if value is not None:
                 entry.values[FIELDS[tag]] = value
                 continue
+            if tag == "releasedate" and (_DATE.match(text) or is_year(text)):
+                continue  # no date a game can have: not known, rather than kept as it is (Merkliste 242)
         if text or len(child) or child.attrib:
             entry.extra.append([tag, text if not len(child) else ET.tostring(child, encoding="unicode"),
                                 dict(child.attrib)])
@@ -372,6 +427,13 @@ def category_of(word: str) -> str | None:
         if word.endswith(ending) and word[:-len(ending)] in CATEGORIES:
             return word[:-len(ending)]
     return None
+
+
+def is_box_art(path: str) -> bool:
+    """Whether a picture lies in a folder of box art: some lists name the box as <image>, which says nothing about
+    what it shows (Merkliste 248). Only what is shown and what is missing goes by that; the lists stay as they are,
+    because Batocera and Knulli show the <image>."""
+    return folder_category_of(PurePosixPath(path.replace("\\", "/")).parent.name) in ("boxart", "box", "cover")
 
 
 @dataclass

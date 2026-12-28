@@ -12,6 +12,13 @@ program = Path(SPECPATH).parent
 sys.path.insert(0, SPECPATH)
 import developer_access  # noqa: E402
 
+sys.path.insert(0, str(program))
+import workbench_version  # noqa: E402
+
+build_file = Path(workpath) / "build.txt"  # the build number, shown on the collection's page (Merkliste 254)
+build_file.parent.mkdir(parents=True, exist_ok=True)
+build_file.write_text(workbench_version.describe(program), encoding="utf-8")
+
 access_path, access_module = developer_access.module(workpath)  # ScreenScraper (Merkliste 163, 172)
 
 a = Analysis(
@@ -23,10 +30,10 @@ a = Analysis(
         "rom_cleanup_workbench_window", "rom_cleanup_workbench_tui", "workbench_db", "workbench_view",
         "workbench_golden", "workbench_menu", "workbench_export", "workbench_profiles", "workbench_gamelist", "workbench_gameview", "workbench_genres",
         "workbench_platforms", "workbench_enrich", "workbench_distribute", "workbench_extension_table",
-        "workbench_extensions", "workbench_keys", "workbench_numbers", "workbench_ports", "workbench_regions", "workbench_scrape", "workbench_scrape_run", "workbench_screenscraper", "workbench_state", "translations", "make_tutorial_collection",
+        "workbench_extensions", "workbench_keys", "workbench_names", "workbench_names_texts", "workbench_numbers", "workbench_ports", "workbench_regions", "workbench_scrape", "workbench_scrape_run", "workbench_screenscraper", "workbench_state", "workbench_font", "workbench_way", "workbench_tooltip", "workbench_games_page", "workbench_devices", "workbench_cards", "workbench_version", "workbench_filter", "workbench_search", "translations", "make_tutorial_collection",
         "PIL.Image",
     ] + collect_submodules("textual") + collect_submodules("rich"),
-    datas=collect_data_files("textual") + [(str(program / "icon.png"), ".")],
+    datas=collect_data_files("textual") + [(str(program / "icon.png"), "."), (str(program / "fonts"), "fonts"), (str(build_file), ".")],
     excludes=["test_rom_cleanup_workbench", "run_tests"],
     noarchive=False,
 )

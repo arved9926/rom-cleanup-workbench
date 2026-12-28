@@ -17,11 +17,11 @@ Convierte varias colecciones de ROM en una sola copia limpia, la copia maestra, 
 
 **En esta página:** [Instalación](#instalación) · [Primeros pasos](#primeros-pasos) · [Qué puede hacer el programa](#qué-puede-hacer-el-programa) · [Sistemas de destino](#sistemas-de-destino) · [Teclas importantes](#teclas-importantes) · [Ayuda](#ayuda)
 
-**Para saber más:** tutorial ([PDF](<docs/Rom Cleanup Workbench - Tutorial (Español).pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial (Español).docx>)) · guía del usuario ([PDF](<docs/Rom Cleanup Workbench - Guía del usuario.pdf>) · [Word](<docs/Rom Cleanup Workbench - Guía del usuario.docx>)) · [referencia](docs/reference.md) con todas las reglas, teclas y ajustes (en inglés)
+**Para saber más:** tutorial ([PDF](<docs/Rom Cleanup Workbench - Tutorial (Español).pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial (Español).docx>)) · guía del usuario ([PDF](<docs/Rom Cleanup Workbench - Guía del usuario.pdf>) · [Word](<docs/Rom Cleanup Workbench - Guía del usuario.docx>)) · [Guía rápida](docs/cheat-sheet.es.pdf) · [referencia](docs/reference.md) con todas las reglas, teclas y ajustes (en inglés)
 
 ## Instalación
 
-Los paquetes listos están en la [última versión publicada](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), en **Assets**. No necesitas Python. `<Version>` es el número, por ejemplo `0.51.2`.
+Los paquetes listos están en la [última versión publicada](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), en **Assets**. No necesitas Python. `<Version>` es el número, por ejemplo `0.55`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ No hacen falta derechos de administrador. También funciona sin el setup: descom
 
 ### Linux
 
-La AppImage es un solo archivo y funciona en PC x86_64, con las distribuciones habituales desde 2022 aproximadamente ([cuáles exactamente](docs/reference.md#installation), en inglés). Incluye tanto la ventana como la versión para terminal. Pon el archivo en una carpeta en la que pueda quedarse, abre allí un terminal e inícialo, aquí para la versión 0.51.2:
+La AppImage es un solo archivo y funciona en PC x86_64, con las distribuciones habituales desde 2022 aproximadamente ([cuáles exactamente](docs/reference.md#installation), en inglés). Incluye tanto la ventana como la versión para terminal. Pon el archivo en una carpeta en la que pueda quedarse, abre allí un terminal e inícialo, aquí para la versión 0.55:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.51.2-x86_64.AppImage
-./RomCleanupWorkbench-0.51.2-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55-x86_64.AppImage
+./RomCleanupWorkbench-0.55-x86_64.AppImage
 ```
 
 En el primer inicio el programa pregunta si debe añadirse al menú del escritorio.
@@ -57,12 +57,12 @@ En Windows ejecuta el nuevo setup; en Linux inicia una vez el archivo nuevo: la 
 La mejor forma de conocer el programa es el **tutorial**: la entrada `Rom Cleanup Workbench - Tutorial` del menú Inicio (en Linux `--tutorial`) crea colecciones de práctica con juegos inventados. Después, con tus propios juegos:
 
 1. **Abrir:** Elige la carpeta con tus carpetas de plataformas (`nes`, `snes`, `psx` …). A su lado el programa crea un *repositorio de juegos*; todo lo que escribe va allí.
-2. **Incluir más colecciones:** con `Colecciones...`, por ejemplo la tarjeta de un dispositivo.
+2. **Incluir más colecciones:** con `Incluir más colecciones...`, por ejemplo la tarjeta de un dispositivo.
 3. **Analizar:** con `Analizar ▾` → `Todas`. La primera vez es la que más tarda; después el programa solo lee lo nuevo o lo que ha cambiado.
 4. **Comprobar:** `Enter` abre una plataforma y muestra lo que se descarta. `k` conserva un juego, `x` lo descarta.
 5. **Crear la copia maestra:** `F12`. Tus colecciones no cambian.
 6. **Cargar imágenes y descripciones:** `g` muestra la copia maestra; haz clic allí en `Scrapear...`. Después `F12` lleva lo nuevo a la copia maestra.
-7. **Exportar:** `Exportar...` en la misma página. Una prueba muestra antes qué se copia y cuánto espacio necesita.
+7. **Exportar:** En la tercera página, `Dispositivos` (`b`), crea un dispositivo con `Nuevo dispositivo` y haz clic en `Actualizar`. La preparación de la exportación muestra antes qué se copia y cuánto espacio necesita.
 
 ## Qué puede hacer el programa
 
@@ -89,11 +89,13 @@ La mejor forma de conocer el programa es el **tutorial**: la entrada `Rom Cleanu
 - **ScreenScraper.fr:** Necesitas una cuenta propia y gratuita del proveedor; introdúcela en `Ajustes...` → `ScreenScraper...`. Solo se rellenan los huecos; tus propios datos se quedan. Puedes parar en cualquier momento, continuar más tarde y deshacerlo todo.
 - **Otras fuentes de scraping** no están disponibles por ahora. Para ellas, dirige un scraper propio, como Skraper o ARRM, a la carpeta `Golden Copy`. El siguiente `F12` recoge lo que haya añadido allí.
 
-### Perfiles para tus dispositivos
+### Tus dispositivos
 
-- Un perfil determina lo que va de la copia maestra a uno de tus dispositivos: por plataforma, género, año de la consola, estrellas o tamaño máximo, por ejemplo *consolas anteriores a 2000, género aventura, desde 3 estrellas, como máximo 32 GB*.
+- Cada uno de tus dispositivos, es decir, una tarjeta o una consola, tiene sus propias reglas sobre lo que recibe de la copia maestra: por plataforma, género, año de la consola, estrellas o tamaño máximo, por ejemplo *consolas anteriores a 2000, género aventura, desde 3 estrellas, como máximo 32 GB*.
+- La página `Dispositivos` muestra de cada dispositivo si está conectado, cuánto espacio queda libre y qué cambia con la próxima exportación.
+- El programa reconoce una tarjeta por un identificador en la carpeta `.rcw`, también con otra letra de unidad. En la tarjeta de otro dispositivo no escribe nada.
 - Los archivos BIOS y los sets principales de los clones arcade van incluidos automáticamente.
-- Los juegos sueltos los excluyes en la vista del juego de la copia maestra con `Excluir de la exportación`.
+- `x` en la copia maestra bloquea un juego para todos los dispositivos; `x` en los juegos de un dispositivo lo deja fuera solo allí.
 - La exportación no sobrescribe las partidas guardadas del dispositivo.
 
 ## Sistemas de destino
@@ -116,14 +118,17 @@ Qué significan `[!]`, `(Rev A)` o una carpeta como `fbneo` se explica en [Qué 
 | Dónde | Tecla | Efecto |
 | :--- | :--- | :--- |
 | en todas partes | `F1` o `?` | muestra todas las teclas |
-| resumen | `Enter` | abre la plataforma |
-| resumen | `r` / `a` / `d` | analiza una plataforma / todas / análisis profundo |
-| resumen | `F12` | crea o actualiza la copia maestra |
-| resumen | `g` | muestra la copia maestra |
+| colección | `Enter` | abre la plataforma |
+| colección | `r` / `a` / `d` | analiza una plataforma / todas / análisis profundo |
+| colección | `F12` | sincroniza la copia maestra |
+| colección | `g` | muestra la copia maestra |
+| colección | `/` / `L` | buscar juegos en todas las plataformas / filtros |
 | plataforma | `k` / `x` | conservar / descartar |
+| plataforma | `t` | cambiar versión: el archivo marcado en lugar del conservado |
 | plataforma | `1` / `2` / `3` | alternativas descartadas / juegos no incluidos / todos los juegos |
-| copia maestra | `p` / `+` / `e` | cambiar de perfil / nuevo / editar |
-| copia maestra | `b` | exportar |
+| copia maestra | `x` / `k` | bloquear un juego para toda exportación / desbloquearlo |
+| copia maestra | `z` | imágenes o lista |
+| dispositivos | `+` / `e` / `b` | nuevo / editar / actualizar |
 
 Todas las teclas, las opciones de la línea de comandos y las reglas están en la [referencia](docs/reference.md) (en inglés).
 

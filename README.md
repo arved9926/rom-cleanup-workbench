@@ -34,7 +34,7 @@ Rom Cleanup Workbench takes care of this in one place, and your collections stay
 1. **Include your collections:** game folders and SD cards. The program only reads them.
 2. **Decide:** Your rules decide which version of a game stays, for example USA before Japan. You can change every decision by hand.
 3. **Build the golden copy:** one clean collection as a copy of its own, without the discarded duplicates and with uniform names. Missing pictures, videos and descriptions come from [ScreenScraper.fr](https://www.screenscraper.fr) or from a scraper of your choice.
-4. **Export:** a version of its own for each device, with the right folders and media, tailored to your device's storage. Profiles choose by platform, genre, stars or size.
+4. **Export:** a version of its own for each device, with the right folders and media, tailored to your device's storage. You choose by platform, genre, stars or size.
 
 If another collection comes along later, you go the same way again. Only what is new or has changed is added.
 
@@ -50,14 +50,14 @@ Is yours missing? Suggest it under [Ideas](https://github.com/arved9926/rom-clea
 2. Windows warns at the first start, because the program is not signed: **More info**, then **Run anyway**.
 3. Want to practise first? The start menu entry `Rom Cleanup Workbench - Tutorial` creates small collections with made-up games (on Linux with `--tutorial`).
 
-| Language | Installation and first steps | Tutorial | User guide |
-| :--- | :--- | :--- | :--- |
-| English | [README](<Rom Cleanup Workbench/README.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - User Guide.pdf>) |
-| Deutsch | [README](<Rom Cleanup Workbench/README.de.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>) |
-| Italiano | [README](<Rom Cleanup Workbench/README.it.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Italiano).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guida utente.pdf>) |
-| Español | [README](<Rom Cleanup Workbench/README.es.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Español).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guía del usuario.pdf>) |
-| Français | [README](<Rom Cleanup Workbench/README.fr.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutoriel.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guide utilisateur.pdf>) |
-| 日本語 | [README](<Rom Cleanup Workbench/README.ja.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - チュートリアル.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - ユーザーガイド.pdf>) |
+| Language | Installation and first steps | Tutorial | User guide | Cheat sheet |
+| :--- | :--- | :--- | :--- | :--- |
+| English | [README](<Rom Cleanup Workbench/README.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - User Guide.pdf>) | [PDF](<Rom Cleanup Workbench/docs/cheat-sheet.en.pdf>) |
+| Deutsch | [README](<Rom Cleanup Workbench/README.de.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>) | [PDF](<Rom Cleanup Workbench/docs/cheat-sheet.de.pdf>) |
+| Italiano | [README](<Rom Cleanup Workbench/README.it.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Italiano).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guida utente.pdf>) | [PDF](<Rom Cleanup Workbench/docs/cheat-sheet.it.pdf>) |
+| Español | [README](<Rom Cleanup Workbench/README.es.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutorial (Español).pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guía del usuario.pdf>) | [PDF](<Rom Cleanup Workbench/docs/cheat-sheet.es.pdf>) |
+| Français | [README](<Rom Cleanup Workbench/README.fr.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Tutoriel.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - Guide utilisateur.pdf>) | [PDF](<Rom Cleanup Workbench/docs/cheat-sheet.fr.pdf>) |
+| 日本語 | [README](<Rom Cleanup Workbench/README.ja.md>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - チュートリアル.pdf>) | [PDF](<Rom Cleanup Workbench/docs/Rom Cleanup Workbench - ユーザーガイド.pdf>) | [PDF](<Rom Cleanup Workbench/docs/cheat-sheet.ja.pdf>) |
 
 ## Good to know
 

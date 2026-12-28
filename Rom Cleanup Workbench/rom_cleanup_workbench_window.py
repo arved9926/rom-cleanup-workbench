@@ -26,21 +26,29 @@ import os
 import queue
 import threading
 import time
+import sys
 import tkinter as tk
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 from tkinter import font as tkfont
 from tkinter import messagebox as _system_messagebox
 from tkinter import ttk
 
+import workbench_filter
+import workbench_font
+import workbench_search
+import workbench_way
+from workbench_games_page import PICTURES
+from workbench_version import program_version
 from translations import LANGUAGE_NAMES, current_language, tr
-# The settings file, the views, sizes and folders are shared with the terminal version.
-from workbench_state import (  # noqa: F401  (SETTINGS_PATH and the scope names belong to this module's interface)
-    DEFAULT_SCOPE, SCOPE_ALL_FILES, SCOPE_MARKED, SETTINGS_PATH,
+# The settings file, sizes and folders are shared with the terminal version.
+from workbench_state import (  # noqa: F401  (SETTINGS_PATH belongs to this module's interface)
+    SETTINGS_PATH,
     format_kb, load_confirmed_saves, load_hide_empty, load_last_collection, load_list_sort, load_overview_sort,
-    load_scope, save_hide_empty, save_last_collection, save_list_sort, save_overview_sort, save_scope,
-    load_compact, save_compact, load_font_size, save_font_size, folder_line, load_menu_asked, save_menu_asked, scan_share,
+    save_hide_empty, save_last_collection, save_list_sort, save_overview_sort,
+    known_repository_of, load_compact, save_compact, load_font_size, save_font_size, folder_line, load_menu_asked, save_menu_asked, scan_share,
+    create_folder, folder_to_create, load_games_view, save_games_view,
 )
-from workbench_state import SCOPES as _SCOPES
 from workbench_state import drives as _drives
 from workbench_state import subfolders as _subfolders
 
@@ -57,23 +65,35 @@ _RED = "#e5383b"
 _KEEP_TEXT = "#3fb950"
 _DOT_STYLE = "Dot.TCheckbutton"  # a switch that looks like the view choice: red dot when on
 _MARKED_TEXT = "#ff6b6b"
+_OVERVIEW_STYLE = "Overview.Treeview"  # the overview's table: the same room on both sides of every cell
+_CELL_PADDING = 12
 _HIGHLIGHT_STYLE = "Highlight.TLabel"
 _HIGHLIGHT_FRAME_STYLE = "Highlight.TFrame"
 _GOLDEN_STYLE = "Golden.TLabel"  # the title and status bar on the golden copy's page
 _GOLDEN_FRAME_STYLE = "Golden.TFrame"
 _GOLDEN_BAR_STYLE = "Golden.Horizontal.TProgressbar"  # the bar at the bottom on the golden copy's page, yellow
+_DEVICES_STYLE = "Devices.TLabel"  # the same for the devices, in blue
+_DEVICES_FRAME_STYLE = "Devices.TFrame"
+_DEVICES_BAR_STYLE = "Devices.Horizontal.TProgressbar"
+# The one button of a page for the next sensible step, in the color of where it leads (projekte.md, P6).
+_PRIMARY = {workbench_way.COLLECTION: "Collection.TButton", workbench_way.GOLDEN: "Golden.TButton",
+            workbench_way.DEVICES: "Devices.TButton"}
 _APP_NAME = "Rom Cleanup Workbench"
 _LINE_COLOR = "#888888"
 _LOCKED_TEXT = "#b0b0b0"  # light grey: a game of the golden copy locked by hand (Merkliste 29)
 _MANY_CHOICES = 8  # more check boxes below a question than this scroll
 _CHANGED_TEXT = "#e3b341"  # yellow: a platform that changed since its last scan
 _OUTDATED_TEXT = "#58a6ff"  # blue: a folder of the golden copy that is not up to date
+_SIGN_LOOKS = {"network": (_KEEP_TEXT, "dot"), "drive": (_KEEP_TEXT, "dot"), "card": (_CHANGED_TEXT, "square"),
+               "other": ("#ff8c1a", "square"), "offline": (_LINE_COLOR, "ring")}  # how a device is reached (294)
+_STATION_COLORS = {workbench_way.COLLECTION: _KEEP_TEXT, workbench_way.GOLDEN: _CHANGED_TEXT,
+                   workbench_way.DEVICES: _OUTDATED_TEXT}
 # The list has no real dividing lines, so each line is a row of its own.
 _LINE_TEXT = "─" * 400
 _SEPARATOR_SUFFIX = "s"
 _NOTHING_TO_DO_SCALE = 3
 _BLINK_MS = 600
-_FONT_FAMILY = "Lucida Sans Typewriter"
+_FONT_FAMILY = workbench_font.FAMILY
 _FONT_SIZE = 11
 _MIN_FONT_SIZE = 8
 _MAX_FONT_SIZE = 32
@@ -154,6 +174,7 @@ class FolderPanel:
         heading.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
         ttk.Button(heading, text=tr("settings.cancel"), command=self.close).pack(side="right")
         ttk.Button(heading, text=tr("folder.select"), command=self.choose).pack(side="right", padx=8)
+        ttk.Button(heading, text=tr("folder.new"), command=self.new_folder).pack(side="right")
         ttk.Label(heading, text=tr("window.choose_folder"), font=window.bold_font).pack(side="left")
 
         ttk.Label(frame, text=tr("folder.path")).grid(row=1, column=0, sticky="w", padx=(0, 8), pady=(0, 8))
@@ -251,15 +272,45 @@ class FolderPanel:
         text = self.path.get().strip().strip('"')
         folder = Path(text) if text else None
         if folder is None or not folder.is_dir():
-            messagebox.showerror(
-                tr("window.choose_folder"), tr("error.directory_not_found", directory=text), parent=self.window.root,
-            )
-            return "break"
+            wanted = folder_to_create(text)
+            if wanted is None:
+                messagebox.showerror(tr("window.choose_folder"), tr("error.directory_not_found", directory=text),
+                                     parent=self.window.root)
+                return "break"
+            if not messagebox.askyesno(tr("window.choose_folder"), tr("folder.create", folder=wanted),
+                                       parent=self.window.root) or not self._create(wanted):
+                return "break"
         if self.on_chosen is not None:
             self.on_chosen(folder)
         else:
             self.window.folder_chosen(folder)
         return "break"
+
+    def _create(self, folder: Path) -> bool:
+        problem = create_folder(folder)
+        if problem:
+            messagebox.showerror(tr("window.choose_folder"), problem, parent=self.window.root)
+        return problem is None
+
+    def new_folder(self) -> None:
+        """A new folder in the one shown; it is chosen then (Merkliste 229)."""
+        parent = Path(self.path.get().strip().strip('"') or ".")
+        if not parent.is_absolute() or not parent.is_dir():
+            messagebox.showerror(tr("window.choose_folder"),
+                                 tr("error.directory_not_found", directory=self.path.get()), parent=self.window.root)
+            return
+        ok, name = self.window.ask("question", tr("folder.new").rstrip("."), tr("folder.new_prompt", folder=parent),
+                                   (("dialog.ok", True), ("settings.cancel", False)), True, text="")
+        if not ok or not (name or "").strip():
+            return
+        folder = folder_to_create(name, parent)
+        if folder is None:
+            messagebox.showerror(tr("window.choose_folder"), tr("rename.invalid", new=name.strip()), parent=self.window.root)
+        elif self._create(folder):
+            self.reveal(parent)
+            self._insert(self._key(parent), folder, folder.name)
+            self.reveal(folder)
+            self.tree.focus_set()
 
     def close(self) -> str:
         if self.on_close is not None:
@@ -761,6 +812,7 @@ class ScreenScraperSearch:
 
         self.window, self.client, self.one, self.stop = window, client, one, stop
         self.gift, self.hits = None, []
+        self.refused = None  # what ScreenScraper said when it did not accept the account
         self.answer = tk.IntVar(window.root, -1)
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(0, weight=1)
@@ -828,7 +880,7 @@ class ScreenScraperSearch:
     def _ask(self, text: str, work):
         """work() while the window only shows text; None if Esc stopped it or it failed (then that is shown)."""
         from workbench_scrape_run import error_text
-        from workbench_screenscraper import ScreenScraperError, Stopped
+        from workbench_screenscraper import LOGIN, ScreenScraperError, Stopped
 
         shield = self.window._shield
         self.stop.clear()
@@ -841,6 +893,9 @@ class ScreenScraperSearch:
             self._show(tr("scrape.search.stopped"), False)
         except ScreenScraperError as error:
             self._show(error_text(error.kind), False)
+            if error.kind == LOGIN:  # the account is asked for again (Merkliste 246)
+                self.refused = error_text(error.kind)
+                self.answer.set(0)
         except (OSError, ValueError) as error:
             self._show(str(error), False)
         finally:
@@ -925,9 +980,13 @@ class KeysPanel:
         sections = key_sections(context, window=True, collection=window.collection_root is not None)
         left = (len(sections) + 1) // 2  # the first half of the sections on the left, the rest on the right
         self.key_labels = []
+        self._texts = []  # per column: (its frame, what the keys do)
+        columns.bind("<Configure>", self._fit_texts)
         for part in (sections[:left], sections[left:]):
             column = ttk.Frame(columns)
-            column.pack(side="left", fill="y", anchor="nw", padx=(0, 48))
+            column.pack(side="left", fill="y", anchor="nw", padx=(0, 48 if not self._texts else 0))
+            texts = []
+            self._texts.append((column, texts))
             row = 0
             for title, rows in part:
                 ttk.Label(column, text=title.upper(), font=window.bold_font).grid(
@@ -936,7 +995,9 @@ class KeysPanel:
                     row += 1
                     ttk.Label(column, text=key, font=window.bold_font, foreground=_KEEP_TEXT).grid(
                         row=row, column=0, sticky="w", padx=(16, 24))
-                    ttk.Label(column, text=text).grid(row=row, column=1, sticky="w")
+                    label = ttk.Label(column, text=text)
+                    label.grid(row=row, column=1, sticky="w")
+                    texts.append(label)
                     self.key_labels.append((key, text))
                 row += 1
         self.notes = key_notes(context)
@@ -952,103 +1013,109 @@ class KeysPanel:
                 label.bind("<Configure>", lambda event, label=label: label.configure(
                     wraplength=max(event.width, 1)))
 
+    def _fit_texts(self, event) -> None:
+        """A window too narrow for both columns wraps the texts instead of cutting them off."""
+        font = tkfont.nametofont("TkDefaultFont")
+        wide = [max(font.measure(label.cget("text")) for label in texts) + 4 for _column, texts in self._texts]
+        keys = [int(column.grid_bbox(0, 0, 0, max(column.grid_size()[1] - 1, 0))[2]) for column, _texts in self._texts]
+        room = event.width - 48 - sum(keys)
+        if sum(wide) > room > 0:
+            narrow = min(range(len(wide)), key=wide.__getitem__)
+            wide[narrow] = min(wide[narrow], room // 2)
+            wide[1 - narrow] = room - wide[narrow]
+        for (_column, texts), width in zip(self._texts, wide):
+            for label in texts:
+                if str(label.cget("wraplength")) != str(width):
+                    label.configure(wraplength=width)
+
 
 class GoldenPanel:
-    """g in the overview: the golden copy, one row per folder, in yellow; with a profile chosen, what it takes from
-    each folder. Enter shows a folder's files, o opens it, p chooses the next profile, + new, e edit, Del delete,
-    b export; g or Esc go back to the overview."""
+    """g in the overview: the golden copy, one row per folder, in yellow. Enter shows a folder's files, o opens it,
+    b and p lead to the devices; g or Esc go back to the overview."""
 
-    _COLUMNS = ("sources", "taken", "games", "size", "media", "complete", "gamelist", "state")
+    devices = False
+    _COLUMNS = ("sources", "games", "size", "media", "complete", "gamelist", "state")
     _NUMERIC = ("games", "size", "media", "complete")
 
-    def __init__(self, window: "ReviewWindow", rows, golden: Path, profiles):
-        from workbench_export import backend_label
-
+    def __init__(self, window: "ReviewWindow", rows, golden: Path):
         self.window = window
         self.rows = {row.name: row for row in rows}
         self.golden = golden
-        self.profiles = list(profiles)
-        self.profile = None  # the profile chosen; None: the whole golden copy
-        self.selection = None
+        self.found = workbench_search.Found()  # the games the search shows below their folders (P4)
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(2, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
-        ttk.Label(heading, text=tr("golden.overview.title"), font=window.bold_font,
-                  foreground=_CHANGED_TEXT).pack(side="left")
-        ttk.Label(heading, text=str(golden), foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
-        controls = ttk.Frame(frame)
-        controls.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
-        controls.columnconfigure(2, weight=1)
-        ttk.Label(controls, text=tr("profile.label")).grid(row=0, column=0, sticky="nw", padx=(0, 8), pady=(6, 0))
-        self.choice = ttk.Combobox(controls, state="readonly", width=32)
-        self.choice.grid(row=0, column=1, sticky="nw", padx=(0, 8), pady=(4, 0))
-        self.choice.bind("<<ComboboxSelected>>", lambda _event: window.choose_profile(
-            self.choice.current() - 1 if self.choice.current() > 0 else None))
-        self.controls = [self.choice]  # greyed out while the program works (Merkliste 38)
-        row = self.button_row = _FlowRow(controls)  # what does not fit moves to a further line
-        row.grid(row=0, column=2, sticky="ew")
-        self.profile_group = _ButtonGroup(row, tr("profile.group"))
-        for key, command in (("profile.new", window.new_profile), ("profile.edit", window.edit_profile),
-                             ("profile.delete", window.delete_profile), ("profile.export", window.export_profile)):
-            self.controls.append(self.profile_group.add(tr(key), command))
-        row.add(self.profile_group)
+        ttk.Label(heading, text=workbench_way.title(workbench_way.GOLDEN), font=window.bold_font).pack(side="left")
+        self.count = ttk.Label(heading, text=workbench_way.counted("way.platforms", len(self.rows)),
+                               foreground=_LINE_COLOR)
+        self.count.pack(side="left", padx=(16, 0))
+        row = self.button_row = _FlowRow(heading)  # what does not fit moves to a further line
+        row.pack(side="left", fill="x", expand=True)
+        self.open_button = ttk.Button(row, text=tr("overview.open"), command=self.open)
         # What is missing comes from ScreenScraper (Merkliste 163); while it runs the button stops it.
         self.scrape_button = ttk.Button(row, text=tr("scrape.button"), command=window.scrape)
-        row.add(self.scrape_button)
-        self.controls.append(self.scrape_button)
-        self.back_button = ttk.Button(row, text=tr("golden.back_button"), command=window.close_golden)
-        row.add(self.back_button)
-        self.controls.append(self.back_button)
-        self._backend_label = backend_label
+        self.more_button = _MoreButton(row, self.more_entries)
+        self.next_button = ttk.Button(row)
+        # greyed out while the program works (Merkliste 38)
+        self.controls = [self.open_button, self.scrape_button, self.more_button, self.next_button]
+        for widget in self.controls:
+            row.add(widget)
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
         tree.heading("#0", text=tr("golden.overview.folder"), anchor="w")
         for column in self._COLUMNS:
             numeric = column in self._NUMERIC
-            anchor = "e" if numeric or column == "taken" else "center" if column == "gamelist" else "w"
+            anchor = "e" if numeric else "center" if column == "gamelist" else "w"
             tree.heading(column, text=self._title(column), anchor=anchor)
             tree.column(column, anchor=anchor, stretch=column == "sources")
         self.fit_columns()
         tree.tag_configure("total", font=window.bold_font)
         tree.tag_configure("maker", font=window.bold_font, foreground=_CHANGED_TEXT)  # yellow, the golden copy's color
         tree.tag_configure("outdated", foreground=_OUTDATED_TEXT)  # blue: not the headings' yellow (Merkliste 205)
-        tree.tag_configure("out", foreground=_LINE_COLOR)  # the profile takes nothing from it
+        tree.tag_configure("more", foreground=_LINE_COLOR)
+        tree.tag_configure("separator", foreground=_LINE_COLOR)
         tree.grid(row=2, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         scrollbar.grid(row=2, column=1, sticky="ns")
         tree.configure(yscrollcommand=scrollbar.set)
-        self.summary = ttk.Label(frame, text="", foreground=_CHANGED_TEXT, font=window.bold_font)
-        self.summary.grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        # The keys on one line of their own (Merkliste 152): next to a long path they were cut off. A window too
-        # narrow for them wraps the line.
-        hint = self.hint = ttk.Label(frame, text=f'{tr("golden.overview.hint")} · {tr("profile.hint")}',
-                                     foreground=_LIGHT_GRAY)
-        hint.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        hint.bind("<Configure>", lambda event: hint.configure(wraplength=event.width))
         tree.bind("<Return>", lambda _event: self.open() or "break")
         tree.bind("<Double-Button-1>", lambda _event: self.open() or "break")
         tree.bind("<Configure>", self._fit_sources, add="+")
-        self.fill_choice()
-        self.show(None)
+        self.show()
         if self.order:  # the first folder, below its manufacturer's heading
             tree.selection_set(self.order[0])
             tree.focus(self.order[0])
 
-    def fill_choice(self) -> None:
-        self.choice.configure(values=[tr("profile.whole"), *(profile.name for profile in self.profiles)])
-        index = self.profiles.index(self.profile) + 1 if self.profile in self.profiles else 0
-        self.choice.current(index)
+    def set_rows(self, rows) -> None:
+        """New numbers (after F12): the page stays, with the same folder chosen."""
+        self.rows = {row.name: row for row in rows}
+        self.count.configure(text=workbench_way.counted("way.platforms", len(self.rows)))
+        self.fit_columns()
+        self.show()
+
+    def show_next_step(self) -> None:
+        """The colored button: bring outdated platforms up to date, else export."""
+        number = sum(row.state in ("outdated", "scraped") for row in self.rows.values())
+        if number:
+            self.next_button.configure(text=_with_key(workbench_way.counted("way.update", number), "F12"),
+                                       style=_PRIMARY[workbench_way.GOLDEN], command=self.window.confirm_delete)
+        else:
+            self.next_button.configure(text=_with_key(tr("profile.export").rstrip("."), "b"),
+                                       style=_PRIMARY[workbench_way.DEVICES], command=self.window.export_profile)
+
+    def more_entries(self) -> list:
+        window = self.window
+        return [(tr("way.open_folder"), "o", window._open_golden_folder, True),
+                (tr("keys.short.cleanup_all"), "F12", window.confirm_delete, True),
+                (tr("profile.export"), "b", window.export_profile, True),
+                None, (tr("keys.short.all"), "F1", window.toggle_keys, True)]
 
     def set_busy(self, busy: bool) -> None:
-        """While a profile's games are chosen, the export's dry run or the export runs: the profile's choice and
-        the buttons are greyed out, and back again afterwards (Merkliste 38)."""
+        """While something runs the buttons are greyed out, and back again afterwards (Merkliste 38)."""
         for widget in self.controls:
             if widget.winfo_exists():
-                if widget is self.choice:
-                    widget.state(["disabled"] if busy else ["!disabled", "readonly"])
-                else:
-                    widget.state(["disabled"] if busy else ["!disabled"])
+                widget.state(["disabled"] if busy else ["!disabled"])
         self.show_scraping(busy and self.window.scrape_stop is not None)
 
     def show_scraping(self, running: bool) -> None:
@@ -1059,7 +1126,7 @@ class GoldenPanel:
 
     @staticmethod
     def _title(column: str) -> str:
-        return tr("profile.taken") if column == "taken" else tr(f"golden.overview.{column}")
+        return tr(f"golden.overview.{column}")
 
     def fit_columns(self) -> None:
         """Every column as wide as its heading and its longest value, in the window's font: when the page opens
@@ -1074,10 +1141,10 @@ class GoldenPanel:
         widest = max([font.measure(tr("golden.overview.folder")), bold.measure(tr("overview.total"))]
                      + [font.measure(" " * 6 + row.name) for row in rows]
                      + [bold.measure(label) for label, _members in group_rows(rows)])
-        self.tree.column("#0", width=widest + 40, stretch=False)
+        self._folder_width = widest + 40
+        self._fit_folders()
         sample = {"games": "99,999", "size": "9,999 MB", "media": "99,999", "complete": "100 %",
-                  "state": tr("overview.golden.outdated"),
-                  "taken": tr("profile.taken_value", taken="99,999", total="99,999")}
+                  "state": tr("overview.golden.outdated")}
         for column in self._COLUMNS:
             width = max(font.measure(self._title(column)), font.measure(sample.get(column, "")))
             if column == "size":  # the sum is the longest, in bold
@@ -1086,14 +1153,23 @@ class GoldenPanel:
             self.tree.column(column, width=max(width, 200) if column == "sources" else width)
         self._fit_sources()
 
+    def _fit_folders(self) -> None:
+        """The first column holds the names of the games found too, up to half the table; "From" gives way."""
+        font = tkfont.nametofont("TkDefaultFont")
+        titles = sorted((game.title for games in self.found.games.values() for game in games), key=len)[-20:]
+        width = max((font.measure(" " * 10 + title) + 40 for title in titles), default=0)
+        width = max(self._folder_width, min(width, max(self.tree.winfo_width() // 2, 200)))
+        if self.tree.column("#0", "width") != width or self.tree.column("#0", "stretch"):
+            self.tree.column("#0", width=width, stretch=False)
+
     def _fit_sources(self, _event=None) -> None:
-        """"From" takes what the other columns leave: Tk does not shrink it by itself when the profile's column
-        comes in, so that gamelist and state were cut off on the right."""
+        """"From" takes what the other columns leave: Tk does not shrink it by itself, so that gamelist and state
+        were cut off on the right."""
         tree = self.tree
         available = tree.winfo_width()
         if available <= 1:  # not drawn yet: <Configure> fits it
             return
-        shown = [column for column in tree["displaycolumns"] if column != "sources"]
+        shown = [column for column in self._COLUMNS if column != "sources"]
         others = tree.column("#0", "width") + sum(tree.column(column, "width") for column in shown)
         width = max(available - others - 4, 120)
         if tree.column("sources", "width") != width:
@@ -1101,66 +1177,54 @@ class GoldenPanel:
 
     _MAKER = "*maker*"  # + the manufacturer's label: the heading row of a group
 
-    def show(self, selection) -> None:
+    def show(self) -> None:
         """The rows by manufacturer as in the overview (a heading with the group's sums, its folders below it by
-        the year the console came out), with what the chosen profile takes from each folder (selection), or the
-        whole golden copy."""
-        from workbench_golden import complete_of, folder_matches, megabytes
+        the year the console came out)."""
+        from workbench_golden import complete_of, megabytes
         from workbench_platforms import group_rows
-        from workbench_profiles import by_hand_text
 
-        pattern = self.window.golden_search.get()
-        shown_rows = [row for row in self.rows.values() if folder_matches(row, pattern)]
-        self.selection = selection
+        pattern, filters = self.window.golden_search.get(), self.window.filters["golden"]
+        self.found, names = workbench_search.shown_golden(self.rows, pattern, filters)
+        shown_rows = [row for row in self.rows.values() if row.name in names]
         tree = self.tree
         chosen = tree.selection()
         tree.delete(*tree.get_children())
-        tree.configure(displaycolumns=self._COLUMNS if selection is not None else
-                       tuple(column for column in self._COLUMNS if column != "taken"))
+        self._fit_folders()
         self._fit_sources()
-        by_folder = selection.by_folder() if selection is not None else {}
-
-        def counted(row) -> tuple[int, int, int]:  # games taken, games, size shown
-            if selection is None:
-                return 0, 0, row.size
-            return by_folder.get(row.name, (0, 0, 0))
-
-        def taken_text(taken: int, games: int) -> str:
-            return tr("profile.taken_value", taken=_count(taken), total=_count(games)) if selection is not None else ""
-
+        self.show_next_step()  # the states may have changed
         self.order = []  # the folders as shown
         for label, members in group_rows(shown_rows, by_year=True):
             group = self._MAKER + label
-            numbers = [counted(row) for row in members]
             tree.insert("", "end", group, text=label, tags=("maker",), open=True,
-                        values=("", taken_text(sum(n[0] for n in numbers), sum(n[1] for n in numbers)),
-                                _count(sum(row.games for row in members)), megabytes(sum(n[2] for n in numbers)),
+                        values=("", _count(sum(row.games for row in members)), megabytes(sum(row.size for row in members)),
                                 _count(sum(row.media for row in members)), _percent(complete_of(members)), "", ""))
-            for row, (games_taken, games, size) in zip(members, numbers):
+            for row in members:
                 tags = ("outdated",) if row.state in ("outdated", "scraped") else ()
-                if selection is not None and not games_taken:
-                    tags = ("out",)
                 tree.insert(group, "end", row.name, text=row.name, tags=tags,
-                            values=(", ".join(_shown_key(key) for key in row.sources), taken_text(games_taken, games), _count(row.games),
-                                    megabytes(size), _count(row.media), _percent(row.complete),
+                            values=(", ".join(_shown_key(key) for key in row.sources), _count(row.games),
+                                    megabytes(row.size), _count(row.media), _percent(row.complete),
                                     tr("golden.overview.yes") if row.gamelist else "–",
                                     tr(f"overview.golden.{row.state}") if row.state else ""))
+                tree.item(row.name, open=True)
+                for game in self.found.games.get(row.name, ()):  # what the search found in it (P4)
+                    tree.insert(row.name, "end", game.row, text=game.title, tags=("found",),
+                                values=["" if column != "size" else megabytes(game.size) for column in self._COLUMNS])
+                if row.name in self.found.more:
+                    tree.insert(row.name, "end", workbench_search.more_row(row.name), tags=("more",),
+                                text=tr("search.more", number=_count(self.found.more[row.name])))
                 self.order.append(row.name)
         rows = shown_rows
-        total_size = sum(counted(row)[2] for row in rows)  # with a filter the sums of what is shown
-        taken_total, games_total = sum(counted(row)[0] for row in rows), sum(counted(row)[1] for row in rows)
-        tree.insert("", "end", "*total*", text=tr("overview.total"), tags=("total",),
-                    values=("", taken_text(taken_total, games_total), _count(sum(row.games for row in rows)),
-                            megabytes(total_size), _count(sum(row.media for row in rows)),
-                            _percent(complete_of(rows)), "", ""))
-        if selection is not None:
-            profile = selection.profile
-            limit = tr("profile.limit", max=megabytes(profile.max_bytes)) if profile.max_bytes else ""
-            self.summary.configure(text=tr("profile.summary", name=profile.name,
-                                           device=self._backend_label(profile.backend), games=len(selection.taken()),
-                                           size=megabytes(selection.size()), limit=limit) + by_hand_text(selection))
+        total_size = sum(row.size for row in rows)  # with a filter the sums of what is shown
+        # A line above the total, as in the overview (Merkliste 252).
+        tree.insert("", "end", "*line*", text=_LINE_TEXT, values=(_LINE_TEXT,) * len(self._COLUMNS), tags=("separator",))
+        if self.found.total:  # while searching: what was found (Merkliste 273)
+            tree.insert("", "end", "*total*", text=tr("overview.found"), tags=("total",),
+                        values=("", _count(self.found.total), megabytes(self.found.size), "", "", "", ""))
         else:
-            self.summary.configure(text="")
+            tree.insert("", "end", "*total*", text=tr("overview.total"), tags=("total",),
+                        values=("", _count(sum(row.games for row in rows)),
+                                megabytes(total_size), _count(sum(row.media for row in rows)),
+                                _percent(complete_of(rows)), "", ""))
         for item in chosen:
             if tree.exists(item):
                 tree.selection_set(item)
@@ -1168,51 +1232,918 @@ class GoldenPanel:
         if not tree.selection() and self.order:  # what was chosen is filtered away
             tree.selection_set(self.order[0])
             tree.focus(self.order[0])
+        if pattern.strip() or filters:
+            self.window.status.set(workbench_search.status(self.found, len(shown_rows)))
+
+    def searched(self) -> None:
+        """Something else is typed: as in the overview."""
+        from workbench_golden import folder_matches
+
+        game = self.selected_game()
+        self.show()
+        pattern = self.window.golden_search.get()
+        if not pattern.strip() and not self.window.filters["golden"]:
+            self.window.status.set("")
+            if game is not None and self.tree.exists(game.platform):
+                self._highlight(game.platform)
+            return
+        row = self.selected()
+        if not self.found.games or (row is not None and pattern.strip() and folder_matches(row, pattern)):
+            return
+        self._highlight(workbench_search.first_row(
+            self.found, self.order, lambda name: pattern.strip() and folder_matches(self.rows[name], pattern)))
+
+    def _highlight(self, row: str | None) -> None:
+        if row is not None and self.tree.exists(row):
+            self.tree.selection_set(row)
+            self.tree.focus(row)
+            self.tree.see(row)
 
     def selected(self):
         selection = self.tree.selection()
         return self.rows.get(selection[0]) if selection else None
 
-    def take(self, take: bool) -> None:
-        """x and k on a folder (Merkliste 153): all its games out of the chosen profile or into it, after a
-        question; the games' own page does it for one."""
-        from workbench_golden import platform_question, take_platform
+    def selected_game(self):
+        """The found game the cursor stands on; None on every other row."""
+        selection = self.tree.selection()
+        return self.found.rows().get(selection[0]) if selection else None
 
-        window, row = self.window, self.selected()
-        if row is None:
-            return
-        if self.selection is None:
-            window.status.set(tr("profile.hand_choose"))
-            return
-        question = platform_question(self.selection, row.name, take)
-        if question is None:
-            window.status.set(tr("profile.hand_same_in" if take else "profile.hand_same_out", name=row.name,
-                                 profile=self.selection.profile.name))
-            return
-        text, buttons = question
-        answer = window.ask("question", tr("profile.hand_title"), text, buttons, buttons[0][1])
-        if answer is None:
-            self.tree.focus_set()
-            return
-        status = take_platform(window.collection_root, self.selection, row.name, answer, take)
-        window.choose_profile(self.profiles.index(self.profile))
-        window.status.set(status)
+    def take(self, _take: bool) -> None:
+        """x and k are for single games."""
+        self.window.status.set(tr("profile.hand_choose"))
 
     def open(self) -> None:
         if self.window._golden_busy():
             return
-        row = self.selected()
+        row, game = self.selected(), self.selected_game()
+        selection = self.tree.selection()
+        if game is not None:
+            row = self.rows[game.platform]
+        elif selection and workbench_search.is_more_row(selection[0]):
+            row = self.rows[workbench_search.more_platform(selection[0])]
         if row is not None:
-            self.window.open_golden_view(row.platform, row.state)
+            self.window.open_golden_view(row.platform, row.state, game)
+
+
+def _sign_png(kind: str, size: int) -> bytes:
+    """The sign in front of a device: a dot for the network and a drive, a square for a card, a ring for offline
+    (Merkliste 294). Smooth edges, with room to the right."""
+    import struct
+    import zlib
+
+    color, shape = _SIGN_LOOKS[kind]
+    red, green, blue = (int(color[at:at + 2], 16) for at in (1, 3, 5))
+    width, middle, fine = 2 * size, size / 2, 4
+
+    def inside(x: float, y: float) -> bool:
+        away = (x - middle) ** 2 + (y - middle) ** 2
+        if shape == "square":
+            return max(abs(x - middle), abs(y - middle)) <= middle * 0.85
+        return away <= middle ** 2 and (shape == "dot" or away >= (middle * 0.68) ** 2)
+
+    lines = b"".join(b"\0" + b"".join(bytes((red, green, blue, 255 * sum(
+        inside(x + (a + 0.5) / fine, y + (b + 0.5) / fine) for a in range(fine) for b in range(fine)) // fine ** 2))
+        for x in range(width)) for y in range(size))
+
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b""))
+
+
+def _box(parent, padx: int = 0, pady: int = 0) -> tk.Frame:
+    """A thin frame around what belongs together on the page Devices (Merkliste 296)."""
+    return tk.Frame(parent, background=_BLACK, highlightthickness=1, highlightbackground=_GRAY, highlightcolor=_GRAY,
+                    padx=padx, pady=pady)
+
+
+class DevicesPanel:
+    """The station Devices (P6, step 5), in blue: a row per device with whether it is online, its games and its state;
+    below it what goes along, what the next export changes and how full the card is. Enter shows the games of a
+    device, + makes one, e edits it, Del deletes it, b exports it; g leads to the golden copy, Esc back. The states come from
+    workbench_devices.Watch, which works in the background."""
+
+    devices = True
+    _COLUMNS = ("online", "system", "target", "games", "size", "state")
+    _NUMERIC = ("games", "size")
+
+    def __init__(self, window: "ReviewWindow", rows, golden: Path, profiles):
+        self.window = window
+        self.rows = {row.name: row for row in rows}  # the golden copy's folders, for the form and the games
+        self.golden = golden
+        self.profiles = list(profiles)
+        self.watch = window.device_watch()
+        self.found: dict = {}  # name -> the games of the device the search found
+        self._kinds: dict[str, str] = {}  # row -> how its device is reached
+        self._signs: dict = {}  # (kind, size) -> its picture
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)  # the table is as high as its devices need: _fit_table (Merkliste 287)
+        heading = self.heading = ttk.Frame(frame)
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        ttk.Label(heading, text=workbench_way.title(workbench_way.DEVICES), font=window.bold_font).pack(side="left")
+        self.count = ttk.Label(heading, foreground=_LINE_COLOR)
+        self.count.pack(side="left", padx=(16, 0))
+        row = self.button_row = _FlowRow(heading)
+        row.pack(side="left", fill="x", expand=True)
+        self.new_button = ttk.Button(row, text=_with_key(tr("profile.new"), "+"), command=window.new_profile)
+        self.edit_button = ttk.Button(row, text=_with_key(tr("profile.edit").rstrip("."), "e"),
+                                      command=window.edit_profile)
+        self.more_button = _MoreButton(row, self.more_entries)
+        self.next_button = ttk.Button(row, style=_PRIMARY[workbench_way.DEVICES], command=window.export_profile)
+        self.controls = [self.new_button, self.edit_button, self.more_button, self.next_button]
+        for widget in self.controls:
+            row.add(widget)
+        table = _box(frame)
+        table.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        table.columnconfigure(0, weight=1)
+        tree = self.tree = ttk.Treeview(table, columns=self._COLUMNS, selectmode="browse", height=4)
+        tree.heading("#0", text=tr("devices.column.device"), anchor="w")
+        for column in self._COLUMNS:
+            anchor = "e" if column in self._NUMERIC else "w"
+            tree.heading(column, text=tr(f"devices.column.{column}") + (_CELL_GAP if anchor == "e" else ""), anchor=anchor)
+            tree.column(column, anchor=anchor, stretch=column == "target")
+        tree.tag_configure("changes", font=window.bold_font)
+        tree.tag_configure("offline", foreground=_LINE_COLOR)
+        tree.tag_configure("found", foreground=_WHITE)
+        tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(table, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+        self.empty = ttk.Label(frame, text=tr("devices.empty"), foreground="#bbbbbb", justify="left")
+        around = self.details = ttk.Frame(frame, padding=(0, 8, 0, 0))
+        around.grid(row=2, column=0, columnspan=2, sticky="new")
+        around.columnconfigure(0, weight=1)
+        info = self.info_box = _box(around, 10, 6)  # what goes along and what changes
+        info.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        info.columnconfigure((0, 1), weight=1, uniform="half")
+        details = _box(around, 10, 6)  # how far the export is, and how full the drive
+        details.grid(row=1, column=0, sticky="ew")
+        details.columnconfigure((0, 1), weight=1, uniform="half")
+        self.parts = [ttk.Frame(info), ttk.Frame(info)]
+        for column, part in enumerate(self.parts):
+            part.grid(row=0, column=column, sticky="nw", padx=(0, 24))
+        self.now = None  # the export that runs or has just ended (workbench_export.ExportNow, Merkliste 287)
+        self.now_part = ttk.Frame(details)  # below the two parts, or alone (_both_fit)
+        self.now_part.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.now_part.columnconfigure(1, weight=1)
+        self.now_part.grid_remove()
+        self._now_drawn = None
+        place = self.place_line = ttk.Frame(details)
+        place.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.place = ttk.Label(place, font=window.bold_font)
+        self.place.pack(side="left")
+        self.light = ttk.Label(place)  # the indicator, green or grey (Merkliste 260)
+        self.light.pack(side="left", padx=(16, 0))
+        self.total = ttk.Label(place, foreground="#bbbbbb")
+        self.total.pack(side="left", padx=(16, 0))
+        self.bar = tk.Canvas(details, height=18, background=_BLACK, highlightthickness=1, highlightbackground=_GRAY,
+                             borderwidth=0)
+        self.bar.grid(row=3, column=0, columnspan=2, sticky="ew")
+        self.bar.bind("<Configure>", lambda _event: self._draw_bar())
+        self.legend = ttk.Frame(details)
+        self.legend.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        # the same after the next export, only while there is one to do (Merkliste 285)
+        self.after_title = ttk.Label(details, text=tr("devices.after"), font=window.bold_font)
+        self.after_title.grid(row=5, column=0, columnspan=2, sticky="w", pady=(10, 4))
+        self.after_bar = tk.Canvas(details, height=18, background=_BLACK, highlightthickness=1,
+                                   highlightbackground=_GRAY, borderwidth=0)
+        self.after_bar.grid(row=6, column=0, columnspan=2, sticky="ew")
+        self.after_bar.bind("<Configure>", lambda _event: self._draw_bar())
+        self.after_legend = ttk.Frame(details)
+        self.after_legend.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self._drawn = None
+        tree.bind("<Return>", lambda _event: self.open() or "break")
+        tree.bind("<Double-Button-1>", self._double_click)
+        tree.bind("<<TreeviewSelect>>", lambda _event: self._chosen())
+        tree.bind("<Configure>", lambda _event: self._fit_target(), add="+")
+        frame.bind("<Configure>", lambda event: self.empty.configure(wraplength=max(event.width - 96, 200))
+                   if event.widget is frame else None)
+        for widget in (frame, around, heading):
+            widget.bind("<Configure>", lambda _event: self._fit_table(), add="+")
+        frame.bind("<Destroy>", lambda event: self._closed() if event.widget is frame else None)
+        self.show()
+        self.check()
+        self._seen = -1
+        self._poll()
+
+    # What is known ---------------------------------------------------------------------------------
+
+    def check(self, only: str | None = None) -> None:
+        """Looks at all devices anew in the background, or at one; only "": those not known yet."""
+        window = self.window
+        try:
+            config = window.config_loader()
+        except (OSError, ValueError) as error:
+            window.status.set(str(error))
+            return
+        rows = window.overview_panel.rows.values() if window.overview_panel is not None else None
+        gc.disable()  # as for all work in the background: _enable_gc_when_idle
+        self.watch.start(self.profiles, config, rows, only)
+        window._enable_gc_when_idle()
+
+    def _closed(self) -> None:
+        self._stop_bar()
+        self.watch.stop(2)
+
+    def _stop_bar(self) -> None:
+        window = self.window
+        if window._bar_owner is self:  # never the bar of other work
+            window.bottom_progress.stop()
+            window._hide_bar()
+
+    def _move_bar(self) -> None:
+        """The bar at the bottom moves while devices are compared: a minute over the network (Merkliste 292)."""
+        window = self.window
+        if not self.watch.comparing() or window._busy is not None:
+            self._stop_bar()
+        elif not window._bar_on and window.golden_panel is self:
+            window._place_bar()
+            window._bar_owner = self
+
+    def _poll(self) -> None:
+        if not self.frame.winfo_exists():
+            return
+        self._move_bar()
+        if self.watch.version != self._seen:
+            self._seen = self.watch.version
+            self.show()
+            self.window._refresh_way()
+        elif self.now is not None and not self.now.finished:
+            self._chosen()
+        self.frame.after(200, self._poll)
+
+    @property
+    def profile(self):
+        """The profile of the device the cursor stands on."""
+        chosen = self.tree.selection()
+        name = (self.tree.parent(chosen[0]) or chosen[0]) if chosen else None
+        return next((profile for profile in self.profiles if self._key(profile) == name), None)
+
+    @property
+    def device(self):
+        profile = self.profile
+        return self.watch.devices.get(profile.name) if profile is not None else None
+
+    @staticmethod
+    def _key(profile) -> str:
+        return "device:" + profile.name
+
+    def set_profiles(self, profiles, name: str | None = None) -> None:
+        """After a device was made, changed or deleted; name: the one the cursor goes to."""
+        self.profiles, self.now = list(profiles), None
+        self.show()
+        if name is not None:
+            self._highlight(name)
+
+    def set_rows(self, rows) -> None:
+        self.rows, self.now = {row.name: row for row in rows}, None
+
+    def follow(self, now) -> None:
+        """An export begins: it is shown below the table until something else is done here; None: no more."""
+        self.now = now
+        self.show()
+
+    def check_again(self) -> None:
+        self.now = None
+        self.check()
+
+    def _fit_table(self) -> None:
+        """The table is as high as its rows need, six at least where there is room (Merkliste 293), and gives way
+        where they are too many (287)."""
+        tree, frame = self.tree, self.frame
+        if frame.winfo_height() <= 1:
+            return
+        around, line = self._table_size()
+        rows = sum(1 + len(tree.get_children(item)) for item in tree.get_children())
+        room = frame.winfo_height() - 16 - self.heading.winfo_reqheight() - 8 - around - 2  # 2: its frame
+        if self.details.winfo_manager():
+            room -= self.details.winfo_reqheight()
+        height = max(min(max(rows, 6), room // line), 2)
+        if height != int(tree.cget("height")):
+            tree.configure(height=height)
+
+    # The table -------------------------------------------------------------------------------------
+
+    def fit_columns(self) -> None:
+        font, bold = tkfont.nametofont("TkDefaultFont"), self.window.bold_font
+        size = max(8, round(font.metrics("linespace") * 0.55))
+        for key, kind in self._kinds.items():
+            if kind and (kind, size) not in self._signs:
+                self._signs[kind, size] = tk.PhotoImage(master=self.window.root, data=_sign_png(kind, size))
+            self.tree.item(key, image=self._signs[kind, size] if kind else "")
+        for column, texts in self._texts.items():
+            title = tr("devices.column.device") if column == "#0" else tr(f"devices.column.{column}") + _CELL_GAP
+            width = max([font.measure(title), *(bold.measure(text) for text in texts)]) + (48 + 2 * size if column == "#0" else 24)
+            self.tree.column(column, width=min(width, max(420, font.measure("M" * 36))), stretch=column == "target")
+        self._fit_target()
+        self._fit_table()
+
+    def _fit_target(self) -> None:
+        """The target takes what the other columns leave; where that is next to nothing, it stands below only. Too
+        narrow even so: the names give way, so that the state stays visible."""
+        others = [column for column in self._COLUMNS if column != "target"]
+        room = self.tree.winfo_width() - sum(self.tree.column(column, "width") for column in ("#0", *others)) - 4
+        shown = self._COLUMNS if room >= 120 or self.tree.winfo_width() <= 1 else tuple(others)
+        if tuple(self.tree["displaycolumns"]) != shown:
+            self.tree.configure(displaycolumns=shown)
+        if room >= 120:
+            self.tree.column("target", width=room)
+        elif room < 0 < self.tree.winfo_width() - 1:
+            self.tree.column("#0", width=max(120, self.tree.column("#0", "width") + room))
+
+    def show(self) -> None:
+        from workbench_devices import Device, connection, connection_text, find, gigabytes, reached_text, state_text
+        from workbench_export import backend_label
+
+        tree, chosen = self.tree, self.tree.selection()
+        at = tree.index(chosen[0]) if chosen and not tree.parent(chosen[0]) else 0
+        devices = [(profile, self.watch.devices.get(profile.name) or Device(profile.name)) for profile in self.profiles]
+        shown, self.found, total = find(devices, self.window.devices_search.get())
+        tree.delete(*tree.get_children())
+        self._texts, self._kinds = {column: [] for column in ("#0", *self._COLUMNS)}, {}
+        for profile, device in shown:
+            values = (connection_text(device), backend_label(profile.backend), device.target,
+                      _count(device.games) if device.games is not None else "…",
+                      gigabytes(device.size) if device.games is not None else "…", state_text(device, self.now))
+            tags = ("offline",) if device.online is False or device.other else ("changes",) if device.known and device.changes else ()
+            key = self._key(profile)
+            self._kinds[key] = connection(device)
+            tree.insert("", "end", key, text=profile.name, tags=tags, open=True,
+                        values=[value + _CELL_GAP if column in self._NUMERIC else value
+                                for column, value in zip(self._COLUMNS, values)])
+            for column, text in zip(self._texts, (profile.name, *values)):
+                self._texts[column].append(text)
+            for folder, rom in self.found.get(profile.name, ()):
+                tree.insert(key, "end", f"{key}/{folder}/{rom}", text=f"{folder} · {PurePosixPath(rom).stem}", tags=("found",))
+        self.fit_columns()
+        reached = reached_text(device for _profile, device in devices)
+        self.count.configure(text=_count(len(self.profiles)) + (f" · {reached}" if reached else ""))
+        if self.profiles:
+            self.empty.grid_remove()
+        else:
+            self.empty.grid(row=1, column=0, sticky="nw", padx=16, pady=48)
+            self.empty.lift()
+        keep = next((item for item in chosen if tree.exists(item)), None)
+        if keep is None and tree.get_children():
+            keep = tree.get_children()[min(at, len(tree.get_children()) - 1)]
+        if keep is not None:
+            tree.selection_set(keep)
+            tree.focus(keep)
+            tree.see(keep)
+        self._chosen()
+        if self.window.devices_search.get().strip():
+            self.window.status.set(tr("devices.found", devices=workbench_way.counted("way.profiles", len(shown)),
+                                      games=workbench_way.counted("way.games", total)))
+
+    def searched(self) -> None:
+        self.show()
+        if not self.window.devices_search.get().strip():
+            self._chosen()
+
+    def _highlight(self, name: str) -> None:
+        key = "device:" + name
+        if self.tree.exists(key):
+            self.tree.selection_set(key)
+            self.tree.focus(key)
+            self.tree.see(key)
+            self._chosen()
+
+    def step(self) -> None:
+        """p: the next device."""
+        names = [profile.name for profile in self.profiles]
+        if names:
+            profile = self.profile
+            self._highlight(names[(names.index(profile.name) + 1) % len(names) if profile is not None else 0])
+
+    # The chosen device -----------------------------------------------------------------------------
+
+    def _chosen(self) -> None:
+        from workbench_devices import next_export, next_title, online_text, place_text, rules, status_text
+
+        profile, device = self.profile, self.device
+        self.refresh_buttons()
+        if profile is None or device is None:
+            self.details.grid_remove()
+            return
+        self.details.grid()
+        if self.now is not None and self.now.finished and self.now.name != profile.name:
+            self.now = None  # the result was read
+        self._show_now(self._now_here())
+        window = self.window
+        if not window.devices_search.get().strip() and window._busy is None and window.golden_panel is self \
+                and window.info_panel is None and window.profile_form is None:
+            window.status.set(" · ".join(text for text in (status_text(device), place_text(device)) if text)
+                              if device.online is not False and not device.other else f"{device.name}: {place_text(device)}")
+        lines = ((tr("devices.what"), rules(profile, device)),
+                 (next_title(device, self._now_here()), next_export(device)))
+        if self._drawn != lines:
+            self._drawn = lines
+            for part, (title, rows) in zip(self.parts, lines):
+                for child in part.winfo_children():
+                    child.destroy()
+                ttk.Label(part, text=title, font=window.bold_font, foreground=_STATION_COLORS[workbench_way.DEVICES]).grid(
+                    row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+                for number, (name, value) in enumerate(rows, 1):
+                    if not name:  # a warning
+                        ttk.Label(part, text=value, wraplength=600, justify="left", font=window.bold_font,
+                                  foreground=_RED).grid(row=number, column=0, columnspan=2, sticky="w")
+                        continue
+                    ttk.Label(part, text=name, foreground="#999999").grid(row=number, column=0, sticky="nw", padx=(0, 24))
+                    ttk.Label(part, text=value, wraplength=420, justify="left").grid(row=number, column=1, sticky="w")
+        self.place.configure(text=device.place.text() if device.place is not None else "")
+        self.light.configure(text=online_text(device), foreground=_KEEP_TEXT if device.here else _LINE_COLOR)
+        self._draw_bar()
+
+    def _now_here(self):
+        """The export of the device the cursor stands on, or None."""
+        return self.now if self.now is not None and self.profile is not None and self.now.name == self.profile.name else None
+
+    def _show_now(self, now) -> None:
+        """How far the export is, below what goes along and what it changes (Merkliste 287, 291)."""
+        from workbench_devices import export_lines, export_rows, export_title
+
+        if now is None:
+            if self.now_part.winfo_manager():
+                self.now_part.grid_remove()
+                self.place_line.grid(pady=(0, 4))
+                self.info_box.grid()
+            return
+        if not self.now_part.winfo_manager():
+            self.now_part.grid()
+            self.place_line.grid(pady=(10, 4))
+        both = self._both_fit()
+        if both != bool(self.info_box.winfo_manager()):
+            self.info_box.grid() if both else self.info_box.grid_remove()
+        title, rows, lines = export_title(now), export_rows(now), export_lines(now)
+        shape = now.finished, now.step == "part", [(name, share is None) for name, share, _files, _size in rows], len(lines)
+        if self._now_drawn is None or self._now_drawn[0] != shape or not self._now_drawn[1].winfo_exists():
+            self._build_now(shape, now, rows, lines)
+        _shape, heading, bars, values = self._now_drawn
+        heading.configure(text=title)
+        for (_name, share, files, size), (canvas, label, amount) in zip(rows, bars):
+            label.configure(text=files if canvas is not None else f"{files} · {size}")
+            amount.configure(text=size if canvas is not None else "")
+            if canvas is not None:
+                canvas.share = share
+                self._draw_share(canvas)
+        for (name, value), (label, text) in zip(lines, values):
+            label.configure(text=name)
+            text.configure(text=value)
+
+    def _both_fit(self) -> bool:
+        """Whether the two parts have room above the export, with both bars and the smallest table; a low window
+        shows only the export. Asks for no height that depends on the answer, or it would go back and forth."""
+        if self.frame.winfo_height() <= 1:
+            return False
+        around, line = self._table_size()
+        below = (self.now_part, self.place_line, self.bar, self.legend, self.after_title, self.after_bar, self.after_legend)
+        needed = self.info_box.winfo_reqheight() + sum(widget.winfo_reqheight() for widget in below)
+        gaps = 8 + 8 + 14 + 14 + 6 + 14 + 6 + 2  # between and in the frames
+        return needed + gaps + around + 3 * line <= self.frame.winfo_height() - 24 - self.heading.winfo_reqheight()
+
+    def _table_size(self) -> tuple[int, int]:
+        """The table's height without its rows, and that of a row."""
+        line = int(ttk.Style(self.tree).lookup(self.tree.cget("style") or "Treeview", "rowheight") or 20)
+        return self.tree.winfo_reqheight() - int(self.tree.cget("height")) * line, line
+
+    def _build_now(self, shape, now, rows, lines) -> None:
+        part, window = self.now_part, self.window
+        for child in part.winfo_children():
+            child.destroy()
+        color = _STATION_COLORS[workbench_way.DEVICES] if not now.finished else _WHITE if now.step == "part" else _KEEP_TEXT
+        heading = ttk.Label(part, font=window.bold_font, foreground=color)
+        heading.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        bars, values = [], []
+        for number, (name, share, _files, _size) in enumerate(rows, 1):
+            ttk.Label(part, text=name, foreground="#999999").grid(row=number, column=0, sticky="w", padx=(0, 24), pady=2)
+            canvas = None
+            if share is not None:
+                canvas = tk.Canvas(part, height=12, width=60, background=_BLACK, highlightthickness=1,
+                                   highlightbackground=_GRAY, borderwidth=0)
+                canvas.share = share
+                canvas.grid(row=number, column=1, sticky="ew")
+                canvas.bind("<Configure>", lambda event: self._draw_share(event.widget))
+            label, amount = ttk.Label(part), ttk.Label(part)
+            label.grid(row=number, column=1 if share is None else 2, sticky="w" if share is None else "e",
+                       padx=(0, 24) if share is None else (24, 0))
+            amount.grid(row=number, column=2 if share is None else 3, sticky="e", padx=(24, 0))
+            bars.append((canvas, label, amount))
+        for number, _line in enumerate(lines, len(rows) + 1):
+            label, text = ttk.Label(part, foreground="#999999"), ttk.Label(part)
+            label.grid(row=number, column=0, sticky="w", padx=(0, 24))
+            text.grid(row=number, column=1, columnspan=3, sticky="w")
+            values.append((label, text))
+        self._now_drawn = shape, heading, bars, values
+
+    @staticmethod
+    def _draw_share(canvas) -> None:
+        canvas.delete("all")
+        color = _KEEP_TEXT if canvas.share >= 1 else _STATION_COLORS[workbench_way.DEVICES]
+        canvas.create_rectangle(0, 0, round(canvas.winfo_width() * canvas.share), canvas.winfo_height(), fill=color, width=0)
+
+    def _draw_bar(self) -> None:
+        from workbench_devices import gigabytes, spaces
+
+        device = self.device
+        known = device is not None and device.online and device.total
+        self.total.configure(text="   ".join(text for text in (gigabytes(device.total) if known else "",
+                                                               device.target if device is not None else "") if text))
+        full, after = spaces(device, self._now_here()) if known else (None, None)
+        self._draw_space(self.bar, self.legend, full)
+        self._draw_space(self.after_bar, self.after_legend, after)
+        if after is None:
+            self.after_title.grid_remove()
+        else:
+            self.after_title.grid()
+
+    def _draw_space(self, canvas, frame, device) -> None:
+        """How full the drive is, with what the colors mean; device None: nothing."""
+        from workbench_devices import bar, legend
+
+        canvas.delete("all")
+        if device is None:
+            canvas.grid_remove()
+            frame.grid_remove()
+            return
+        canvas.grid()
+        frame.grid()
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        own, others = bar(device)
+        first = round(width * own) or (2 if device.own else 0)
+        canvas.create_rectangle(0, 0, first, height, fill=_STATION_COLORS[workbench_way.DEVICES], width=0)
+        canvas.create_rectangle(first, 0, first + round(width * others), height, fill="#777777", width=0)
+        colors = (_STATION_COLORS[workbench_way.DEVICES], "#aaaaaa", _WHITE)
+        labels = frame.winfo_children()
+        if not labels:
+            labels = [ttk.Label(frame, foreground=color) for color in colors]
+            for label in labels:
+                label.pack(side="left", padx=(0, 28))
+        for label, mark, text in zip(labels, "■■□", legend(device)):
+            label.configure(text=f"{mark} {text}")
+
+    def refresh_buttons(self) -> None:
+        profile, device = self.profile, self.device
+        name = profile.name if profile is not None else ""
+        self.next_button.configure(text=_with_key(tr("devices.update", name=name if len(name) <= 24 else name[:23] + "…"), "b"))
+        self.button_row.show(self.next_button, profile is not None)
+        busy = self.window._busy is not None or self.window._waiting
+        self.edit_button.state(["!disabled"] if profile is not None and not busy else ["disabled"])
+        self.next_button.state(["!disabled"] if device is not None and device.online and not busy else ["disabled"])
+
+    def more_entries(self) -> list:
+        window, there = self.window, self.profile is not None
+        return [(tr("devices.games"), "Enter", self.open, there),
+                (tr("devices.check"), "", self.check_again, there),
+                (tr("way.open_folder"), "o", window._open_golden_folder, bool(self.device and self.device.online)),
+                (tr("profile.delete"), tr("way.key_delete"), window.delete_profile, there),
+                None, (tr("keys.short.cleanup_all"), "F12", window.confirm_delete, True),
+                (tr("keys.short.all"), "F1", window.toggle_keys, True)]
+
+    def set_busy(self, busy: bool) -> None:
+        for widget in self.controls:
+            if widget.winfo_exists():
+                widget.state(["disabled"] if busy else ["!disabled"])
+        if not busy:
+            self.refresh_buttons()
+
+    def show_scraping(self, _running: bool) -> None:
+        """ScreenScraper is asked on the golden copy's page only."""
+
+    def take(self, _take: bool) -> None:
+        """x and k are for the games of a device."""
+        self.window.status.set(tr("devices.take_hint"))
+
+    def _double_click(self, event) -> str | None:
+        if self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
+            self.open()
+            return "break"
+        return None
+
+    def open(self) -> None:
+        """Enter: the games of the device; on a game the search found, with the cursor on it."""
+        if self.window._golden_busy() or self.profile is None:
+            return
+        chosen = self.tree.selection()[0]
+        at = chosen.removeprefix(self._key(self.profile) + "/") if self.tree.parent(chosen) else None
+        self.window.open_device_games(self.profile, self.device, at)
+
+
+class _GameGrid(ttk.Frame):
+    """The games of the golden copy as cards with their picture (P5), a view of the list below: what is chosen and in
+    which order the games stand belongs to the list. Only what is seen is drawn, and only its pictures are read, in
+    the background; a page scrolled past asks for nothing more."""
+
+    _WORKERS = 3
+    _KEPT = 40_000_000  # so many pixels of pictures stay in the memory
+
+    def __init__(self, panel: "GoldenGamesPanel", master):
+        from workbench_games_page import Cards
+
+        super().__init__(master)
+        self.panel, self.window = panel, panel.window
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        canvas = self.canvas = tk.Canvas(self, background=_BLACK, borderwidth=0, highlightthickness=1,
+                                         highlightbackground=_GRAY, highlightcolor=_GRAY, takefocus=True, width=10,
+                                         height=10, yscrollincrement=1)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
+        self.scrollbar.grid(row=0, column=1, sticky="ns")
+        canvas.configure(yscrollcommand=self._scrolled)
+        self.groups: list = []
+        self.cards = Cards(1, 1, 1, 1, 0).fill([])
+        self.photos = OrderedDict()  # (path, width, height, dim) -> its picture, None if it cannot be shown
+        self._pixels = 0
+        self._wanted: list = []  # the pictures still to be read, those in sight first
+        self._loading: set = set()
+        self._running = 0
+        self._spots: dict = {}  # picture -> where it goes on the page as drawn
+        self._drawn = (0, 0)  # the heights drawn
+        self._made_for = None
+        self._job = None
+        self._fonts()
+        window = self.window
+        for key, action in (("Left", lambda extend: self.step(extend, columns=-1)),
+                            ("Right", lambda extend: self.step(extend, columns=1)),
+                            ("Up", lambda extend: self.step(extend, rows=-1)),
+                            ("Down", lambda extend: self.step(extend, rows=1)),
+                            ("Prior", lambda extend: self.step(extend, rows=-self._page())),
+                            ("Next", lambda extend: self.step(extend, rows=self._page())),
+                            ("Home", lambda extend: self.step(extend, columns=-len(self.cards.places))),
+                            ("End", lambda extend: self.step(extend, columns=len(self.cards.places)))):
+            canvas.bind(f"<{key}>", lambda _event, action=action: action(False))
+            canvas.bind(f"<Shift-{key}>", lambda _event, action=action: action(True))
+        for key, steps in (("plus", 1), ("KP_Add", 1), ("minus", -1), ("KP_Subtract", -1)):
+            canvas.bind(f"<{key}>", lambda _event, steps=steps: self.resize(steps))
+        canvas.bind("<Return>", lambda _event: panel.open() or "break")
+        canvas.bind("<KP_Enter>", lambda _event: panel.open() or "break")
+        canvas.bind("<Button-1>", lambda event: self._clicked(event))
+        canvas.bind("<Shift-Button-1>", lambda event: self._clicked(event, extend=True))
+        canvas.bind("<Control-Button-1>", lambda event: self._clicked(event, toggle=True))
+        canvas.bind("<Double-Button-1>", lambda event: self._clicked(event) and panel.open() or "break")
+        canvas.bind("<MouseWheel>", self._wheel)
+        if canvas.tk.call("tk", "windowingsystem") == "x11":  # there the wheel may come as buttons 4 and 5
+            canvas.bind("<Button-4>", lambda _event: self._scroll(-1))
+            canvas.bind("<Button-5>", lambda _event: self._scroll(1))
+        window.bind_zoom(canvas)
+        canvas.bind("<Configure>", lambda _event: self.later())
+        canvas.bind("<Destroy>", lambda _event: self._gone())
+
+    def _fonts(self) -> None:
+        self.font = tkfont.nametofont("TkDefaultFont")
+        self.small = tkfont.Font(**self.font.actual())  # kept: Tk forgets a font nobody holds
+        self.small.configure(size=round(self.font.actual("size") * 0.85))
+
+    def _gone(self) -> None:
+        self._wanted = []
+        if self._job is not None:
+            self.window.root.after_cancel(self._job)
+            self._job = None
+
+    # Where the cards stand ----------------------------------------------------------------------
+
+    def fill(self, groups) -> None:
+        """groups: [(heading or None, [ids of the games])]."""
+        self.groups, self._made_for = groups, None
+        self.later()
+
+    def _measure(self) -> bool:
+        """Lays the cards out for the width, the font and the size chosen; False while nothing is shown."""
+        from workbench_games_page import Cards
+        from workbench_state import CARD_SIZES, load_card_size
+
+        width = self.canvas.winfo_width() - 2
+        if width < 40:
+            return False
+        line = self.font.metrics("linespace")
+        size = load_card_size(self.window.settings_path)
+        made_for = width, line, size
+        if made_for == self._made_for:
+            return True
+        if self._made_for is not None and self._made_for[1] != line:
+            self._fonts()
+        self._made_for = made_for
+        self.canvas.configure(scrollregion=(0, 0, width, 1))
+        cards = Cards(width, CARD_SIZES[size] * self.font.measure("0"), 0, line + 12, 10)
+        self.picture = round(cards.wide * 0.7)
+        cards.height = self.picture + line + self.small.metrics("linespace") + 20
+        self.cards = cards.fill(self.groups)
+        self.canvas.configure(scrollregion=(0, 0, width, max(cards.total, self.canvas.winfo_height() - 2)))
+        self.see(self.panel.tree.focus())
+        return True
+
+    def _page(self) -> int:
+        return max(1, self.canvas.winfo_height() // (self.cards.height + self.cards.gap))
+
+    def see(self, item) -> None:
+        """Scrolls just so far that the whole card is in sight."""
+        if item not in self.cards.places:
+            return
+        top = self.cards.rows[self.cards.places[item][0]][0]
+        upper, height = self.canvas.canvasy(0), self.canvas.winfo_height()
+        bottom = top + self.cards.height + self.cards.gap
+        if bottom > upper + height:
+            upper = bottom - height
+        self.canvas.yview_scroll(round(min(upper, top - self.cards.gap) - self.canvas.canvasy(0)), "units")
+
+    # Keys and mouse -----------------------------------------------------------------------------
+
+    def step(self, extend: bool, columns: int = 0, rows: int = 0) -> str:
+        item = self.cards.step(self.panel.tree.focus(), columns, rows)
+        if item is not None:
+            self.panel.choose(item, extend=extend)
+        return "break"
+
+    def _clicked(self, event, extend: bool = False, toggle: bool = False) -> bool | str:
+        self.canvas.focus_set()
+        item = self.cards.at(self.canvas.canvasx(event.x), self.canvas.canvasy(event.y))
+        if item is None:
+            return False
+        self.panel.choose(item, extend=extend, toggle=toggle)
+        return True
+
+    def _wheel(self, event) -> str:
+        return self._scroll(-event.delta / 120)
+
+    def _scroll(self, steps: float) -> str:
+        self.canvas.yview_scroll(round(steps * max(self.cards.height // 2, 40)), "units")
+        return "break"
+
+    def resize(self, steps: int) -> str:
+        """+ and -: larger or smaller pictures; the program remembers it."""
+        from workbench_state import CARD_SIZES, load_card_size, save_card_size
+
+        path = self.window.settings_path
+        now = load_card_size(path)
+        size = max(0, min(len(CARD_SIZES) - 1, now + steps))
+        if size != now:
+            save_card_size(path, size)
+            self.later()
+        return "break"
+
+    # Drawing ------------------------------------------------------------------------------------
+
+    def _scrolled(self, first, last) -> None:
+        self.scrollbar.set(first, last)
+        top = self.canvas.canvasy(0)
+        if top < self._drawn[0] or top + self.canvas.winfo_height() > self._drawn[1]:
+            self.draw()  # at once: a page half drawn would flicker
+        else:
+            self._ask()
+
+    def later(self) -> None:
+        if self._job is None:
+            self._job = self.window.root.after_idle(self._now)
+
+    def _now(self) -> None:
+        self._job = None
+        if self.canvas.winfo_ismapped():
+            self.draw()
+
+    def draw(self) -> None:
+        """The cards in sight and half a page around them."""
+        if not self._measure():
+            return
+        canvas, cards = self.canvas, self.cards
+        canvas.delete("all")
+        self._spots = {}
+        height = canvas.winfo_height()
+        top = canvas.canvasy(0) - height // 2
+        self._drawn = max(top, 0) if top > 0 else float("-inf"), top + 2 * height
+        chosen, focus = set(self.panel.tree.selection()), self.panel.tree.focus()
+        for upper, heading, items in cards.between(*self._drawn):
+            if heading is not None:
+                canvas.create_text(cards.gap, upper + 6, text=heading, anchor="nw", font=self.window.bold_font,
+                                   fill=_CHANGED_TEXT)
+            for column, item in enumerate(items):
+                self._card(self.panel.games[item], cards.left(column), upper, item in chosen,
+                           item == focus and len(chosen) > 1)
+        if not cards.places:
+            canvas.create_text(self._made_for[0] // 2, height // 3, text=tr("filter.nothing"), font=self.font,
+                               fill=_LINE_COLOR, width=self._made_for[0] - 40, justify="center")
+        self._ask()
+
+    def _card(self, game, left: int, top: int, chosen: bool, cursor: bool) -> None:
+        from workbench_games_page import card_facts
+
+        canvas, wide = self.canvas, self.cards.wide
+        out = game.locked or bool(game.reason)
+        canvas.create_rectangle(left, top, left + wide, top + self.cards.height, width=2 if chosen else 1,
+                                outline=_WHITE if cursor else _OUTDATED_TEXT if chosen else _GRAY,
+                                fill=_SELECTED if chosen else "#161616")
+        inner, line = left + 7, self.font.metrics("linespace")
+        room, bottom = wide - 14, top + 7 + self.picture
+        key = self._key(game, room, out)
+        middle = left + wide // 2, top + 7 + self.picture // 2
+        if key is None or self.photos.get(key, key) is None:  # none there, or none that can be shown
+            canvas.create_rectangle(inner, top + 7, inner + room, bottom, outline=_GRAY, fill="#1c1c1c", dash=(4, 3))
+            canvas.create_text(*middle, text=f"{game.name}\n\n{tr('golden.card.no_picture')}", font=self.small,
+                               fill=_LIGHT_GRAY if out else _LINE_COLOR, width=room - 12, justify="center")
+        elif key in self.photos:
+            self.photos.move_to_end(key)
+            canvas.create_image(*middle, image=self.photos[key])
+        else:
+            self._spots.setdefault(key, []).append((top, middle))
+        grey = "#bbbbbb" if chosen else _LINE_COLOR
+        canvas.create_text(inner, bottom + 5, anchor="nw", font=self.font, text=self._cut(game.name, self.font, room),
+                           fill=grey if out else _WHITE)
+        facts, players = card_facts(game)
+        below = bottom + 7 + line
+        if players:  # "1-2 players", in a small card only the number
+            named = tr("golden.card.player" if players == "1" else "golden.card.players", players=players)
+            if self.small.measure(facts) + 8 + self.small.measure(named) <= room:
+                players = named
+        beside = self.small.measure(players) + 8 if players else 0
+        canvas.create_text(inner, below, anchor="nw", font=self.small, text=self._cut(facts, self.small, room - beside),
+                           fill=_OUTDATED_TEXT if game.leaving and not out and not chosen else grey if out else "#bbbbbb")
+        if players:
+            canvas.create_text(inner + room, below, anchor="ne", font=self.small, text=players, fill="#bbbbbb")
+
+    def _key(self, game, width: int, dim: bool):
+        from workbench_games_page import card_picture
+
+        path = card_picture(game, self.panel.golden)
+        return None if path is None else (path, width, self.picture, dim)
+
+    @staticmethod
+    def _cut(text: str, font, room: int) -> str:
+        if font.measure(text) <= room:
+            return text
+        low, high = 0, len(text)
+        while low < high:  # the longest beginning that fits
+            middle = (low + high + 1) // 2
+            low, high = (middle, high) if font.measure(text[:middle].rstrip() + "…") <= room else (low, middle - 1)
+        return text[:low].rstrip() + "…"
+
+    # The pictures -------------------------------------------------------------------------------
+
+    def _ask(self) -> None:
+        """Wants the pictures drawn as empty places, those in sight first; what was wanted before is forgotten."""
+        top = self.canvas.canvasy(0)
+        middle = top + self.canvas.winfo_height() / 2
+        missing = [key for key in self._spots if key not in self.photos and key not in self._loading]
+        self._wanted = sorted(missing, key=lambda key: abs(self._spots[key][0][0] + self.cards.height / 2 - middle))
+        while self._running < min(self._WORKERS, len(self._wanted)):
+            self._running += 1
+            self.window._aside(self._work, self._take)
+
+    def _work(self, hand_over) -> None:
+        """In a thread: one picture after the other, until none is wanted any more."""
+        from workbench_gameview import load_picture
+
+        while True:
+            try:
+                key = self._wanted.pop(0)
+            except IndexError:
+                hand_over(None)
+                return
+            self._loading.add(key)
+            hand_over((key, load_picture(*key)))
+
+    def _take(self, answer) -> None:
+        if answer is None:
+            self._running -= 1
+            if self._wanted and self.winfo_exists():
+                self._ask()
+            return
+        key, data = answer
+        self._loading.discard(key)
+        if not self.winfo_exists():
+            return
+        photo = None
+        if data is not None:
+            try:
+                photo = tk.PhotoImage(master=self.window.root, data=data)
+                factor = max(-(-photo.width() // key[1]), -(-photo.height() // key[2]), 1)
+                if factor > 1:  # only without Pillow
+                    photo = photo.subsample(factor)
+            except tk.TclError:
+                photo = None
+        self.photos[key] = photo
+        if photo is None:
+            self.later()
+            return
+        self._pixels += photo.width() * photo.height()
+        for _top, middle in self._spots.get(key, ()):
+            self.canvas.create_image(*middle, image=photo)
+        for old in list(self.photos):  # the ones not seen for the longest time go
+            if self._pixels <= self._KEPT:
+                break
+            if old not in self._spots and old != key:
+                gone = self.photos.pop(old)
+                self._pixels -= gone.width() * gone.height() if gone is not None else 0
 
 
 class GoldenGamesPanel:
-    """Enter on a folder of the golden copy: its folder's fields above, its games below in columns (name, media,
-    description, size, rating, players, year); a click on a heading sorts by it, a second one the other way round.
-    Enter or a double click shows a game; g or Esc go back to the folders, o opens the folder."""
+    """Enter on a folder of the golden copy: its games as cards with their pictures or as a list in columns (name,
+    media, description, size, rating, players, year; a click on a heading sorts by it, a second one the other way
+    round). The list always holds the games shown and what is chosen; the pictures are a view of it. Enter or a
+    double click shows a game; g or Esc go back to the folders, o opens the folder."""
 
     kind = "golden"
-    _COLUMNS = ("media", "desc", "size", "rating", "players", "year")
+    _COLUMNS = ("media", "desc", "size", "rating", "players", "year", "on_device")
     _FIRST_DOWN = ("media", "desc", "size", "rating", "players")  # the most or best first; name and year ascending
 
     def __init__(self, window: "ReviewWindow", page, golden: Path | None):
@@ -1221,49 +2152,269 @@ class GoldenGamesPanel:
         self.folder = page.folder  # for o
         self.golden = golden
         self.platform = getattr(page, "platform", None)
+        self.platform_name = page.name
+        self.device = page.device  # the games of a device, of all platforms
         self.versions = None  # the platform's files in the collection, once a game's view asked for them
         self.games = {f"{game.folder}/{game.file}": game for game in page.games}
         self.sort_column, self.sort_descending = "name", False
         self.changed = False  # a game was locked or freed: the profile's figures are counted again
+        self.from_hit = False  # the view of a game the search found lies on it (Merkliste 253)
+        self.view = load_games_view(window.settings_path)
+        self.unknown = 0  # so many games no filter could judge
+        self._anchor = None  # where a choice of several games began
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(2, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
-        ttk.Label(heading, text=page.title, font=window.bold_font, foreground=_CHANGED_TEXT).pack(side="left")
-        if page.subtitle:
-            ttk.Label(heading, text=page.subtitle, foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
-        ttk.Label(heading, text=tr("golden.view.close_hint"), foreground=_LIGHT_GRAY).pack(side="right")
+        color = self._color = _STATION_COLORS[workbench_way.DEVICES if self.device else workbench_way.GOLDEN]
+        ttk.Label(heading, text=f'{workbench_way.title(workbench_way.DEVICES)} › {page.title}' if self.device
+                  else page.title, font=window.bold_font, foreground=color).pack(side="left")
+        self.count = ttk.Label(heading, foreground=_LINE_COLOR)
+        self.count.pack(side="left", padx=(16, 0))
+        row = self.button_row = _FlowRow(heading)  # what does not fit moves to a further line
+        row.pack(side="left", fill="x", expand=True)
+        self.version_button = ttk.Button(row, text=_with_key(tr("version.button"), "t"), command=window.other_version)
+        self.lock_button = ttk.Button(row, command=lambda: self.lock(not self._all_out()))
+        self.take_button = ttk.Button(row, text=_with_key(tr("devices.take"), "k"), command=lambda: self.lock(False))
+        self.leave_button = ttk.Button(row, text=_with_key(tr("devices.leave"), "x"), command=lambda: self.lock(True))
+        self.more_button = _MoreButton(row, self.more_entries)
+        self.next_button = ttk.Button(row)
+        for widget in (self.version_button, self.lock_button, self.take_button, self.leave_button, self.more_button,
+                       self.next_button):
+            row.add(widget)
+        for widget in (self.version_button, self.lock_button):
+            row.show(widget, not self.device)
+        for widget in (self.take_button, self.leave_button):
+            row.show(widget, self.device)
         self.summary = ttk.Label(frame, text=self.summary_text(), foreground=_CHANGED_TEXT, justify="left")
-        self.summary.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
+        if not self.device:
+            self.summary.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        frame.bind("<Configure>", lambda event: self.summary.configure(wraplength=max(event.width - 40, 200))
+                   if event.widget is frame else None)
+        tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="extended")
         font = tkfont.nametofont("TkDefaultFont")
         names = [game.name for game in page.games] or [""]
         tree.column("#0", width=min(max(font.measure(name) for name in names) + 48, 520), minwidth=160, stretch=True)
         tree.heading("#0", anchor="w", command=lambda: self.sort_by("name"))
         sample = {"media": "999", "desc": "✓", "size": "999.999 KB", "rating": "★★★★½", "players": "1-4",
-                  "year": "1999"}
+                  "year": "1999", "on_device": max((tr(f"devices.game.{name}") for name in (
+                      "goes", "new", "locked", "hand_out", "rating", "double")), key=len)}
+        if self.device:
+            self.tree.configure(displaycolumns=("year", "rating", "size", "on_device"))
         for column in self._COLUMNS:
-            anchor = "center" if column == "desc" else "w" if column == "players" else "e"
+            anchor = "center" if column == "desc" else "w" if column in ("players", "on_device") else "e"
             tree.heading(column, anchor=anchor, command=lambda column=column: self.sort_by(column))
             width = max(font.measure(self._title(column) + " ▼"), font.measure(sample[column])) + 28
             tree.column(column, width=width, anchor=anchor, stretch=False)
-        tree.tag_configure("folder", font=window.bold_font, foreground=_CHANGED_TEXT)
-        tree.tag_configure("out", foreground=_LINE_COLOR)  # the chosen profile leaves it out
-        italic = tkfont.Font(**font.actual())
-        italic.configure(slant="italic")
-        self._italic = italic  # kept: Tk forgets a font nobody holds
-        tree.tag_configure("locked", foreground=_LOCKED_TEXT, font=italic)  # locked by hand (Merkliste 29)
+        tree.tag_configure("folder", font=window.bold_font, foreground=color)
+        tree.tag_configure("out", foreground=_LINE_COLOR)  # the device does not get it
+        tree.tag_configure("new", foreground=_OUTDATED_TEXT)  # comes with the next export
+        tree.tag_configure("locked", foreground=_LOCKED_TEXT, font=window.italic_font)  # locked by hand (Merkliste 29)
+        tree.tag_configure("leaving", foreground=_OUTDATED_TEXT)  # another version of it comes at the next F12
         tree.grid(row=2, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scrollbar = self.scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         scrollbar.grid(row=2, column=1, sticky="ns")
         tree.configure(yscrollcommand=scrollbar.set)
-        ttk.Label(frame, text=tr("golden.games.hint" if page.selection is None else "golden.games.hint_profile"),
-                  foreground=_LIGHT_GRAY).grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.grid = _GameGrid(self, frame)
+        self.grid.grid(row=2, column=0, columnspan=2, sticky="nsew")
         tree.bind("<Return>", lambda _event: self.open() or "break")
         tree.bind("<Double-Button-1>", self._double_click)
+        tree.bind("<Shift-Up>", lambda _event: self._step(-1))
+        tree.bind("<Shift-Down>", lambda _event: self._step(1))
+        tree.bind("<<TreeviewSelect>>", lambda _event: self._chosen())
+        for widget in (tree, self.grid.canvas):  # before the window's a, which scans
+            for key in ("a", "A"):
+                widget.bind(f"<Control-{key}>", lambda _event: self.choose_all())
+        self.show_view(self.view)
         self.show()
+
+    # Pictures or list -----------------------------------------------------------------------------
+
+    def show_view(self, view: str) -> None:
+        """The games as pictures or as a list, with the same games chosen; the program remembers it."""
+        if view != self.view:
+            save_games_view(self.window.settings_path, view)
+        self.view = view
+        if view == PICTURES:
+            self.tree.grid_remove()
+            self.scrollbar.grid_remove()
+            self.grid.grid()
+            self.grid.later()
+        else:
+            self.grid.grid_remove()
+            self.tree.grid()
+            self.scrollbar.grid()
+            if self.tree.focus():
+                self.tree.see(self.tree.focus())
+
+    def focus_list(self) -> None:
+        """The keyboard goes to what is shown, the pictures or the list, at the game chosen."""
+        if self.view == PICTURES:
+            self.grid.canvas.focus_set()
+            self.grid.see(self.tree.focus())
+            self.grid.later()
+        else:
+            self.tree.focus_set()
+
+    # What is chosen -------------------------------------------------------------------------------
+
+    def cursor(self) -> str | None:
+        """The row of the game keys work on that take a single one."""
+        chosen, focus = self.tree.selection(), self.tree.focus()
+        return focus if focus in chosen else chosen[0] if chosen else None
+
+    def selected(self):
+        return self.games.get(self.cursor())
+
+    def selected_games(self) -> list:
+        """All games chosen, in the order shown."""
+        return [self.games[item] for item in self.tree.selection() if item in self.games]
+
+    def choose(self, item: str, extend: bool = False, toggle: bool = False) -> None:
+        """This game alone; extend: all from where the choice began up to it; toggle: this one more or less."""
+        tree, order = self.tree, self.order
+        if extend and self._anchor in order:
+            first, last = sorted((order.index(self._anchor), order.index(item)))
+            tree.selection_set(order[first:last + 1])
+        elif toggle and tree.selection() != (item,):
+            tree.selection_toggle(item)
+            self._anchor = item
+        else:
+            tree.selection_set(item)
+            self._anchor = item
+        tree.focus(item)
+        if self.view == PICTURES:
+            self.grid.see(item)
+        else:
+            tree.see(item)
+        self._chosen()
+
+    def choose_all(self) -> str:
+        if self.order:
+            self.tree.selection_set(self.order)
+            self._chosen()
+        return "break"
+
+    def _step(self, step: int) -> str:
+        """Shift with an arrow in the list."""
+        item = self.tree.focus()
+        if item in self.order:
+            if self._anchor not in self.order:
+                self._anchor = item
+            self.choose(self.order[max(0, min(len(self.order) - 1, self.order.index(item) + step))], extend=True)
+        return "break"
+
+    def _chosen(self) -> None:
+        chosen = self.tree.selection()
+        if len(chosen) == 1:
+            self._anchor = chosen[0]
+        if self.view == PICTURES:
+            self.grid.later()
+        self.refresh_buttons()
+
+    def _all_out(self) -> bool:
+        """Whether all chosen games are locked (with a profile: left out): then the button brings them back."""
+        games = self.selected_games()
+        return bool(games) and all(game.locked if self.page.selection is None else game.reason for game in games)
+
+    def look_at(self, game) -> None:
+        """The versions of a game are read per platform; on the page of a device that is the game's own."""
+        golden = self.window.golden_panel
+        if self.device and golden is not None and game.folder in golden.rows:
+            platform = golden.rows[game.folder].platform
+            if platform != self.platform:
+                self.platform, self.versions = platform, None
+
+    def show_going(self) -> None:
+        """The status line of a device's page: how much goes along."""
+        from workbench_devices import going_text
+
+        self.window.status.set(" · ".join(going_text(self.page)))
+
+    def as_rules(self) -> None:
+        """What k and x said about the chosen games is taken back."""
+        from workbench_profiles import choose_by_hand
+
+        games = [game for game in self.selected_games() if game.choice is not None and game.choice.by_hand is not None]
+        if games:
+            choose_by_hand(self.window.collection_root, self.page.selection, [game.choice for game in games], None)
+            for game in games:
+                game.reason = game.choice.reason
+            self.changed = True
+            self.show()
+        self.window.status.set(tr("devices.as_rules_done", games=workbench_way.counted("way.games", len(games))))
+
+    def _rows(self) -> list:
+        """The golden copy's folders of this platform, on the page below this one; none if that is the overview."""
+        golden = self.window.golden_panel
+        return [] if golden is None else [row for row in golden.rows.values() if row.platform == self.platform]
+
+    def refresh_buttons(self) -> None:
+        window, games = self.window, self.selected_games()
+        out, profile = self._all_out(), self.page.selection is not None
+        self.lock_button.configure(text=_with_key(tr(
+            ("golden.bring_in" if out else "golden.leave_out") if profile else
+            "golden.free" if out else "golden.lock"), "k" if out else "x"))
+        self.lock_button.state(["!disabled"] if games else ["disabled"])
+        self.version_button.state(["!disabled"] if len(games) == 1 else ["disabled"])
+        for button in (self.take_button, self.leave_button):
+            button.state(["!disabled"] if games else ["disabled"])
+        text = workbench_filter.shown_count(len(self.order), self._all())
+        if len(games) > 1:
+            text += " · " + tr("golden.games.chosen", count=_count(len(games)))
+        self.count.configure(text=text)
+        if self.device:
+            device = window.golden_panel.device if window.golden_panel is not None else None
+            self.next_button.configure(text=_with_key(tr("devices.update_this"), "b"),
+                                       style=_PRIMARY[workbench_way.DEVICES], command=window._export_key)
+            self.next_button.state(["!disabled"] if device is not None and device.online else ["disabled"])
+            return
+        rows = self._rows()
+        self.button_row.show(self.next_button, bool(rows))
+        if any(row.state in ("outdated", "scraped") for row in rows):
+            self.next_button.configure(text=_with_key(tr("keys.short.cleanup_all"), "F12"),
+                                       style=_PRIMARY[workbench_way.GOLDEN], command=window.confirm_delete)
+        else:
+            self.next_button.configure(text=_with_key(tr("profile.export").rstrip("."), "b"),
+                                       style=_PRIMARY[workbench_way.DEVICES], command=window._export_key)
+
+    def more_entries(self) -> list:
+        window, one = self.window, len(self.selected_games()) == 1
+        arrow = " ▼" if self.sort_descending else " ▲"
+        columns = [column for column in self._COLUMNS if self.device or column != "on_device"]
+        sort = [(self._title(column) + (arrow if column == self.sort_column else ""), "",
+                 lambda column=column: self.sort_by(column), True) for column in ("name", *columns)]
+        pictures = self.view == PICTURES
+        by_hand = any(game.choice is not None and game.choice.by_hand is not None for game in self.selected_games())
+        return [*([(tr("devices.as_rules"), "", self.as_rules, by_hand),
+                   (tr("version.button"), "t", window.other_version, one), None] if self.device else []),
+                (tr("golden.sort"), "", sort, bool(self.order)),
+                (tr("golden.select_all"), tr("golden.select_all_key"), self.choose_all, bool(self.order)),
+                None,
+                (tr("golden.card.larger"), "+", lambda: self.grid.resize(1), pictures),
+                (tr("golden.card.smaller"), "-", lambda: self.grid.resize(-1), pictures),
+                None,
+                (tr("profile.edit"), "e", window._edit_key, one),
+                (tr("filename.title"), "F2", self.rename_file, one),
+                (tr("number.title"), "#", self.number, one),
+                (tr("way.open_folder"), "o", window._open_golden_folder, True),
+                None, (tr("keys.short.all"), "F1", window.toggle_keys, True)]
+
+    def searched(self) -> None:
+        """Something else is typed, or another filter chosen."""
+        self.show()
+        if self.unknown or not self.device:
+            self.window.status.set(workbench_filter.with_unknown(
+                workbench_filter.shown_count(len(self.order), self._all()), self.unknown) if self.unknown else "")
+        else:
+            self.show_going()
+
+    def _all(self) -> int:
+        """How many games the page has; of a device those of its platforms."""
+        if not self.device or self.window.filters["device"].platform or len(self.order) > self._own:
+            return len(self.games)
+        return self._own
 
     def summary_text(self) -> str:
         """The fields of each folder on a line of its own: "Ordner nes   Spieldateien: 2 · Größe: 3 KB ..."."""
@@ -1272,7 +2423,10 @@ class GoldenGamesPanel:
             if block[0] == "heading":
                 lines.append(block[1] + "  ")
             elif block[0] == "field" and block[1] != tr("golden.view.folder"):  # the path stands in the title
-                part = f"{block[1]}: {block[2]}"
+                value = block[2]
+                if block[1] == tr("golden.view.state"):  # another version chosen here makes it outdated
+                    value = next((tr(f"overview.golden.{row.state}") for row in self._rows() if row.state), value)
+                part = f"{block[1]}: {value}"
                 lines[-1] += ("  " if lines[-1].endswith("  ") else " · ") + part
             elif block[0] == "note":
                 lines.append(block[1])
@@ -1282,40 +2436,58 @@ class GoldenGamesPanel:
     def _title(column: str) -> str:
         if column in ("media", "desc"):
             return tr(f"golden.column.{column}")
+        if column == "on_device":
+            return tr("devices.column.on_device")
         return tr("window.column.title" if column == "name" else f"window.column.{column}")
 
     def show(self) -> None:
         """The games in the order chosen; a game of a platform with several folders below its folder."""
+        from workbench_devices import game_text, goes_along
+        from workbench_games_page import neighbour, visible_games
         from workbench_golden import sort_games
 
         tree = self.tree
-        chosen = tree.selection()
+        chosen, focus, before = tree.selection(), tree.focus(), getattr(self, "order", [])
         tree.delete(*tree.get_children())
-        games = sort_games(list(self.games.values()), self.sort_column, self.sort_descending)
+        shown, self.unknown = visible_games(self.games.values(), self.window.games_search.get(),
+                                            self.window.filters["device" if self.device else "games"], self.device)
+        self._own = sum(game.reason != "platform" for game in self.games.values()) if self.device else 0
+        games = sort_games(shown, self.sort_column, self.sort_descending)
         folders = sorted({game.folder for game in games}, key=str.casefold)
         parents = {}
         for folder in folders if len(folders) > 1 else []:
             parents[folder] = tree.insert("", "end", "*folder*" + folder, text=folder, tags=("folder",), open=True)
         self.order = []
+        groups = {folder: [] for folder in folders}
         for game in games:
             facts = game.facts()
             item = f"{game.folder}/{game.file}"
-            tags = ("locked",) if game.locked else ("out",) if game.reason else ()
-            tree.insert(parents.get(game.folder, ""), "end", item, text=game.name, tags=tags,
+            tags = ("locked",) if game.locked else ("out",) if game.reason else ("leaving",) if game.leaving else ()
+            name, on_device = game.name, ""
+            if self.device:
+                on_device, goes = game_text(game), goes_along(game)
+                name = ("✓ " if goes else "    ") + name
+                tags = () if goes and not game.on_device else ("new",) if goes else tags
+            tree.insert(parents.get(game.folder, ""), "end", item, text=name, tags=tags,
                         values=(_count(game.media_count) if game.media_count else "–", "✓" if game.described else "",
                                 format_kb(game.size) + _CELL_GAP, facts["rating"] + _CELL_GAP, facts["players"],
-                                facts["year"] + _CELL_GAP))
-            self.order.append(item)
+                                facts["year"] + _CELL_GAP, on_device))
+            groups[game.folder].append(item)
+        self.order = [item for folder in folders for item in groups[folder]]
+        self.grid.fill([(folder if len(folders) > 1 else None, groups[folder]) for folder in folders])
         arrow = " ▼" if self.sort_descending else " ▲"
         for column in ("name", *self._COLUMNS):
             text = self._title(column) + (arrow if column == self.sort_column else "")
             tree.heading("#0" if column == "name" else column, text=text + (_CELL_GAP if column in (
                 "media", "size", "rating", "year") else ""))
-        chosen = [item for item in chosen if tree.exists(item)] or self.order[:1]
-        if chosen:
-            tree.selection_set(chosen[0])
-            tree.focus(chosen[0])
-            tree.see(chosen[0])
+        chosen = [item for item in chosen if item in self.games and tree.exists(item)]
+        focus = focus if focus in chosen else chosen[0] if chosen else neighbour(self.order, before, focus)
+        if focus is not None:
+            tree.selection_set(chosen or [focus])
+            tree.focus(focus)
+            tree.see(focus)
+            self.grid.see(focus)
+        self.refresh_buttons()
 
     def sort_by(self, column: str) -> None:
         """A click on a heading: sorts by it (name and year ascending, the others most or best first); a second
@@ -1326,19 +2498,20 @@ class GoldenGamesPanel:
             self.sort_column, self.sort_descending = column, column in self._FIRST_DOWN
         self.show()
 
-    def selected(self):
-        selection = self.tree.selection()
-        return self.games.get(selection[0]) if selection else None
+    def highlight(self, item: str) -> None:
+        if self.tree.exists(item):
+            self.tree.update_idletasks()  # the list has its height
+            self.choose(item)
 
     def lock(self, locked: bool) -> None:
-        """x locks the chosen game (no export takes it, Merkliste 29), k frees it again; with a profile chosen x
-        leaves it out of the profile and k brings it in (Merkliste 153)."""
-        from workbench_golden import take_game
+        """x locks the chosen games (no export takes them, Merkliste 29), k frees them again; with a profile chosen x
+        leaves them out of the profile and k brings them in (Merkliste 153)."""
+        from workbench_games_page import take_games
 
-        game = self.selected()
-        if game is None:
+        games = self.selected_games()
+        if not games:
             return
-        changed, text = take_game(self.window.collection_root, self.page, game, not locked)
+        changed, text = take_games(self.window.collection_root, self.page, games, not locked)
         if changed:
             self.changed = True
             self.show()
@@ -1384,7 +2557,7 @@ class GoldenGamesPanel:
             self.window.status.set(tr("number.cancelled"))
             return
         self.window.status.set(apply_choice(root, game, choice, answer))
-        self.tree.focus_set()
+        self.focus_list()
 
     def _double_click(self, event) -> str | None:
         if self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
@@ -1423,7 +2596,8 @@ class ProfileForm:
         frame.columnconfigure(4, weight=1)
         frame.rowconfigure(4, weight=1)
         title = tr("profile.form_edit", name=profile.name) if profile is not None else tr("profile.form_new")
-        ttk.Label(self.frame, text=title, font=window.bold_font, foreground=_CHANGED_TEXT).grid(
+        ttk.Label(self.frame, text=title, font=window.bold_font,
+                  foreground=_STATION_COLORS[workbench_way.DEVICES]).grid(
             row=0, column=0, sticky="w", pady=(0, 10))
         self.name = tk.StringVar(frame, profile.name if profile is not None else "")
         fields = ttk.Frame(frame)  # before the device's list: made later, the frame would hide it
@@ -1687,7 +2861,8 @@ class GamePanel:
 
     _GAP = 10
 
-    def __init__(self, window: "ReviewWindow", kind: str, view, folder: Path | None = None):
+    def __init__(self, window: "ReviewWindow", kind: str, view, folder: Path | None = None,
+                 found: bool = False):
         self.window = window
         self.kind = kind  # "game", or "golden_game": in the golden copy's yellow
         self.folder = folder  # for o
@@ -1711,6 +2886,8 @@ class GamePanel:
         footer = _FlowRow(frame)  # what does not fit moves to a further line
         footer.pack(side="bottom", fill="x", pady=(8, 0))
         footer.add(ttk.Button(footer, text=tr("profile.edit"), command=window._edit_key))
+        if found:  # opened from the search: x, k and t are in the list (Merkliste 253)
+            footer.add(ttk.Button(footer, text=tr("game.view.in_list"), command=window.show_in_list))
         self.search_button = ttk.Button(footer, text=tr("scrape.search.button"), command=window.search_game)
         footer.add(self.search_button)
         footer.add(ttk.Button(footer, text=tr("game.view.folder"), command=window._open_golden_folder))
@@ -1718,6 +2895,9 @@ class GamePanel:
         if kind == "golden_game":  # Merkliste 168
             self.export_button = ttk.Button(footer, command=lambda: self.exclude(not self.game.locked))
             footer.add(self.export_button)
+            self.version_button = ttk.Button(footer, text=_with_key(tr("version.button"), "t"),
+                                             command=window.other_version)
+            footer.add(self.version_button)
         self.previous_button = ttk.Button(footer, text=tr("game.view.previous"), command=lambda: window.page_game(-1))
         footer.add(self.previous_button)
         self.next_button = ttk.Button(footer, text=tr("game.view.next"), command=lambda: window.page_game(1))
@@ -2220,6 +3400,243 @@ class _ButtonGroup(ttk.Frame):
         self.update_idletasks()  # the new size, for the line the group stands in
 
 
+class _WayBar(tk.Frame):
+    """The way on top of every page: Collection, Golden Copy, Devices; each with its most important number and what is
+    open there. The current one is filled with its color, a click on another one leads there."""
+
+    def __init__(self, window: "ReviewWindow"):
+        super().__init__(window.root, background="#111111", padx=8, pady=6)
+        self.window = window
+        self.active = None
+        self.enabled = True
+        self.stations: dict = {}
+        for index, station in enumerate(workbench_way.STATIONS):
+            if index:
+                tk.Label(self, text="▶", background="#111111", foreground=_LIGHT_GRAY).grid(row=0, column=2 * index - 1,
+                                                                                           padx=6)
+            self.columnconfigure(2 * index, weight=1, uniform="station")
+            box = tk.Frame(self, highlightthickness=1, highlightbackground=_GRAY)
+            box.grid(row=0, column=2 * index, sticky="nsew")
+            strip = tk.Frame(box, width=4, background=_STATION_COLORS[station])
+            strip.pack(side="left", fill="y")
+            title = tk.Label(box, text=workbench_way.title(station), font=window.bold_font, anchor="w", padx=8)
+            title.pack(fill="x", pady=(3, 0))
+            detail = tk.Label(box, font="TkDefaultFont", anchor="w", padx=8)
+            detail.pack(fill="x", pady=(0, 3))
+            self.stations[station] = (box, title, detail)
+            for widget in (box, strip, title, detail):
+                widget.bind("<Button-1>", lambda _event, station=station: window.go_station(station))
+        self.show(None)
+
+    def show(self, active: str | None, details: dict | None = None, enabled: bool = True) -> None:
+        self.active, self.enabled = active, enabled
+        for station, (box, title, detail) in self.stations.items():
+            chosen = station == active
+            color = _STATION_COLORS[station] if chosen else _BLACK
+            box.configure(background=color, highlightbackground=color if chosen else _GRAY,
+                          cursor="" if chosen or not enabled else "hand2")
+            title.configure(background=color,
+                            foreground="#000000" if chosen else _WHITE if enabled else _LINE_COLOR)
+            detail.configure(background=color, foreground="#000000" if chosen else "#bbbbbb" if enabled else _LIGHT_GRAY)
+            if details is not None:
+                detail.configure(text=details[station])
+
+
+def _with_key(text: str, key: str) -> str:
+    """A button's text with the key that does the same."""
+    return f"{text}  {key}"
+
+
+def _dark_menu(master) -> tk.Menu:
+    return tk.Menu(master, tearoff=False, background=_DARK_GRAY, foreground=_WHITE, activebackground=_SELECTED,
+                   activeforeground=_WHITE, disabledforeground=_LIGHT_GRAY, selectcolor=_WHITE,
+                   font=tkfont.nametofont("TkDefaultFont"))
+
+
+class _FilterBar(ttk.Frame):
+    """The filters below the search: a button for each, with a menu; one that is set is yellow and names its value. In a
+    narrow window a single button holds them all. On the right "Names only" (a platform's list) and Reset."""
+
+    _GAP = 8
+
+    def __init__(self, window: "ReviewWindow"):
+        super().__init__(window.root, padding=(8, 8, 8, 0))
+        self.window = window
+        self.place_shown = "list"
+        self.filters = workbench_filter.Filters()
+        self._menu = None
+        self._chosen_text = ""
+        self.buttons = {kind: ttk.Button(self, command=lambda kind=kind: self.open(kind)) for kind in workbench_filter.KINDS}
+        self.all_button = ttk.Button(self, command=self.open_all, style="Filter.TButton")  # measured before it shows
+        self.reset_button = ttk.Button(self, text=tr("filter.reset"), command=window.clear_filters)
+        self.compact = ttk.Checkbutton(self, text=tr("window.compact"), variable=window.compact,
+                                       command=window._compact_changed)
+        self.view_switch = ttk.Frame(self)  # the games of the golden copy as pictures or as a list
+        self.view_buttons = {view: ttk.Button(self.view_switch, text=tr(f"golden.view.{view}"),
+                                              command=lambda view=view: window.show_games_view(view))
+                             for view in (PICTURES, "list")}
+        for button in self.view_buttons.values():
+            button.pack(side="left", padx=(0 if button is self.view_buttons[PICTURES] else 4, 0))
+        self.bind("<Configure>", lambda _event: self.fit())
+
+    def show(self, place: str, filters: workbench_filter.Filters) -> None:
+        self.place_shown, self.filters = place, filters
+        for kind, button in self.buttons.items():
+            value = getattr(filters, kind)
+            text = workbench_filter.button_text(kind, value)
+            if kind == workbench_filter.PLATFORM and place in ("list", "games") and self.window._platform_name(place):
+                text = f'{tr("filter.platform")}: {self.window._platform_name(place)}'
+            button.configure(text=text + " ▾", style="Filter.TButton" if value is None else "Set.Filter.TButton")
+        self._chosen_text = workbench_filter.chosen_text(filters)
+        self.all_button.configure(style="Set.Filter.TButton" if self._chosen_text else "Filter.TButton")
+        if place in ("games", "device"):
+            for view, button in self.view_buttons.items():
+                button.configure(style="Filter.TButton" if view != self.window.info_panel.view else
+                                 "Devices.Filter.TButton" if place == "device" else "Set.Filter.TButton")
+        self.fit()
+
+    def _right(self) -> list:
+        own = {"list": [self.compact], "games": [self.view_switch], "device": [self.view_switch]}.get(self.place_shown, [])
+        return own + ([self.reset_button] if self.filters else [])
+
+    def _kinds(self) -> list[str]:
+        """Without a platform to go to (a folder opened on its own) that button has nothing to offer."""
+        return [kind for kind in workbench_filter.KINDS if kind != workbench_filter.PLATFORM
+                or self.place_shown not in ("list", "games")
+                or self.window.other_platforms()]
+
+    def fit(self) -> None:
+        width = self.winfo_width() - 16
+        right, left = self._right(), [self.buttons[kind] for kind in self._kinds()]
+        needed = sum(widget.winfo_reqwidth() + self._GAP for widget in (*left, *right))
+        if 1 < width < needed:
+            left = [self.all_button]
+            beside = sum(widget.winfo_reqwidth() + self._GAP for widget in right)
+            self.all_button.configure(text=(self._chosen_text or tr("filter.title")) + " ▾")
+            if self.all_button.winfo_reqwidth() + beside > width:  # too much is chosen: yellow says so
+                self.all_button.configure(text=tr("filter.title") + " ▾")
+        wanted = ([str(widget) for widget in left], [str(widget) for widget in right])
+        if wanted == getattr(self, "_shown", None):
+            return
+        self._shown = wanted
+        for child in self.winfo_children():
+            if child is not self._menu:
+                child.pack_forget()
+        for widget in reversed(right):
+            widget.pack(side="right", padx=(self._GAP, 0))
+        for widget in left:
+            widget.pack(side="left", padx=(0, self._GAP))
+
+    def smallest(self) -> int:
+        """The width that always suffices, whatever is chosen."""
+        shown = self.all_button.cget("text")
+        self.all_button.configure(text=tr("filter.title") + " ▾")
+        needed = sum(widget.winfo_reqwidth() for widget in (self.all_button, self.reset_button)) + \
+            max(self.compact.winfo_reqwidth(), self.view_switch.winfo_reqwidth())
+        self.all_button.configure(text=shown)
+        return needed + 4 * self._GAP
+
+    def _fill(self, menu: tk.Menu, kind: str) -> None:
+        window = self.window
+        if kind == workbench_filter.PLATFORM and self.place_shown in ("list", "games"):
+            for label, rows in window.other_platforms():
+                below = _dark_menu(menu)
+                for row in rows:
+                    from workbench_db import platform_heading
+
+                    golden = self.place_shown == "games"
+                    below.add_command(label=row.name if golden else platform_heading(row),
+                                      command=lambda folder=row.name if golden else row.folder: window.jump_to(folder))
+                menu.add_cascade(label=label, menu=below)
+            return
+        chosen = getattr(self.filters, kind)
+        marked = self._chosen[kind] = tk.StringVar(self, repr(chosen))
+        menu.add_radiobutton(label=tr("filter.all"), variable=marked, value="None",
+                             command=lambda: window.set_filter(kind, None))
+        for value, text in window.filter_choices(kind):
+            menu.add_radiobutton(label=text, variable=marked, value=repr(value),
+                                 command=lambda value=value: window.set_filter(kind, value))
+
+    def menu(self, kind: str | None = None) -> tk.Menu:
+        """One filter's choices, or all filters with theirs below them."""
+        if self._menu is not None:
+            self._menu.destroy()
+        menu = self._menu = _dark_menu(self)
+        self._chosen = {}  # kept: Tk forgets a variable nobody holds
+        if kind is not None:
+            self._fill(menu, kind)
+            return menu
+        for each in self._kinds():
+            below = _dark_menu(menu)
+            self._fill(below, each)
+            menu.add_cascade(label=self.buttons[each].cget("text").removesuffix(" ▾"), menu=below)
+        if self.filters:
+            menu.add_separator()
+            menu.add_command(label=tr("filter.reset"), accelerator=tr("keys.esc"), command=self.window.clear_filters)
+        return menu
+
+    def _post(self, menu: tk.Menu, button) -> None:
+        try:
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def open(self, kind: str) -> None:
+        self._post(self.menu(kind), self.buttons[kind])
+
+    def open_all(self) -> None:
+        first = self.all_button if self.all_button.winfo_manager() else self.buttons[self._kinds()[0]]
+        self._post(self.menu(), first)
+
+
+class _MoreButton(ttk.Button):
+    """More: what is needed less often, in a menu below the button. entries() gives (text, key, command, enabled
+    [, tooltip]), None for a line between."""
+
+    def __init__(self, master, entries):
+        super().__init__(master, text=tr("way.more") + " ▾", command=self.open)
+        self.entries = entries
+
+    def menu(self) -> tk.Menu:
+        if getattr(self, "_menu", None) is not None:
+            self._menu.destroy()
+        menu = self._menu = tk.Menu(
+            self, tearoff=False, background=_DARK_GRAY, foreground=_WHITE, activebackground=_SELECTED,
+            activeforeground=_WHITE, disabledforeground=_LIGHT_GRAY, font=tkfont.nametofont("TkDefaultFont"))
+        self.tips = {}  # place in the menu -> tooltip
+        for index, entry in enumerate(self.entries()):
+            if entry is None:
+                menu.add_separator()
+            else:
+                text, key, command, enabled, *tip = entry
+                if tip:
+                    self.tips[index] = tip[0]
+                if isinstance(command, list):  # a menu of its own
+                    below = _dark_menu(menu)
+                    for name, short, action, possible in command:
+                        below.add_command(label=name, accelerator=short, command=action,
+                                          state="normal" if possible else "disabled")
+                    menu.add_cascade(label=text, menu=below, state="normal" if enabled else "disabled")
+                    continue
+                menu.add_command(label=text, accelerator=key, command=command, state="normal" if enabled else "disabled")
+        return menu
+
+    def open(self) -> None:
+        from workbench_tooltip import MenuTooltip
+
+        menu = self.menu()
+        tooltip = MenuTooltip(menu, self.tips, (_GRAY, _WHITE), tkfont.nametofont("TkDefaultFont")) \
+            if self.tips else None
+        if tooltip is not None:
+            tooltip.start()
+        try:
+            menu.tk_popup(self.winfo_rootx(), self.winfo_rooty() + self.winfo_height())
+        finally:
+            menu.grab_release()
+            if tooltip is not None and sys.platform == "win32":  # there the call ends with the menu
+                tooltip.stop()
+
+
 class OverviewPanel:
     """The collection: one row per platform folder, in place of the file list. The start page."""
 
@@ -2229,18 +3646,24 @@ class OverviewPanel:
     _GROUPS = (("overview.delete", ("marked", "removed")), ("overview.metadata", ("complete", "orphaned")))
 
     def __init__(self, window: "ReviewWindow", rows):
+        from workbench_db import column_text
+
         self.window = window
         self.rows = {row.folder: row for row in rows}
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(2, weight=1)
         heading = ttk.Frame(frame)
-        heading.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         heading.columnconfigure(1, weight=1)
-        ttk.Label(heading, text=tr("overview.title"), font=window.bold_font,
-                  foreground=_KEEP_TEXT).grid(row=0, column=0, sticky="nw", padx=(0, 16), pady=(6, 0))
-        # On screen: (Cancel while scanning) Hide empty, Open, Scan, Deep Scan, Merge, Rename,
-        # Normalize, Enrich, Export; what does not fit moves to a further line.
+        title = ttk.Frame(heading)
+        title.grid(row=0, column=0, sticky="w")
+        ttk.Label(title, text=tr("overview.title"), font=window.bold_font, foreground=_WHITE).pack(side="left")
+        self.version_label = ttk.Label(title, text=program_version(), foreground=_LINE_COLOR)
+        self.version_label.pack(side="left", padx=(16, 16))
+        heading.bind("<Configure>", lambda event: self._fit_version(event.width))
+        # On screen: (Cancel while scanning) Hide empty, Open, Scan, More, the next step; what does not fit moves to
+        # a further line.
         self.controls = _FlowRow(heading)
         self.controls.grid(row=0, column=1, sticky="ew")
         self.cancel_button = ttk.Button(self.controls, text=tr("settings.cancel"), command=window.cancel_scan_all)
@@ -2250,29 +3673,27 @@ class OverviewPanel:
         self.hide_box = ttk.Checkbutton(self.controls, text=tr("overview.hide_empty"), variable=self.hide_empty,
                                         command=self._hide_empty_changed, style=_DOT_STYLE)
         self.controls.add(self.hide_box)
-        self.buttons = []
-        for key, command in (("overview.open", self.open),
-                             ("overview.scan", self.show_scan_menu),
-                             ("overview.merge", window._merge_key),
-                             ("overview.rename", window._rename_key),
-                             ("overview.sources", window._sources_key)):
-            button = ttk.Button(self.controls, text=tr(key), command=command)
+        self.open_button = ttk.Button(self.controls, text=tr("overview.open"), command=self.open)
+        self.scan_button = ttk.Button(self.controls, text=tr("overview.scan") + " ▾",  # it opens a menu
+                                      command=self.show_scan_menu)
+        self.more_button = _MoreButton(self.controls, self.more_entries)
+        self.next_button = ttk.Button(self.controls)
+        self.buttons = [self.open_button, self.scan_button, self.more_button, self.next_button]
+        for button in self.buttons:
             self.controls.add(button)
-            self.buttons.append(button)
-        self.golden_group = _ButtonGroup(self.controls, tr("golden.overview.title"))
-        self.buttons.append(self.golden_group.add(tr("golden.view_short"), window._view_golden))
-        self.buttons.append(self.golden_group.add(tr("golden.update_short"), window.confirm_delete))
-        self.controls.add(self.golden_group)
-        self.golden_button, self.scan_button = self.buttons[-1], self.buttons[1]
-        self.scan_button.configure(text=self.scan_button.cget("text") + " ▾")  # it opens a menu
+        self._show_next_step()
 
         self.sort_column, self.sort_descending = load_overview_sort(window.settings_path)
-        self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="browse")
+        self.games = workbench_search.CollectionSearch(window.collection_root)
+        self.found = workbench_search.Found()  # the games the search shows below their platforms (P4)
+        self._shown_games: dict = {}  # the rows of these games -> game
+        self._kept: set = set()  # folders n just hid: they stay in sight while the page is open (Merkliste 230)
+        self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="extended", style=_OVERVIEW_STYLE)
         self.tree.heading("#0", text=tr("overview.platform"), anchor="w", command=lambda: self.sort_by("platform"))
         self.tree.column("#0", width=200, stretch=True)
         for column in self._COLUMNS:
             numeric = column in self._NUMERIC
-            self.tree.heading(column, text=tr(f"overview.{column}"), anchor="e" if numeric else "w")
+            self.tree.heading(column, text=column_text(column), anchor="e" if numeric else "w")
             if numeric:  # a click on the heading sorts by this column, a second click the other way round
                 self.tree.heading(column, command=lambda column=column: self.sort_by(column))
             self.tree.column(column, width=110 if numeric else 200, anchor="e" if numeric else "w",
@@ -2283,6 +3704,8 @@ class OverviewPanel:
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.groups = tk.Canvas(frame, height=1, highlightthickness=0, borderwidth=0, background=_DARK_GRAY)
         self.groups.grid(row=1, column=0, sticky="ew")
+        self.widths = {}
+        self.tree.bind("<Configure>", lambda _event: self.widths and self._choose_columns(), add="+")
         for event in ("<Configure>", "<B1-Motion>", "<ButtonRelease-1>"):  # a column dragged wider, say
             self.tree.bind(event, lambda _event: self._draw_groups(), add="+")
 
@@ -2291,29 +3714,71 @@ class OverviewPanel:
         self.tree.tag_configure("maker", font=window.bold_font, foreground=_KEEP_TEXT)
         self.tree.tag_configure("separator", foreground=_LINE_COLOR)
         self.tree.tag_configure("changed", foreground=_CHANGED_TEXT)
-        italic = tkfont.Font(**tkfont.nametofont("TkDefaultFont").actual())
-        italic.configure(slant="italic")
-        self._italic = italic  # kept: Tk forgets a font nobody holds
+        italic = self.window.italic_font
         self.tree.tag_configure("left_out", foreground=_CHANGED_TEXT, font=italic)
         self.tree.tag_configure("unassignable", foreground="#8a8a8a", font=italic)  # Merkliste 91: grey
+        self.tree.tag_configure("discarded", foreground=_MARKED_TEXT)  # as in the list of a platform
+        self.tree.tag_configure("more", foreground=_LINE_COLOR, font=italic)
         self._show_sort_arrow()
         self._fill()
         self.tree.bind("<Double-Button-1>", self._open_clicked)
         self.tree.bind("<Return>", lambda _event: self.open() or "break")
+        self._anchor = None  # where a choice with Shift and an arrow began (Merkliste 272)
+        self.tree.bind("<Shift-Up>", lambda _event: self._extend(-1))
+        self.tree.bind("<Shift-Down>", lambda _event: self._extend(1))
         # Ctrl+mouse wheel changes the font size here as in the list (the window's binding is not reached).
         window.bind_zoom(self.tree)
         self.tree.bindtags((str(self.tree), self.tree.winfo_class(), str(window.root), "all"))
 
+    def _show_next_step(self) -> None:
+        """The colored button: scan what is not up to date, else sync with the golden copy, else export."""
+        step, number = workbench_way.next_step(self.rows.values())
+        if step == workbench_way.DEVICES:  # the page with the profiles, where the export starts
+            self.next_button.configure(text=tr("profile.export"), style=_PRIMARY[step],
+                                       command=lambda: self.window.go_station(workbench_way.DEVICES))
+        elif step == workbench_way.COLLECTION:
+            self.next_button.configure(text=workbench_way.counted("way.scan", number),
+                                       style=_PRIMARY[workbench_way.COLLECTION],
+                                       command=lambda: self.window.scan_all(outdated=True))
+        else:
+            self.next_button.configure(text=_with_key(tr("keys.short.cleanup_all"), "F12"),
+                                       style=_PRIMARY[workbench_way.GOLDEN], command=self.window.confirm_delete)
+
+    def more_entries(self) -> list:
+        from workbench_db import name_tip
+
+        window = self.window
+        row = self.rows.get(self.selected())
+        return [(tr("overview.merge"), "j", window._merge_key, True),
+                (tr("overview.rename"), "F2", window._rename_key, getattr(row, "can_be_named", False), name_tip(row)),
+                None, (tr("overview.sources"), "", window._sources_key, True), None,
+                (tr("keys.short.cleanup_all"), "F12", window.confirm_delete, True),
+                *window.common_entries()]
+
     def visible(self) -> list:
         """The rows shown, in the chosen order: all, or without the folders that hold no game file. A folder
-        that goes into another (planned merge) is shown below that one, not here. With text in the filter only
-        what it finds."""
-        from workbench_db import platform_matches, sort_rows
+        that goes into another (planned merge) is shown below that one, not here. With text in the search only
+        what it finds: by a platform's name, or by a game it holds."""
+        from workbench_db import sort_rows
 
-        rows = [row for row in self.rows.values() if (row.has_games or row.sources or not self.hide_empty.get())
+        self.found, shown, self._for_games = workbench_search.shown_platforms(
+            self.games, self.rows, self.window.platform_search.get(), self.window.filters["overview"])
+        rows = [row for row in self.rows.values()
+                if (row.has_games or row.sources or not self.hide_empty.get() or row.folder in self._kept)
                 and not getattr(row, "merged_into", None) and not getattr(row, "parent", None)
-                and platform_matches(row, self.rows, self.window.platform_search.get())]
+                and row.folder in shown]
         return sort_rows(rows, self.sort_column, self.sort_descending)
+
+    def _add_found(self, folder: str) -> None:
+        """The games the search found on a platform, below it."""
+        for game in self.found.games.get(folder, ()):
+            values = {"files": _count(game.files), "marked": _count(game.marked),
+                      "state": tr("game.marked") if game.discarded else ""}
+            self.tree.insert(folder, "end", game.row, text=game.title, tags=("discarded" if game.discarded else "found",),
+                             values=[values.get(column, "") for column in self._COLUMNS])
+        if folder in self.found.more:
+            self.tree.insert(folder, "end", workbench_search.more_row(folder), tags=("more",),
+                             text=tr("search.more", number=_count(self.found.more[folder])))
 
     def sort_by(self, column: str) -> None:
         """A click on a column heading: sorts by it; a second click turns the order round. Remembered."""
@@ -2326,10 +3791,15 @@ class OverviewPanel:
         self._fill()
 
     def _show_sort_arrow(self) -> None:
+        from workbench_db import COLUMN_CHARACTERS, column_text
+
         arrow = " ▼" if self.sort_descending else " ▲"
         self.tree.heading("#0", text=tr("overview.platform") + (arrow if self.sort_column == "platform" else ""))
         for column in self._NUMERIC:
-            self.tree.heading(column, text=tr(f"overview.{column}") + (arrow if self.sort_column == column else ""))
+            text = column_text(column)
+            if self.sort_column == column:  # close behind a long word, or the column would cut it off
+                text += arrow if len(text) + len(arrow) <= COLUMN_CHARACTERS else arrow.strip()
+            self.tree.heading(column, text=text)
 
     @staticmethod
     def _tags(row) -> tuple:
@@ -2341,13 +3811,46 @@ class OverviewPanel:
             return ("left_out",)  # left out with n: yellow and italic as well (Merkliste 73)
         return ("changed",) if row.state == "changed" else ()
 
+    def searched(self) -> None:
+        """Something else is typed: the cursor goes to the first game found, unless a platform's name was meant."""
+        from workbench_db import platform_matches
+
+        self._fill()
+        pattern = self.window.platform_search.get()
+        if not self.found.games:
+            return
+        shown = [folder for folder in self.shown() if folder in self.rows]
+        named = {folder for folder in shown if pattern.strip()
+                 and platform_matches(self.rows[folder], self.rows, pattern)}
+        if self.selected() in named:
+            return
+        self._highlight(workbench_search.first_row(self.found, shown, named.__contains__))
+
+    def _highlight(self, row: str | None) -> bool:
+        if row is None or not self.tree.exists(row):
+            return False
+        self.tree.selection_set(row)
+        self.tree.focus(row)
+        self.tree.see(row)
+        self.tree.after_idle(self._show_with_heading, row)
+        return True
+
     def _fill(self) -> None:
         """Shows the visible rows and the total; the highlighted platform stays if it is still shown."""
         from workbench_platforms import group_rows
 
         selected = self.selected()
+        game = self.selected_game()
+        before = [folder for folder in self.shown() if folder in self.rows] if self.tree.get_children() else []
         self.tree.delete(*self.tree.get_children())
         visible = self.visible()
+        self._shown_games = self.found.rows()
+        if game is not None and selected is None:  # a found game stays, or else its platform (the search was cleared)
+            selected = game.row if game.row in self._shown_games else game.platform
+        if selected in before and selected not in (names := {row.folder for row in visible}):
+            place = before.index(selected)  # its row goes: the next one still there, else the one before
+            selected = next((folder for folder in (*before[place:], *reversed(before[:place])) if folder in names),
+                            None)
         self._group_of = {}
         # By manufacturer: a heading row with the group's sums, its platforms below it (each group can close).
         # Sorted by platform: within a manufacturer by the year the console came out, oldest first.
@@ -2362,6 +3865,9 @@ class OverviewPanel:
                 # Every platform a heading with its folders below, the own one first (Merkliste 72).
                 self.tree.insert(group, "end", row.folder, text=platform_heading(row), values=self._values(row),
                                  tags=self._tags(row), open=True)
+                if row.folder in self._for_games:
+                    self._add_found(row.folder)  # it is here for its games: only these, not its folders
+                    continue
                 self._group_of[OWN_ROW + row.folder] = group
                 self.tree.insert(row.folder, "end", OWN_ROW + row.folder,
                                  text=own_folder_label(row, self.window.collection_root),
@@ -2371,23 +3877,29 @@ class OverviewPanel:
                     self._group_of[below.folder] = group
                     self.tree.insert(row.folder, "end", below.folder, text=self._label(below),
                                      values=self._values(below), tags=self._tags(below))
+                self._add_found(row.folder)
         visible = [row for _label, rows in grouped for row in rows]  # in the order shown
         # A line above the total, as between the games of the list.
         self.tree.insert("", "end", self._LINE, text=_LINE_TEXT, values=(_LINE_TEXT,) * len(self._COLUMNS),
                          tags=("separator",))
         self.tree.insert("", "end", self._TOTAL, text=tr("overview.total"), tags=("total",))
         totals = self._update_total()
-        first = selected if selected in {row.folder for row in visible} else (visible[0].folder if visible else None)
+        first = selected if selected is not None and self.tree.exists(selected) else (
+            visible[0].folder if visible else None)
         if first is not None:
             self.tree.selection_set(first)
             self.tree.focus(first)
             self.tree.see(first)
             # Once the list has its size: the platform's manufacturer heading in view above it too.
             self.tree.after_idle(self._show_with_heading, first)
-        self.window.status.set(tr("overview.status", platforms=len(visible), files=_count(totals[0])))
+        filters = self.window.filters["overview"]
+        self.window.status.set(
+            workbench_search.status(self.found, len(visible), workbench_search.not_scanned(self.rows.values()))
+            if self.window.platform_search.get().strip() or filters.of_games() else tr("overview.status", platforms=len(visible), files=_count(totals[0])))
 
     def _hide_empty_changed(self) -> None:
         save_hide_empty(self.window.settings_path, self.hide_empty.get())
+        self._kept.clear()
         self._fill()
 
     def toggle_hide_empty(self) -> None:
@@ -2409,9 +3921,10 @@ class OverviewPanel:
         """The folder's name; the system it holds after an arrow where the name is another (SFC → snes);
         a star for own settings."""
         if getattr(row, "parent", None):
-            from workbench_db import subfolder_label
+            from workbench_db import subfolder_label, subfolder_note
 
-            return subfolder_label(row)
+            note = subfolder_note(row)  # cut off where the column ends (Merkliste 266)
+            return subfolder_label(row) + (f"  –  {note}" if note else "")
         from workbench_db import shown_key
 
         target = getattr(row, "golden_name", None) or getattr(row, "shown_system", None)
@@ -2419,16 +3932,21 @@ class OverviewPanel:
 
     @staticmethod
     def _values(row) -> tuple:
+        from workbench_db import golden_text, state_text
+
         return (*(_number(name, getattr(row, name)) for name in OverviewPanel._NUMERIC),
-                _when(row.last_scan), tr(f"overview.state.{row.state}"),
-                tr(f"overview.golden.{row.golden}") if getattr(row, "golden", None) else "")
+                _when(row.last_scan), state_text(row),
+                golden_text(row))
 
     def _update_total(self) -> list:
+        """The last line: the sum of the platforms, or while searching what was found (Merkliste 273)."""
         from workbench_db import overview_totals
 
         totals = overview_totals(self.visible(), self._NUMERIC)
-        self.tree.item(self._TOTAL, values=(*(_number(name, value) for name, value in zip(self._NUMERIC, totals)),
-                                            "", "", ""))
+        found = workbench_search.found_totals(self.found, self._NUMERIC)
+        self.tree.item(self._TOTAL, text=tr("overview.found" if found else "overview.total"),
+                       values=(*("" if value is None else _number(name, value)
+                                 for name, value in zip(self._NUMERIC, found or totals)), "", "", ""))
         return totals
 
     def set_row(self, row) -> None:
@@ -2450,37 +3968,77 @@ class OverviewPanel:
             if group is not None and self.tree.exists(group):
                 self.tree.item(group, values=self._sums([self.rows[folder] for folder in self.tree.get_children(group)]))
         self._update_total()
+        self._show_next_step()
+        self.window._refresh_way()
 
     def _fit_columns(self, rows) -> None:
-        """Every column as wide as its heading and its longest value, in the window's font."""
+        """Every column has room for ten characters, only the last scan for its date and time; the platform takes
+        the rest (Merkliste 233). In a font whose letters differ in width no word is cut off."""
+        from workbench_db import CHANGED, COLUMN_CHARACTERS, NO_GAMES_STATES, NOT_SCANNED, column_text, name_labels
+
         font = tkfont.nametofont("TkDefaultFont")
-        texts = {column: [tr(f"overview.{column}")] for column in self._COLUMNS}
+        texts = {column: [column_text(column)] for column in self._COLUMNS}
         from workbench_platforms import group_rows
 
-        texts["#0"] = [tr("overview.platform"), tr("overview.total")] + [label for label, _rows in group_rows(rows)]
-        indent = [" " * 6 + self._label(row) + " *" for row in rows]  # a platform sits one step in
-        from workbench_db import own_folder_label
+        texts["#0"] = [tr("overview.platform"), tr("overview.total"), tr("overview.found")] + [
+            label for label, _rows in group_rows(rows)]
 
-        indent += [" " * 10 + own_folder_label(row, self.window.collection_root) for row in rows]  # Merkliste 72
+        # A platform sits one step in, its folders two (Merkliste 72); each name as it is shown, nothing else (265).
+        step = self.tree.winfo_pixels(ttk.Style(self.tree).lookup("Treeview", "indent") or 20)
+        names = [step * (3 if below else 2) + font.measure(label or self._label(row)) + _CELL_PADDING
+                 for row in rows for below, label in name_labels(row, self.window.collection_root)]
         texts["files"].append(_count(999999))
         for column in ("games", "marked", "removed", "orphaned"):
             texts[column].append(_count(99999))
         texts["complete"].append(_percent(100))
         texts["last_scan"].append("2026-11-24 13:15")
-        texts["state"] += [tr(f"overview.state.{state}") for state in ("not_scanned", "current", "changed",
-                                                                        "no_games", "omitted")]
-        texts["golden"] += [tr(f"overview.golden.{state}") for state in ("missing", "current", "outdated")]
-        texts["#0"] += indent
-        widths = {column: max(font.measure(text) for text in values) + 32 for column, values in texts.items()}
+        texts["state"] += [column_text(f"state.{state}")
+                           for state in ("current", CHANGED, NOT_SCANNED, *NO_GAMES_STATES)]
+        texts["golden"] += [column_text(f"golden.{state}")
+                            for state in ("missing", "current", "outdated", "scraped")]
+        alike = max(font.measure(text) for column in self._COLUMNS if column != "last_scan"
+                    for text in ("0" * COLUMN_CHARACTERS, *texts[column]))
+        gap = 2 * _CELL_PADDING + 4  # the italic letters of a folder left out lean out of their column
+        widths = {column: max(font.measure(text) for text in values) + gap for column, values in texts.items()}
+        widths.update({column: alike + gap for column in self._COLUMNS if column != "last_scan"})
+        widths["#0"] += 32  # the arrows that close a group
+        # What the names need: all of them, and nearly all of them, where a few long ones are cut off instead of
+        # a column being left out (Merkliste 265).
+        names = sorted(names) or [0]
+        self._names_at_least = max(widths["#0"], names[(len(names) - 1) * 9 // 10])
+        widths["#0"] = max(widths["#0"], names[-1])
         heading = tkfont.nametofont("TkHeadingFont")
         for key, (first, second) in self._GROUPS:  # the shared heading fits above its two columns
-            missing = heading.measure(tr(key)) + 32 - widths[first] - widths[second]
+            missing = heading.measure(tr(key)) + gap - widths[first] - widths[second]
             if missing > 0:
                 widths[first] += missing // 2
                 widths[second] += missing - missing // 2
         for column, width in widths.items():
-            self.tree.column(column, width=width, minwidth=width, stretch=column == "#0")
+            self.tree.column(column, width=width, stretch=column == "#0",
+                             minwidth=self._names_at_least if column == "#0" else width)
+        self.widths = widths
+        self._choose_columns()
         self.tree.after_idle(self._draw_groups)
+
+    # What a narrow window leaves out once the names have no room to spare, the first one first; the state of a platform and of its golden copy always
+    # stay in sight (Merkliste 235).
+    _SPARE = ("last_scan", "orphaned", "complete", "removed", "marked")
+
+    def _choose_columns(self) -> None:
+        room = self.tree.winfo_width()
+        shown = list(self._COLUMNS)
+        if room > 1:  # drawn already
+            for column in self._SPARE:
+                if self._names_at_least + sum(self.widths[name] for name in shown) + 4 <= room:
+                    break
+                shown.remove(column)
+        if tuple(self.tree["displaycolumns"]) != tuple(shown):
+            self.tree.configure(displaycolumns=shown)
+        if room > 1:  # the platform takes what is left: Tk does not widen it by itself when a column goes
+            width = max(room - sum(self.widths[name] for name in shown) - 4, self._names_at_least)
+            if self.tree.column("#0", "width") != width:
+                self.tree.column("#0", width=width)
+                self.tree.after_idle(self._draw_groups)
 
     def _draw_groups(self) -> None:
         """The line above the headings: Delete above its two columns, Metadata above its two."""
@@ -2492,17 +4050,27 @@ class OverviewPanel:
         height = font.metrics("linespace") + 6
         canvas.configure(height=height)
         edges, x = {}, 0
-        for column in ("#0", *self._COLUMNS):
+        for column in ("#0", *self.tree["displaycolumns"]):
             width = int(self.tree.column(column, "width"))
             edges[column] = (x, x + width)
             x += width
         children = self.tree.get_children()
         box = self.tree.bbox(children[0], "files") if children else ""
         offset = box[0] - edges["files"][0] if box else 0  # the tree's own border, if any
-        for key, columns in self._GROUPS:
+        for key, pair in self._GROUPS:
+            columns = [column for column in pair if column in edges]  # a narrow window leaves some out
+            if not columns:
+                continue
             left, right = edges[columns[0]][0] + offset, edges[columns[-1]][1] + offset
             canvas.create_text((left + right) / 2, height / 2 - 1, text=tr(key), fill=_WHITE, font=font)
             canvas.create_line(left + 6, height - 2, right - 6, height - 2, fill=_LINE_COLOR)
+
+    def set_rows(self, rows) -> None:
+        """New numbers for every platform; the page stays as it is otherwise."""
+        self.rows = {row.folder: row for row in rows}
+        self.games.forget()
+        self._fit_columns(rows)
+        self._fill()
 
     def _show_with_heading(self, folder: str) -> None:
         if not self.tree.winfo_exists() or not self.tree.exists(folder):
@@ -2519,18 +4087,63 @@ class OverviewPanel:
         from workbench_db import OWN_ROW
 
         def below(item):  # the row of the platform's own folder is no platform of its own (Merkliste 72)
-            return (item, *(child for child in self.tree.get_children(item) if not child.startswith(OWN_ROW)))
+            return (item, *(child for child in self.tree.get_children(item)
+                            if not child.startswith(OWN_ROW) and not workbench_search.is_search_row(child)))
 
         return tuple(shown for top in self.tree.get_children()
                      for item in (self.tree.get_children(top) if top.startswith(self._MAKER) else (top,))
                      for shown in below(item))
 
+    def _cursor(self) -> str | None:
+        """The highlighted row; of several the one chosen last, for the keys that work on one alone."""
+        selection = self.tree.selection() if self.tree.get_children() else ()
+        if not selection:
+            return None
+        return self.tree.focus() if self.tree.focus() in selection else selection[0]
+
     def selected(self) -> str | None:
         from workbench_db import own_row_folder
 
-        selection = self.tree.selection() if self.tree.get_children() else ()
-        folder = own_row_folder(selection[0]) if selection else None
+        row = self._cursor()
+        folder = own_row_folder(row) if row is not None else None
         return folder if folder in self.rows else None
+
+    def selected_rows(self) -> tuple:
+        """All rows chosen with Ctrl or Shift, without the headings of the manufacturers, line and total."""
+        if not self.tree.get_children():
+            return ()
+        return tuple(row for row in self.tree.selection()
+                     if row not in (self._LINE, self._TOTAL) and not row.startswith(self._MAKER))
+
+    def _extend(self, step: int) -> str:
+        """Shift with an arrow: all rows from where the choice began up to the next one, as in Windows."""
+        order = []
+
+        def walk(parent) -> None:
+            for row in self.tree.get_children(parent):
+                order.append(row)
+                if self.tree.item(row, "open"):
+                    walk(row)
+
+        walk("")
+        at = self.tree.focus()
+        if at not in order:
+            return "break"
+        if len(self.tree.selection()) < 2 or self._anchor not in order:
+            self._anchor = at
+        row = order[max(0, min(len(order) - 1, order.index(at) + step))]
+        first, last = sorted((order.index(self._anchor), order.index(row)))
+        self.tree.selection_set(order[first:last + 1])
+        self.tree.focus(row)
+        self.tree.see(row)
+        return "break"
+
+    def selected_game(self):
+        """The found game the cursor stands on; None on every other row."""
+        row = self._cursor()
+        if row is None or not workbench_search.is_game_row(row):
+            return None
+        return self._shown_games.get(row)
 
     def select(self, folder: str) -> None:
         """Highlights the platform, if it is shown (a renamed one, say)."""
@@ -2544,15 +4157,23 @@ class OverviewPanel:
         from workbench_db import own_row_folder
 
         row = self.tree.identify_row(event.y)
-        if own_row_folder(row) not in self.rows:  # a maker, the total: Tk opens or closes it
+        if own_row_folder(row) not in self.rows and not workbench_search.is_search_row(row):  # a maker, the total: Tk opens or closes it
             return None
         self.tree.selection_set(row)
         self.open()
         return "break"
 
     def open(self, rescan: bool = False, full: bool = False) -> None:
-        folder = self.selected()
+        folder, game = self.selected(), self.selected_game()
+        row = self._cursor()
+        if game is not None:
+            folder = game.platform
+        elif row is not None and workbench_search.is_more_row(row):
+            folder = workbench_search.more_platform(row)
         if folder is None or (self.window._batch is not None or self.window._busy is not None):
+            return
+        if game is not None:
+            self.window.open_platform(folder, at=game)
             return
         if getattr(self.rows[folder], "unassignable", False):  # Merkliste 91
             from workbench_distribute import list_file
@@ -2602,6 +4223,17 @@ class OverviewPanel:
             menu.add_cascade(label=tr("overview.full"), menu=choices(menu, True))
         return menu
 
+    def _fit_version(self, width: int) -> None:
+        """In a narrow window with a large font the version makes room for the buttons."""
+        title = self.version_label.master.winfo_children()[0].winfo_reqwidth()
+        widest = max(widget.winfo_reqwidth() for widget in self.controls.items)
+        fits = width - title - self.version_label.winfo_reqwidth() - 32 >= widest
+        if fits != bool(self.version_label.winfo_manager()):
+            if fits:
+                self.version_label.pack(side="left", padx=(16, 16))
+            else:
+                self.version_label.pack_forget()
+
     def show_scan_menu(self, full: bool = False) -> None:
         """Scan, and d for Deep Scan: the menu below the button."""
         if self.window._batch is not None or self.window._busy is not None:
@@ -2635,7 +4267,8 @@ class OverviewPanel:
             self.window.status.set(tr("subfolder.only_j", folder=folder))
             return
         row = toggle_no_games(self.window.collection_root, folder, self.window.config_loader())
-        # Hidden at once where Hide empty is on: the status line says where it went and how to get it back.
+        # Where Hide empty is on it stays in sight until the page opens anew, so that n can be pressed again.
+        self._kept.add(folder)
         note = (tr("overview.no_games_hidden", platform=folder)
                 if row.state in ("no_games", "omitted") and self.hide_empty.get() else "")
         if row.state not in ("no_games", "omitted") or self.rows[folder].merged_into or any(
@@ -2644,11 +4277,16 @@ class OverviewPanel:
             window = self.window
             window.show_overview()
             if window.overview_panel is not None:
+                window.overview_panel._kept |= self._kept
+                window.overview_panel._fill()
                 window.overview_panel.select(folder)
             window.status.set(note)
             return
         self.rows[folder] = row
+        self.window._overview_rows = (self.window.collection_root, list(self.rows.values()))
         self._fill()
+        self._show_next_step()  # neither the button nor the way on top counts it any more (Merkliste 231)
+        self.window._refresh_way()
         self.window.status.set(note)
 
     def set_scanning(self, scanning: bool) -> None:
@@ -2710,6 +4348,9 @@ class ReviewWindow:
         self._waiting = False  # _wait_for: a short job runs in a thread, the window only redraws meanwhile
         # The roms folder of the collection; None while a folder is open on its own.
         self.collection_root = None
+        self._opened_at = None  # the game of the search the platform was opened at: Esc leads back to it
+        self._go_to = None  # the same until the list has gone there
+        self._from_hit = False  # its view lies on the list: Esc leads straight back to the search (Merkliste 253)
         self._overview_rows = None  # (roms folder, rows) of the last overview: kept for the way back (Merkliste 61)
         self.config_loader = config_loader
         self.analyze = analyze
@@ -2721,6 +4362,7 @@ class ReviewWindow:
         self._analysis = None
         self._workers = []
         self._progress = None
+        workbench_font.register()  # before Tk asks for its fonts
         try:
             self.root = tk.Tk()
         except tk.TclError as error:
@@ -2731,8 +4373,11 @@ class ReviewWindow:
         self._use_icon()
         self.root.geometry("{}x{}".format(*self._start_size()))
         self.root.minsize(_MIN_WIDTH, _MIN_HEIGHT)
-        # An explicit choice at startup takes precedence over the saved state.
-        self.scope = tk.StringVar(self.root, scope or load_scope(settings_path))
+        # Each page's filters; a platform's list opens with every game (scope: a state chosen at startup).
+        self.filters = {place: workbench_filter.Filters() for place in ("list", "overview", "golden", "games", "devices",
+                                                                          "device")}
+        self.filters["list"].state = scope if scope in workbench_filter.LIST_STATES else None
+        self.list_filter = workbench_filter.ListFilter(self.filters["list"])
         # z: only the games' heading rows, without their files (remembered for the next start).
         self.compact = tk.BooleanVar(self.root, load_compact(settings_path))
         self.status = tk.StringVar(self.root)
@@ -2742,6 +4387,9 @@ class ReviewWindow:
         # The same field filters the platforms in the overview and on the golden copy's page (Merkliste 143).
         self.platform_search = tk.StringVar(self.root)
         self.golden_search = tk.StringVar(self.root)
+        self.devices_search = tk.StringVar(self.root)
+        self._watch = None  # what is known about the devices (workbench_devices.Watch)
+        self.games_search = tk.StringVar(self.root)  # on the page of a golden copy's folder
         self._search_job = None
         self._striped = set()
         self._group_ids = {}
@@ -2754,7 +4402,13 @@ class ReviewWindow:
         self.root.bind("<Destroy>", lambda event: _WINDOWS.pop(str(self.root), None) if event.widget is self.root else None,
                        add="+")
 
+        self._way_facts = None  # (collections, profiles) of the overview shown last, for the way on top
+        self._bar_on = False  # the bar in the status row belongs to work that runs
+        self._gc_later, self._tidied = None, time.monotonic()  # when memory is tidied up again, and when it was
+        self._bar_owner = None  # the page Devices, while only its comparing moves the bar (Merkliste 292)
+        self._zoom_steps, self._zoom_waits = 0, False
         self._build_widgets()
+        workbench_font.loaded()
         self._fit_bottom_row()
         self._show_directory()
         self.tree.focus_set()
@@ -2762,20 +4416,20 @@ class ReviewWindow:
 
     def _show_directory(self, platform: str | None = None) -> None:
         """The folder in the title row; below it "Platform: nes" while a platform's list is shown."""
-        self.folder.set(folder_line(self.directory, self.collection_root))
+        self.folder.set(folder_line(self.directory, self.collection_root, short=True))
         self.info.set(platform or "")
         from workbench_db import gamelist_summary
 
         self.gamelist_info.set(gamelist_summary(self.directory) if platform else "")
         if self.gamelist_info.get():
-            self.gamelist_label.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            self.gamelist_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
         else:
             self.gamelist_label.grid_remove()
         if platform:
             self.platform_label.pack(side="left", padx=(0, 6), before=self.info_label)
         else:
             self.platform_label.pack_forget()
-        self.root.after_idle(self._place_short_keys)
+        self._refresh_filter()  # its hint names the platform
 
     def _clear(self) -> None:
         self.review = None
@@ -2801,6 +4455,7 @@ class ReviewWindow:
         gc.disable()
         answer = queue.Queue()
         self._analysis = answer
+        self._refresh_frame()
         worker = threading.Thread(target=self._analyze_in_background, args=(self.directory, answer, rescan, full),
                                   daemon=True)
         self._workers.append(worker)
@@ -2832,21 +4487,32 @@ class ReviewWindow:
                 self.bottom_progress.configure(value=done, maximum=max(total, 1))
             self.root.after(100, self._poll_analysis, answer)
             return
-        self.bottom_progress.place_forget()
+        self._hide_bar()
         self._analysis = None
         self._enable_gc_when_idle()
         self._finish_analysis(review, error)
 
     def _enable_gc_when_idle(self) -> None:
-        """A replaced analysis may also still be running, for example in a large ZIP."""
+        """A replaced analysis may also still be running, for example in a large ZIP. The watch over the devices runs
+        as long as their page is open: until it ends, only this thread tidies up, once a minute. Its own thread would
+        wait for ever for Tk when it met what is left of a closed form (Merkliste 297)."""
+        if self._gc_later is not None:
+            self.root.after_cancel(self._gc_later)
+            self._gc_later = None
         self._workers = [worker for worker in self._workers if worker.is_alive()]
-        if self._workers:
-            self.root.after(100, self._enable_gc_when_idle)
+        watching = self._watch is not None and self._watch.alive()
+        if self._workers or watching:
+            if watching and not self._workers and time.monotonic() - self._tidied > 60 and not self._watch.comparing():
+                gc.collect()
+                self._tidied = time.monotonic()
+            self._gc_later = self.root.after(100 if self._workers else 1000, self._enable_gc_when_idle)
         elif self._analysis is None:
             gc.enable()
 
     def _finish_analysis(self, review, error: str | None) -> None:
+        self._refresh_frame()  # the way is open again
         if error:
+            self._go_to = None
             self._clear()
             self.status.set(tr("window.analysis_failed", error=error))
             messagebox.showerror(tr("window.analysis_failed_title"), error, parent=self.root)
@@ -2877,10 +4543,36 @@ class ReviewWindow:
         from workbench_db import load_game_info, platform_label
 
         self._game_info = load_game_info(self.directory)
+        self.list_filter.read(review.results, self._game_info)
         self._show_name_column()
         self._show_directory(platform_label(self.directory) or None)
+        game, self._go_to = self._go_to, None
+        result, entry = workbench_search.place_of(self.collection_root, review.results, game) if game else (None, None)
+        if result is not None:  # what is typed and chosen for this list must not hide the game
+            self.search.set("")
+            self.filters["list"].clear()
         self._show_all_groups()
-        self._select_first_file()
+        if result is None or not self._show_game(result, entry):
+            self._select_first_file()
+            if game is not None:
+                if self._search_job is not None:  # it would write the usual status over the message
+                    self.root.after_cancel(self._search_job)
+                    self._search_job = None
+                self.status.set(tr("search.gone", game=game.title))
+        else:
+            self._from_hit = True
+            self.open_info("game")
+
+    def _show_game(self, result, entry) -> bool:
+        """Highlights the file the search found, or its game where the list shows only the games."""
+        group = self._group_ids[id(result)]
+        row = group if self.compact.get() else self._file_ids[id(entry)]
+        if not self.tree.exists(row):
+            return False
+        self._restore_selection([row])
+        self.tree.see(group)
+        self.tree.see(row)
+        return True
 
     def _may_discard_changes(self, question: str) -> bool:
         if self.review is None or not self.review.unsaved_moves():  # in a collection k and x are saved
@@ -3033,13 +4725,25 @@ class ReviewWindow:
         else:
             self.collection_root = collection_root(folder) if self.config_loader is not None else None
             self.directory = folder
-            self._refresh_overview_button()
             self.start_analysis()
 
     def offer_repository(self, roms: Path) -> None:
-        """A roms folder without a game repository: create one next to it, choose where, or nothing."""
+        """A roms folder without a game repository next to it: open the one known elsewhere (Merkliste 214), else
+        create one next to it, choose where, or nothing."""
         from workbench_db import proposed_name, proposed_repository
 
+        known = known_repository_of(self.settings_path, roms)
+        if known is not None:
+            answer = self.ask("question", tr("repository.title"),
+                              tr("repository.known", roms=roms, folder=known.folder),
+                              (("repository.open", "open"), ("repository.another", "another"),
+                               ("settings.cancel", None)), "open")
+            if answer == "open":
+                self.open_folder(known.folder)
+                return
+            if answer != "another":
+                self.status.set(tr("window.choose_folder_status"))
+                return
         proposed = proposed_repository(roms)
         answer = self.ask("question", tr("repository.title"), tr("repository.question", roms=roms, folder=proposed),
                           (("repository.create", "create"), ("repository.elsewhere", "elsewhere"),
@@ -3097,7 +4801,7 @@ class ReviewWindow:
             else None
         self._analysis = None  # a running analysis no longer counts
         self._merge_source = None
-        self.bottom_progress.place_forget()
+        self._hide_bar()
         self._clear()
         self.directory = self.collection_root
         self._show_directory()
@@ -3107,9 +4811,11 @@ class ReviewWindow:
             config = self.config_loader()
             root = self.collection_root
             if cached is not None and back_from is not None and back_from != root:
-                rows = self._wait_for(lambda: refresh_rows(root, config, cached[1], back_from))
+                rows, self._way_facts = self._wait_for(
+                    lambda: (refresh_rows(root, config, cached[1], back_from), workbench_way.way_facts(root)))
             else:
-                rows = self._wait_for(lambda: overview(root, config))
+                rows, self._way_facts = self._wait_for(
+                    lambda: (overview(root, config), workbench_way.way_facts(root)))
             self._overview_rows = (root, rows)
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
@@ -3118,16 +4824,17 @@ class ReviewWindow:
             note.destroy()
             if self._busy is None:  # the bar of work in the background stays
                 bar.stop()
-                bar.place_forget()
+                self._hide_bar()
         self.close_keys()
         self.close_overview()
         panel = self.overview_panel = OverviewPanel(self, rows)
-        self._show_short_keys()
         self._show_panel(panel.frame)
-        self._refresh_overview_button()
         panel.tree.focus_set()
+        self._from_hit = False
+        game, self._opened_at = self._opened_at, None
         if back_from is not None and back_from != self.collection_root:
-            panel.select(folder_key(self.collection_root, back_from))
+            if game is None or not panel._highlight(game.row):  # back to the game of the search
+                panel.select(folder_key(self.collection_root, back_from))
         self._hint_case_twins(rows)
 
     def _hint_case_twins(self, rows) -> None:
@@ -3151,7 +4858,6 @@ class ReviewWindow:
         self.close_keys()
         self.overview_panel.frame.destroy()
         self.overview_panel = None
-        self._show_short_keys()
         self._hide_panel()
 
     def scan_all(self, only: str | None = None, full: bool = False, outdated: bool = False) -> None:
@@ -3222,7 +4928,7 @@ class ReviewWindow:
         self._batch = None
         if state.get("banner") is not None:
             state["banner"].destroy()
-        self.bottom_progress.place_forget()
+        self._hide_bar()
         self._refresh_locks()
         self._enable_gc_when_idle()
         self.show_overview()
@@ -3235,22 +4941,17 @@ class ReviewWindow:
         else:
             self.status.set(tr("overview.scan_finished", count=len(value)))
 
-    def open_platform(self, folder: str, rescan: bool = False, full: bool = False) -> None:
+    def open_platform(self, folder: str, rescan: bool = False, full: bool = False, at=None) -> None:
+        """at: the game of the search (workbench_search.FoundGame) the list opens at."""
         self.close_overview()
         from workbench_db import folder_path
 
+        self._opened_at = self._go_to = at
+        self._from_hit = False
+        self.search.set("")  # every platform opens with all of its games
+        self.filters["list"].clear()
         self.directory = folder_path(self.collection_root, folder)
-        self._refresh_overview_button()
         self.start_analysis(rescan=rescan, full=full)
-
-    def _refresh_overview_button(self) -> None:
-        """A platform of a collection shows Overview, the overview and a folder on its own Folder..."""
-        shown, hidden = self.overview_button, self.folder_button
-        if self.collection_root is None or self.overview_panel is not None:
-            shown, hidden = hidden, shown
-        hidden.pack_forget()
-        if not shown.winfo_manager():
-            shown.pack(side="right", after=self.reanalyze_button)
 
     def close_folder_panel(self) -> None:
         if self.folder_panel is None:
@@ -3307,6 +5008,7 @@ class ReviewWindow:
         save_font_size(self.settings_path, size)  # the next start opens with it (Merkliste 115)
         self._apply_font()
         self.bold_font.configure(size=size)
+        self.italic_font.configure(size=size)
         self.nothing_font.configure(size=size * _NOTHING_TO_DO_SCALE)
         ttk.Style(self.root).configure("Treeview", rowheight=self._row_height())
         self._fit_radio_indicator()
@@ -3316,8 +5018,10 @@ class ReviewWindow:
             self.overview_panel._fit_columns(self.overview_panel.rows.values())
         if self.golden_panel is not None:
             self.golden_panel.fit_columns()
-        if getattr(self, "info_row", None) is not None:
-            self.info_row.configure(padding=(8, 8, 8, 8 + self._line_height()))
+        page = getattr(self.info_panel, "back", None) or self.info_panel
+        if page is not None and page.kind == "golden":
+            page.grid.later()
+        self._fit_folder_text()
 
     def _fit_radio_indicator(self) -> None:
         """The circle grows with the font, so that the red dot stays easy to see."""
@@ -3331,9 +5035,9 @@ class ReviewWindow:
         self.tree.column("size", width=width, minwidth=width)
 
     def _fit_bottom_row(self) -> None:
-        """Keeps the filter field usable next to the buttons, also with a large font."""
+        """Keeps the filters above the list in sight, also with a large font."""
         self.root.update_idletasks()
-        needed = min(self.bottom_row.winfo_reqwidth(), self.root.winfo_screenwidth())
+        needed = min(self.filter_bar.smallest(), self.root.winfo_screenwidth())
         self.root.minsize(max(_MIN_WIDTH, needed), _MIN_HEIGHT)
 
     def _use_icon(self) -> None:
@@ -3358,11 +5062,20 @@ class ReviewWindow:
         for key, steps in (("plus", 1), ("equal", 1), ("KP_Add", 1), ("minus", -1), ("KP_Subtract", -1)):
             widget.bind(f"<Control-{key}>", lambda _event, steps=steps: self._zoom(steps))
         for key in ("<Control-Key-0>", "<Control-KP_0>"):
-            widget.bind(key, lambda _event: self._zoom(self._usual_font_size() - self.font_size))
+            widget.bind(key, lambda _event: self._zoom(self._usual_font_size() - self.font_size - self._zoom_steps))
 
     def _zoom(self, steps: int) -> str:
-        self.change_font_size(steps)
+        """Every size lays out the whole window anew: steps that come faster than that are taken together, or the
+        window would not answer for seconds (Merkliste 238)."""
+        self._zoom_steps += steps
+        if not self._zoom_waits:
+            self._zoom_waits = True
+            self.root.after_idle(self._zoom_now)
         return "break"
+
+    def _zoom_now(self) -> None:
+        steps, self._zoom_steps, self._zoom_waits = self._zoom_steps, 0, False
+        self.change_font_size(steps)
 
     def _usual_font_size(self) -> int:
         """The size without a choice of the user. Under Linux Tk often takes a 4K screen for one of 96 dpi and
@@ -3382,8 +5095,7 @@ class ReviewWindow:
                 min(round(650 * factor), self.root.winfo_screenheight() * 9 // 10))
 
     def _on_zoom(self, event) -> str:
-        self.change_font_size(1 if event.delta > 0 else -1)
-        return "break"  # Otherwise the list scrolls along while zooming.
+        return self._zoom(1 if event.delta > 0 else -1)  # "break": otherwise the list scrolls along while zooming
 
     def _apply_dark_mode(self) -> None:
         self.root.configure(background=_BLACK)
@@ -3398,6 +5110,8 @@ class ReviewWindow:
         style.map("Treeview", background=[("selected", _SELECTED)], foreground=[("selected", _WHITE)])
         style.configure("Treeview.Heading", background=_DARK_GRAY, foreground=_WHITE, relief="flat")
         style.map("Treeview.Heading", background=[("active", _GRAY)])
+        for part in ("Cell", "Heading"):
+            style.configure(f"{_OVERVIEW_STYLE}.{part}", padding=(_CELL_PADDING, 0))
         style.configure("TButton", background=_DARK_GRAY, foreground=_WHITE, bordercolor=_GRAY)
         style.map("TButton", background=[("active", _GRAY)], foreground=[("disabled", _LIGHT_GRAY)])
         style.configure("TCheckbutton", background=_BLACK, foreground=_WHITE, indicatorbackground=_BLACK)
@@ -3423,11 +5137,22 @@ class ReviewWindow:
         style.configure(_DOT_STYLE, **style.configure("TRadiobutton"))
         style.map(_DOT_STYLE, **style.map("TRadiobutton"))
         self._fit_radio_indicator()
-        style.configure(_HIGHLIGHT_STYLE, background=_GREEN, foreground=_WHITE)
-        style.configure(_HIGHLIGHT_FRAME_STYLE, background=_GREEN)
-        # The golden copy's page: title and status bar in its yellow, black text on it.
-        style.configure(_GOLDEN_STYLE, background=_CHANGED_TEXT, foreground="#000000")
-        style.configure(_GOLDEN_FRAME_STYLE, background=_CHANGED_TEXT)
+        # The status bar in the color of the station: green, on the golden copy's page yellow, for the devices blue.
+        for label, frame, color in ((_HIGHLIGHT_STYLE, _HIGHLIGHT_FRAME_STYLE, _KEEP_TEXT),
+                                    (_GOLDEN_STYLE, _GOLDEN_FRAME_STYLE, _CHANGED_TEXT),
+                                    (_DEVICES_STYLE, _DEVICES_FRAME_STYLE, _OUTDATED_TEXT)):
+            style.configure(label, background=color, foreground="#000000")
+            style.configure(frame, background=color)
+        for station, name in _PRIMARY.items():
+            color = _STATION_COLORS[station]
+            style.configure(name, background=color, foreground="#000000", bordercolor=color, lightcolor=color,
+                            darkcolor=color, focuscolor="#000000")
+            style.map(name, background=[("disabled", _DARK_GRAY), ("active", _WHITE)],
+                      foreground=[("disabled", _LIGHT_GRAY)])
+        style.configure("Filter.TButton", padding=(8, 2))  # flatter than the buttons that do something
+        style.configure("Devices.Filter.TButton", foreground=_OUTDATED_TEXT, bordercolor=_OUTDATED_TEXT, padding=(8, 2))
+        style.configure("Set.Filter.TButton", foreground=_CHANGED_TEXT, bordercolor=_CHANGED_TEXT,
+                        lightcolor=_CHANGED_TEXT, darkcolor=_CHANGED_TEXT)
         style.configure(
             "TEntry", fieldbackground=_DARK_GRAY, foreground=_WHITE, insertcolor=_WHITE,
             bordercolor=_GRAY, selectbackground=_SELECTED, selectforeground=_WHITE,
@@ -3446,10 +5171,11 @@ class ReviewWindow:
                               ("selectBackground", _SELECTED), ("selectForeground", _WHITE)):
             self.root.option_add(f"*TCombobox*Listbox.{option}", color)
         style.configure("Horizontal.TProgressbar", background=_GREEN, troughcolor=_DARK_GRAY, bordercolor=_GRAY, thickness=24)
-        style.configure(_GOLDEN_BAR_STYLE, background=_CHANGED_TEXT, troughcolor=_DARK_GRAY, bordercolor=_GRAY,
-                        thickness=24)
+        for name, color in ((_GOLDEN_BAR_STYLE, _CHANGED_TEXT), (_DEVICES_BAR_STYLE, _OUTDATED_TEXT)):
+            style.configure(name, background=color, troughcolor=_DARK_GRAY, bordercolor=_GRAY, thickness=24)
         for bar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
-            style.configure(bar, background=_GRAY, troughcolor=_BLACK, arrowcolor=_WHITE, bordercolor=_BLACK)
+            style.configure(bar, background=_GRAY, troughcolor=_BLACK, arrowcolor=_WHITE, bordercolor=_BLACK,
+                            gripcount=0, gripsize=0)  # no lines that cut its grip in two (Tk 8.6, Tk 9; Merkliste 232)
             style.map(bar, background=[("active", _LIGHT_GRAY)])
 
     def _leave_room_for_taskbar(self, event=None) -> None:
@@ -3466,7 +5192,7 @@ class ReviewWindow:
                 room = max(0, self.root.winfo_rooty() + self.root.winfo_height() - top)
         if room != self._taskbar_room:
             self._taskbar_room = room
-            self.bottom_row.configure(padding=(8, 8, 8, 8 + room))
+            self.status_row.configure(padding=(0, 0, 0, room))
 
     def _use_dark_title_bar(self, toplevel=None) -> None:
         """Switches the Windows title bar to dark; if it stays light, no harm is done."""
@@ -3484,85 +5210,77 @@ class ReviewWindow:
         self._apply_dark_mode()
         self.bold_font = tkfont.nametofont("TkDefaultFont").copy()
         self.bold_font.configure(weight="bold")
+        self.italic_font = tkfont.nametofont("TkDefaultFont").copy()  # grows with the others (Merkliste 288)
+        self.italic_font.configure(slant="italic")
 
-        self.title_row = ttk.Frame(self.root, style=_HIGHLIGHT_FRAME_STYLE)
-        self.title_row.pack(fill="x")
-        self.title_label = ttk.Label(
-            self.title_row, text=_APP_NAME, style=_HIGHLIGHT_STYLE, font=self.bold_font, padding=8,
-        )
-        self.title_label.pack(side="left", anchor="n")
-        self.folder_label = ttk.Label(
-            self.title_row, textvariable=self.folder, style=_HIGHLIGHT_STYLE, padding=8, justify="right",
-        )
-        self.folder_label.pack(side="right")
-        # A long path wraps next to the title instead of being cut off.
-        self.title_row.bind(
-            "<Configure>",
-            lambda event: self.folder_label.configure(
-                wraplength=max(event.width - self.title_label.winfo_reqwidth() - 16, 1)
-            ),
-        )
+        self.way = _WayBar(self)
+        self.way.pack(fill="x")
 
-        info_row = self.info_row = ttk.Frame(self.root, padding=(8, 8, 8, 8 + self._line_height()))
+        # One field on every page, always on /; its hint stands in it while it is empty.
+        search_row = self.search_row = ttk.Frame(self.root, padding=(8, 8, 8, 0))
+        search_row.pack(fill="x")
+        self.search_entry = ttk.Entry(search_row, textvariable=self.search, width=_FILTER_MIN_CHARS)
+        self.search_entry.pack(fill="x", ipady=4)
+        self.search_hint = tk.Label(self.search_entry, background=_DARK_GRAY, foreground=_LINE_COLOR, anchor="w",
+                                    font="TkDefaultFont", cursor="xterm")
+        self.search_key = tk.Label(self.search_entry, background=_DARK_GRAY, foreground=_LINE_COLOR, text="/",
+                                   font="TkDefaultFont", padx=8)
+        self.search_key.place(relx=1.0, rely=0.5, x=-4, anchor="e")
+        for label in (self.search_hint, self.search_key):
+            label.bind("<Button-1>", lambda _event: self.focus_search())
+        self.filter_bar = _FilterBar(self)
+        self.filter_bar.pack(fill="x")
+
+        # The page of a platform: where one is, and what can be done there. The other pages bring their own.
+        info_row = self.info_row = ttk.Frame(self.root, padding=(16, 8, 16, 8))
         info_row.pack(fill="x")
         info_row.columnconfigure(1, weight=1)
         platform_part = self.platform_part = ttk.Frame(info_row)
         platform_part.grid(row=0, column=0, sticky="w")
-        self.short_keys = ttk.Frame(info_row)
-        self.short_keys.grid(row=0, column=1, sticky="e")
-        info_row.bind("<Configure>", lambda _event: self._place_short_keys())
-        self.platform_label = ttk.Label(platform_part, text=tr("window.platform"), foreground=_KEEP_TEXT,
-                                        font=self.bold_font)
+        self.platform_label = ttk.Label(platform_part, text=tr("overview.title") + " ›", foreground=_KEEP_TEXT,
+                                        font=self.bold_font, cursor="hand2")
+        self.platform_label.bind("<Button-1>", lambda _event: self.go_station(workbench_way.COLLECTION))
         self.info_label = ttk.Label(platform_part, textvariable=self.info, font=self.bold_font)
         self.info_label.pack(side="left")
+        self.shown_count = tk.StringVar(self.root)  # "312 of 1,706 games"
+        ttk.Label(platform_part, textvariable=self.shown_count, foreground=_LINE_COLOR).pack(side="left", padx=(16, 0))
+        list_row = self.list_row = _FlowRow(info_row)
+        list_row.grid(row=0, column=1, sticky="ew")
+        self.keep_button = ttk.Button(list_row, text=_with_key(tr("keys.short.keep"), "k"), command=self.promote_selected)
+        self.discard_button = ttk.Button(list_row, text=_with_key(tr("keys.short.delete"), "x"),
+                                         command=self.demote_selected)
+        self.more_button = _MoreButton(list_row, self.more_entries)
+        self.swap_button = ttk.Button(list_row, text=_with_key(tr("swap.button"), "t"),
+                                      style=_PRIMARY[workbench_way.COLLECTION], command=self.swap_selected)
+        for button in (self.keep_button, self.discard_button, self.more_button, self.swap_button):
+            list_row.add(button)
         # What the platform's gamelist.xml and the media search brought: a gray line of its own below.
         self.gamelist_info = tk.StringVar(self.root)
         self.gamelist_label = ttk.Label(info_row, textvariable=self.gamelist_info, foreground=_LINE_COLOR)
-        self._show_short_keys()
 
-        # The status has a row of its own, so that it does not push out the buttons.
-        bottom = ttk.Frame(self.root, padding=8)
-        bottom.pack(side="bottom", fill="x")
+        # The status, and on the right the folder, in the color of the station.
+        self.status_row = ttk.Frame(self.root, style=_HIGHLIGHT_FRAME_STYLE)
+        self.status_row.pack(side="bottom", fill="x")
         self._taskbar_room = 0
-        # Maximized under a taskbar that hides itself: room below the buttons, or the taskbar covers them.
+        # Maximized under a taskbar that hides itself: room below the status, or the taskbar covers it.
         self.root.bind("<Configure>", self._leave_room_for_taskbar, add="+")
-        self.status_label = ttk.Label(self.root, textvariable=self.status, style=_HIGHLIGHT_STYLE, padding=8)
-        self.status_label.pack(side="bottom", fill="x")
+        self.folder_label = ttk.Label(self.status_row, style=_HIGHLIGHT_STYLE, padding=8)
+        self.folder_label.pack(side="right", anchor="n")
+        for text in (self.folder, self.status):
+            text.trace_add("write", lambda *_args: self._fit_folder_text())
+        self.status_row.bind("<Configure>", lambda _event: self._fit_folder_text())
+        self.status_label = ttk.Label(self.status_row, textvariable=self.status, style=_HIGHLIGHT_STYLE, padding=8)
+        self.status_label.pack(side="left", fill="x", expand=True)
         self.status_label.bind("<Configure>", lambda event: self.status_label.configure(wraplength=event.width - 16))
-        # No Close button: Esc or q close the window (in a platform of a collection: twice).
-        # The golden copy is made in the overview (Golden Copy... or F12), not here.
-        reanalyze = self.reanalyze_button = ttk.Button(bottom, text=tr("window.button.reanalyze"),
-                                                       command=self.reanalyze)
-        reanalyze.pack(side="right", padx=8)
-        # In a platform of a collection the overview chooses the folders: Overview takes Folder's place.
-        folder = self.folder_button = ttk.Button(bottom, text=tr("window.button.folder"), command=self.choose_directory)
-        folder.pack(side="right")
-        self.overview_button = ttk.Button(bottom, text=tr("window.button.overview"), command=self.back_to_overview)
-        self.settings_button = ttk.Button(bottom, text=tr("window.button.settings"), command=self.toggle_settings)
-        if self.config_file is not None:
-            self.settings_button.pack(side="right")
-        self.filter_label = ttk.Label(bottom, text=tr("window.filter"))
-        self.filter_label.pack(side="left", padx=(0, 8))
-        self.search_entry = ttk.Entry(bottom, textvariable=self.search, width=_FILTER_MIN_CHARS)
-        self.search_entry.pack(side="left", fill="x", expand=True)
+        self.status_label.bind("<Configure>", lambda _event: self._fit_bar(), add="+")
+        # The few keys of the page in a line above the status; what does not fit is left out, F1 stays.
+        self.short_keys = ttk.Frame(self.root, padding=(16, 8, 16, 8))
+        self.short_keys.pack(side="bottom", fill="x")
+        self.short_keys.bind("<Configure>", lambda _event: self._fit_short_keys())
+        self._short_keys_shown = None
         self._bind_search_entry()
-        self.bottom_row = bottom
         # Everything that acts on the file list; locked while the settings take its place.
-        self._list_controls = [reanalyze, folder]  # the filter field: _refresh_filter
-
-        # Above the green row, so that it stays the second-to-last row of the window.
-        options = ttk.Frame(self.root, padding=(8, 8, 8, 0))
-        options.pack(side="bottom", fill="x")
-        for value, label in _SCOPES:
-            button = ttk.Radiobutton(
-                options, text=tr(label), value=value, variable=self.scope, command=self._scope_changed,
-            )
-            button.pack(side="left", padx=(0, 16))
-            self._list_controls.append(button)
-        compact = ttk.Checkbutton(options, text=tr("window.compact"), variable=self.compact,
-                                  command=self._compact_changed)
-        compact.pack(side="left", padx=(16, 16))
-        self._list_controls.append(compact)
+        self._list_controls = [self.keep_button, self.discard_button, self.swap_button, self.filter_bar.compact]
 
         middle = self.middle = ttk.Frame(self.root)
         middle.pack(fill="both", expand=True)
@@ -3620,9 +5338,9 @@ class ReviewWindow:
         self.tree.tag_configure("marked", foreground=_MARKED_TEXT)
         self.tree.tag_configure("separator", foreground=_LINE_COLOR)
 
-        # On the window instead of the list, so that the keys also work after clicking a radio button.
+        # On the window instead of the list, so that the keys also work after clicking a button.
         # The keys of the terminal version (2026-11-23): x delete, k keep, Enter execute, s settings,
-        # f folder, r analyze again, c credits, / filter, 1-3 views, q quit; D, P and the Ctrl keys are gone.
+        # f folder, r analyze again, c credits, / search, 1-3 states, l filters, q quit; D, P and the Ctrl keys are gone.
         # Fields where text is typed leave the window's bindtag out, so a letter typed there stays text.
         keys = {
             "x": self.demote_selected, "k": self.promote_selected, "s": self.toggle_settings,
@@ -3631,15 +5349,15 @@ class ReviewWindow:
             "n": self._no_games_key, "g": self._g_key, "o": self._open_golden_folder, "p": self._p_key,
             "e": self._edit_key, "z": self.toggle_compact,
             "j": self._merge_key, "t": self._system_key, "v": self._normalize_key,
-            "b": self._export_key,
+            "b": self._export_key, "l": self.open_filters,
         }
         waiting = set("adhnjitvbrs")  # the overview's keys: they wait for work in the background, with a note
         for key, action in keys.items():
             for variant in (key, key.upper()):
                 self.root.bind(f"<KeyPress-{variant}>", lambda _event, action=action, key=key: None
                                if key in waiting and self._overview_key_waits() else action())
-        for number in range(len(_SCOPES)):
-            self.root.bind(f"<KeyPress-{number + 1}>", lambda _event, number=number: self._choose_scope(number))
+        for key, state in (("1", workbench_filter.MARKED), ("2", workbench_filter.REMOVED), ("3", None)):
+            self.root.bind(f"<KeyPress-{key}>", lambda _event, state=state: self._choose_state(state))
         # Enter: the game view (2026-11-25, formerly i); the cleanup is on F12.
         self.root.bind("<Return>", lambda _event: self._enter_key())
         self.root.bind("<KP_Enter>", lambda _event: self._enter_key())
@@ -3678,8 +5396,11 @@ class ReviewWindow:
         # Without the window's bindtag, typing an "x" or "k" here cannot change a deletion mark.
         entry = self.search_entry
         entry.bindtags((str(entry), entry.winfo_class(), "all"))
-        for text in (self.search, self.platform_search, self.golden_search):
+        for text in (self.search, self.platform_search, self.golden_search, self.games_search, self.devices_search):
             text.trace_add("write", lambda *_args: self._search_changed())
+            text.trace_add("write", lambda *_args: self._show_search_hint())
+        entry.bind("<FocusIn>", lambda _event: self._show_search_hint(True))
+        entry.bind("<FocusOut>", lambda _event: self._show_search_hint(False))
         entry.bind("<Return>", lambda _event: self.leave_search())
         entry.bind("<Tab>", lambda _event: self.leave_search())
         entry.bind("<Shift-Tab>", lambda _event: self.leave_search())
@@ -3687,21 +5408,95 @@ class ReviewWindow:
         entry.bind("<Escape>", lambda _event: self.leave_search(clear=True))
         self.bind_zoom(entry)
 
-    def _choose_scope(self, number: int) -> None:
-        """1, 2 and 3 choose a view, like a click on its option."""
-        if self._list_locked():
+    def _choose_state(self, state: str | None) -> None:
+        """1, 2 and 3 set the state filter of a platform's list: discarded alternatives, not included, all."""
+        if not self._list_locked() and self.filters["list"].state != state:
+            self.set_filter(workbench_filter.STATE, state)
+
+    # The filters ------------------------------------------------------------------------------
+
+    def set_filter(self, kind: str, value) -> None:
+        """A choice in a filter's menu (None: all); on a platform's list "platform" goes to another one."""
+        place = self._filter_place()
+        if place is None or self._golden_busy():
             return
-        value = _SCOPES[number][0]
-        if self.scope.get() != value:
-            self.scope.set(value)
-            self._scope_changed()
+        if kind == workbench_filter.PLATFORM and place in ("list", "games"):
+            self.jump_to(value)
+            return
+        self.filters[place].set(kind, value)
+        self.leave_search()
+
+    def clear_filters(self) -> None:
+        place = self._filter_place()
+        if place is not None and not self._golden_busy():
+            self.filters[place].clear()
+            self.leave_search()
+
+    def filter_choices(self, kind: str) -> list[tuple]:
+        """(value, text) of a filter's menu on this page."""
+        place = self._filter_place()
+        if place == "overview":
+            panel = self.overview_panel
+            facts = panel.games.facts() if kind in (workbench_filter.GENRE, workbench_filter.YEAR) else ()
+            rows = panel.rows.values()
+            platforms = workbench_search.makers(row for row in rows if not row.merged_into and not row.parent)
+        elif place == "golden":
+            rows = self.golden_panel.rows.values()
+            facts, platforms = workbench_search.golden_facts(rows), workbench_search.makers(rows)
+        elif place in ("games", "device"):
+            from workbench_games_page import facts_of
+
+            games = self.info_panel.games.values()
+            facts, platforms = [facts_of(game) for game in games], ()
+            if place == "device":
+                platforms = sorted({game.folder for game in games}, key=str.casefold)
+        else:
+            facts, platforms = self.list_filter.facts(), ()
+        return workbench_filter.choices(kind, place or "list", facts, platforms)
+
+    def other_platforms(self) -> list[tuple[str, list]]:
+        """For the platform filter of a list: the scanned platforms with games by manufacturer; empty where the
+        folder was opened without its overview. On a golden copy's page its folders."""
+        if self._filter_place() == "games":
+            from workbench_platforms import group_rows
+
+            rows = self.golden_panel.rows.values() if self.golden_panel is not None else ()
+            return group_rows([row for row in rows if row.games], by_year=True)
+        if self._overview_rows is None or self._overview_rows[0] != self.collection_root:
+            return []
+        return workbench_search.other_platforms(self._overview_rows[1])
+
+    def jump_to(self, folder: str) -> None:
+        """Another platform's list without the way through the overview; from a golden copy's page the games of
+        another of its folders."""
+        from workbench_db import folder_path, refresh_rows
+
+        if self._filter_place() == "games":
+            row = self.golden_panel.rows[folder]
+            if row.platform != self.info_panel.platform:
+                self.close_info()
+                self.golden_panel._highlight(folder)
+                self.open_golden_view(row.platform, row.state)
+            return
+        left, root = self.directory, self.collection_root
+        if left is None or left == folder_path(root, folder):
+            return
+        config = self.config_loader()
+        rows = self._overview_rows[1]  # what k and x changed on the platform left behind
+        self._overview_rows = (root, self._wait_for(lambda: refresh_rows(root, config, rows, left)))
+        self.open_platform(folder)
+
+    def open_filters(self) -> None:
+        """l: all filters in one menu."""
+        if self._filter_place() not in (None, "devices") and not self._golden_busy() and self._busy is None:
+            self.filter_bar.open_all()
 
     def _quit_key(self) -> None:
         """q goes one step back like Esc, but not while the settings, the folder choice or a question is open."""
         if self.edit_panel is not None or (self._golden_busy() and not self._questions):
             return  # q in the form is a letter; outside the fields it does not throw the form away
         if self.info_panel is not None and not self._questions:
-            self.close_info()
+            self.leave_info()
         elif not self._list_locked() or self._overview_keys_work():
             self._on_escape()
 
@@ -3712,17 +5507,21 @@ class ReviewWindow:
                 and not self._questions and self._busy is None)
 
     def _g_key(self) -> None:
-        """g: in the overview the golden copy (and back); in a platform the gamelist report."""
+        """g: the golden copy, also from a platform and its games (Merkliste 259); in the golden copy one step back."""
         if self.edit_panel is not None or self._golden_busy():
             return  # the form of a game: Esc or Cancel leave it
         if self.info_panel is not None and self.info_panel.kind in ("golden", "golden_game"):
-            self.close_info()  # back to the games, or to the golden copy's rows
+            self.leave_info()  # back to the games, or to the golden copy's rows
+        elif self.golden_panel is not None and self.golden_panel.devices:
+            if self._golden_page_free():
+                self.show_devices(False)
         elif self.golden_panel is not None:
             self.close_golden()
         elif self._overview_keys_work():
             self.open_golden()
-        else:
-            self.toggle_report()
+        elif self.review is not None and self.keys_panel is None \
+                and (self.info_panel is not None or not self._list_locked()):
+            self.go_station(workbench_way.GOLDEN)
 
     def _view_golden(self) -> None:
         """The button "Golden copy (g)" in the overview: as g."""
@@ -3731,15 +5530,16 @@ class ReviewWindow:
 
     def open_golden(self) -> None:
         """The golden copy in place of the overview: one row per folder, with where it came from, its game files,
-        size, media, gamelist.xml and state; above it the profile chosen."""
+        size, media, gamelist.xml and state."""
         from workbench_golden import golden_folder, golden_overview
-        from workbench_profiles import load_profiles
 
         panel = self.overview_panel
         states = {folder: row.golden for folder, row in panel.rows.items() if getattr(row, "golden", None)}
         root = self.collection_root
-        rows, profiles = self._wait_for(lambda: (golden_overview(root, states), load_profiles(root)))
-        golden = self.golden_panel = GoldenPanel(self, rows, golden_folder(root), profiles)
+        rows = self._wait_for(lambda: golden_overview(root, states))
+        self.golden_search.set("")  # the page opens with everything it has
+        self.filters["golden"].clear()
+        golden = self.golden_panel = GoldenPanel(self, rows, golden_folder(root))
         panel.frame.pack_forget()  # comes back when the golden copy closes
         golden.frame.pack(fill="both", expand=True)
         self._golden_bars(True)
@@ -3750,40 +5550,145 @@ class ReviewWindow:
         golden.tree.focus_set()
 
     def _golden_bars(self, golden: bool) -> None:
-        """The title and status bar: yellow on the golden copy's page, green elsewhere."""
-        label, frame = (_GOLDEN_STYLE, _GOLDEN_FRAME_STYLE) if golden else (_HIGHLIGHT_STYLE, _HIGHLIGHT_FRAME_STYLE)
-        self.title_row.configure(style=frame)
-        for widget in (self.title_label, self.folder_label, self.status_label):
+        """The status bar in the color of the station: yellow on the golden copy's page, blue for the devices, green
+        elsewhere."""
+        if not golden:
+            label, frame, bar = _HIGHLIGHT_STYLE, _HIGHLIGHT_FRAME_STYLE, "Horizontal.TProgressbar"
+        elif self.golden_panel is not None and self.golden_panel.devices:
+            label, frame, bar = _DEVICES_STYLE, _DEVICES_FRAME_STYLE, _DEVICES_BAR_STYLE
+        else:
+            label, frame, bar = _GOLDEN_STYLE, _GOLDEN_FRAME_STYLE, _GOLDEN_BAR_STYLE
+        self.status_row.configure(style=frame)
+        for widget in (self.folder_label, self.status_label):
             widget.configure(style=label)
-        # the bar at the bottom as well: yellow on the golden copy's page (Merkliste 39)
-        self.bottom_progress.configure(style=_GOLDEN_BAR_STYLE if golden else "Horizontal.TProgressbar")
+        self.bottom_progress.configure(style=bar)  # (Merkliste 39)
 
-    def choose_profile(self, index: int | None) -> None:
-        """The profile at index of the page's list (None: the whole golden copy): the rows show what it takes."""
-        from workbench_export import backend_label
-        from workbench_profiles import select
+    # The way: Collection, Golden Copy, Devices -------------------------------------------------
+
+    def station(self) -> str:
+        if self.golden_panel is None:
+            return workbench_way.COLLECTION
+        return workbench_way.DEVICES if self.golden_panel.devices else workbench_way.GOLDEN
+
+    def _way_open(self) -> bool:
+        """Whether a click may lead away: not from a form or a question, and not while something runs."""
+        return (self.collection_root is not None and self._busy is None and self._batch is None and not self._waiting
+                and not self._questions and self.settings_panel is None and self.folder_panel is None
+                and self.edit_panel is None and self.profile_form is None and self._analysis is None)
+
+    def _refresh_way(self) -> None:
+        rows = None
+        if self.overview_panel is not None:
+            rows = self.overview_panel.rows.values()
+        elif self._overview_rows is not None and self._overview_rows[0] == self.collection_root:
+            rows = self._overview_rows[1]
+        self.way.show(self.station(), workbench_way.details(rows, self._way_facts, self.device_watch().outdated()
+                                                            if self.collection_root is not None else 0), self._way_open())
+
+    def go_station(self, station: str) -> None:
+        """A click on a station: whatever lies on top closes, then its page opens."""
+        if not self._way_open():
+            return
+        self.close_keys()
+        while self.info_panel is not None:
+            self.close_info()
+        if station == workbench_way.COLLECTION:
+            if self.golden_panel is not None:
+                self.close_golden()
+            elif self.overview_panel is None:
+                self.back_to_overview()
+            return
+        if self.overview_panel is None:
+            self.back_to_overview()
+        if self.golden_panel is None:
+            self._view_golden()
+        self.show_devices(station == workbench_way.DEVICES)
+
+    def show_devices(self, devices: bool) -> None:
+        """The page Devices in place of the golden copy's, or the other way round."""
+        from workbench_profiles import load_profiles
 
         panel = self.golden_panel
-        if panel is None:
+        if panel is None or panel.devices == devices:
             return
-        panel.profile = panel.profiles[index] if index is not None and index < len(panel.profiles) else None
-        profile, root = panel.profile, self.collection_root
-        selection = None
-        panel.fill_choice()  # the chosen profile shows at once, not only when its games are chosen (Merkliste 78)
-        if profile is not None:  # reads every gamelist.xml of the golden copy: a red line says so (Merkliste 28)
-            selection = self._wait_with_banner(
-                tr("profile.working", name=profile.name, target=backend_label(profile.backend)),
-                lambda report: select(root, profile, progress=report), counted=True)
-        panel.show(selection)
-        panel.tree.focus_set()
+        rows = list(panel.rows.values())
+        self.devices_search.set("")
+        self.golden_search.set("")
+        self.filters["golden"].clear()
+        self.status.set("")
+        panel.frame.destroy()
+        if devices:
+            self.golden_panel = DevicesPanel(self, rows, panel.golden, load_profiles(self.collection_root))
+            self.golden_panel.show()  # its status line needs the page in place
+        else:
+            self.golden_panel = GoldenPanel(self, rows, panel.golden)
+        self.golden_panel.frame.pack(fill="both", expand=True)
+        self._way_facts = workbench_way.way_facts(self.collection_root)
+        self._golden_bars(True)
+        self._refresh_locks()
+        self.golden_panel.tree.focus_set()
+
+    def device_watch(self):
+        """What is known about the devices of this collection; it stays while other pages are shown."""
+        from workbench_devices import Watch
+
+        if self._watch is None or self._watch.root != self.collection_root:
+            if self._watch is not None:
+                self._watch.cancel()
+            self._watch = Watch(self.collection_root)
+        return self._watch
+
+    def common_entries(self) -> list:
+        """What stands at the end of More on several pages."""
+        quiet = self._busy is None and self._batch is None
+        entries = [None, (tr("window.button.folder"), "f", self.choose_directory, quiet)] \
+            if self.collection_root is None or self.overview_panel is not None else [None]
+        if self.config_file is not None:
+            entries.append((tr("window.button.settings"), "s", self.toggle_settings, quiet))
+        return [*entries, (tr("keys.short.all"), "F1", self.toggle_keys, True)]
+
+    def more_entries(self) -> list:
+        """More on the page of a platform."""
+        there = self.review is not None and not self._list_locked()
+        return [(tr("keys.short.cleanup_all"), "F12", self.confirm_delete, there and self._busy is None), None,
+                (tr("keys.short.game_info"), "Enter", self._enter_key, there),
+                (tr("way.report"), "", self.toggle_report, there and self._in_collection()),
+                (tr("window.button.reanalyze"), "r", self.reanalyze, there), *self.common_entries()]
+
+    def _refresh_frame(self) -> None:
+        """What belongs to a platform's files alone is only there with them: the row above them and the views."""
+        on_list = (self.settings_panel is None and self.folder_panel is None and self.overview_panel is None
+                   and self.keys_panel is None and self.info_panel is None and self.edit_panel is None)
+        if on_list and not self.info_row.winfo_manager():
+            self.info_row.pack(fill="x", before=self.middle)
+        elif not on_list:
+            self.info_row.pack_forget()
+        self._show_short_keys()
+        self._refresh_way()
+
+    def _fit_folder_text(self) -> None:
+        """The folder at the right of the status row; a long one loses its beginning, not the status its room."""
+        font = tkfont.nametofont("TkDefaultFont")
+        text = self.folder.get()
+        room = max(self.status_row.winfo_width() - font.measure(self.status.get()) - 48
+                   - (self._BAR_ROOM + 28 if self._bar_on else 0), 0 if self._bar_on else 120)
+        if font.measure(text) > room and (self.directory is None or room < 120):
+            text = ""  # "no folder chosen yet" is no path: its end alone says nothing (Merkliste 211)
+        while len(text) > 4 and font.measure(text) > room:
+            text = "…" + text[2:]
+        if self.folder_label.cget("text") != text:
+            self.folder_label.configure(text=text)
+        self._fit_bar()
 
     def _p_key(self) -> None:
-        """p on the golden copy's page: the next profile (after the last one the whole golden copy again)."""
-        panel = self.golden_panel
-        if panel is None or self.info_panel is not None or self.profile_form is not None or self._busy:
+        """p: the next device; on the golden copy's page to the devices."""
+        self.show_in_list()  # in the view of a game found, p means this
+        if not self._golden_page_free():
             return
-        index = panel.profiles.index(panel.profile) + 1 if panel.profile in panel.profiles else 0
-        self.choose_profile(index if index < len(panel.profiles) else None)
+        if self.golden_panel.devices:
+            self.golden_panel.step()
+        else:
+            self.show_devices(True)
 
     def _golden_page_free(self) -> bool:
         return (self.golden_panel is not None and self.info_panel is None and self.profile_form is None
@@ -3791,11 +5696,13 @@ class ReviewWindow:
 
     def new_profile(self) -> None:
         if self._golden_page_free():
+            self.show_devices(True)
             self._open_profile_form(None)
 
     def edit_profile(self) -> None:
         if not self._golden_page_free():
             return
+        self.show_devices(True)
         if self.golden_panel.profile is None:
             self.status.set(tr("profile.none_chosen"))
             return
@@ -3839,7 +5746,7 @@ class ReviewWindow:
         self._refresh_locks()
 
     def save_profile(self) -> None:
-        """Save in the profile's form: stored, and the page shows what it takes."""
+        """Save in the profile's form: stored, and the page shows what goes along."""
         from workbench_profiles import load_profiles, save_profile
 
         form = self.profile_form
@@ -3853,9 +5760,11 @@ class ReviewWindow:
             return
         self.close_profile_form()
         panel = self.golden_panel
-        panel.profiles = load_profiles(self.collection_root)
-        names = [item.name for item in panel.profiles]
-        self.choose_profile(names.index(profile.name) if profile.name in names else None)
+        self.devices_search.set("")
+        panel.set_profiles(load_profiles(self.collection_root), profile.name)
+        self._way_facts = ((self._way_facts or (1, 0))[0], len(panel.profiles))
+        panel.check(profile.name)
+        self._refresh_way()  # the number of profiles on top (Merkliste 245)
         self.status.set(tr("profile.saved", name=profile.name))
 
     def delete_profile(self) -> None:
@@ -3864,6 +5773,8 @@ class ReviewWindow:
         if not self._golden_page_free():
             return
         panel = self.golden_panel
+        if not panel.devices:
+            return
         if panel.profile is None:
             self.status.set(tr("profile.none_chosen"))
             return
@@ -3872,30 +5783,35 @@ class ReviewWindow:
                                    parent=self.root):
             return
         delete_profile(self.collection_root, name)
-        panel.profiles = load_profiles(self.collection_root)
-        self.choose_profile(None)
+        panel.set_profiles(load_profiles(self.collection_root))
+        self._way_facts = ((self._way_facts or (1, 0))[0], len(panel.profiles))
+        panel.check("")
+        self._refresh_way()
         self.status.set(tr("profile.deleted", name=name))
 
     def export_profile(self) -> None:
-        """b or Export... on the golden copy's page: the profile chosen into Targets/<device>/<profile>; with the
-        whole golden copy the device is asked."""
+        """b: the golden copy to the device chosen; on the golden copy's page it leads to the devices, and without
+        one to the form that makes it (Merkliste 217)."""
+        from workbench_devices import place_text
         from workbench_golden import golden_built, golden_folder
-        from workbench_platforms import BACKENDS
 
         if not self._golden_page_free():
             return
         if not golden_built(self.collection_root):
             self.status.set(tr("export.no_golden", golden=golden_folder(self.collection_root)))
             return
-        profile = self.golden_panel.profile
-        if profile is not None:
-            self.export_to(profile.backend, profile=profile)
+        if not self.golden_panel.devices or not self.golden_panel.profiles:
+            self.show_devices(True)
+            if not self.golden_panel.profiles:
+                self.new_profile()
             return
-        backend = self.ask("question", tr("export.title"), tr("export.choose_backend"),
-                           (*((f"export.backend.{name}", name) for name in BACKENDS), ("settings.cancel", None)),
-                           BACKENDS[0])
-        if backend is not None:
-            self.export_to(backend)
+        profile, device = self.golden_panel.profile, self.golden_panel.device
+        if profile is None:
+            return
+        if device is not None and device.online is False:
+            self.status.set(tr("devices.offline_export", name=profile.name, place=place_text(device)))
+            return
+        self.export_to(profile.backend, profile=profile)
 
     def open_screenscraper(self, note: str | None = None) -> bool:
         """ScreenScraper... in the settings, and before the first run; True if it was saved."""
@@ -3925,8 +5841,9 @@ class ReviewWindow:
         self._refresh_locks()
         return saved
 
-    def _screenscraper_logins(self):
-        """(the program's login, the user's); asks for the account if there is none. None: it cannot be asked."""
+    def _screenscraper_logins(self, refused: str | None = None):
+        """(the program's login, the user's); asks for the account if there is none, or with refused (what
+        ScreenScraper said about the one stored, Merkliste 246). None: it cannot be asked."""
         from workbench_scrape_run import developer_login, load_account
 
         developer = developer_login()
@@ -3934,8 +5851,9 @@ class ReviewWindow:
             self.ask("info", "ScreenScraper", tr("scrape.no_access"), (("dialog.ok", True),), True)
             return None
         account = load_account(self.settings_path)
-        if account is None and self.open_screenscraper(tr("scrape.no_account")):
-            account = load_account(self.settings_path)
+        if account is None or refused:
+            saved = self.open_screenscraper(refused or tr("scrape.no_account"))
+            account = load_account(self.settings_path) if saved else None
         return (developer, account) if account is not None else None
 
     def search_game(self) -> None:
@@ -3977,13 +5895,16 @@ class ReviewWindow:
         panel = ScreenScraperSearch(self, Client(*logins, stop=stop), one, stop)
         self.root.after_idle(panel.search)
         if not self._on_top(panel):
+            if panel.refused and self._screenscraper_logins(panel.refused) is not None:
+                self.search_game()  # with the account as it is now
+                return
             view.text.focus_set()
             return
         gift = panel.gift
         if view.kind == "golden_game":  # its gamelist.xml gets it at the next F12, the page shows it at once, as with e
-            view.game.info.update(gift.values)
-            for category, path in gift.media.items():
-                view.game.media.setdefault(category, []).append(Path(path).as_posix())
+            from workbench_golden import take_gift
+
+            take_gift(view.game, gift)
             page = view.back
             view.frame.destroy()
             self.info_panel = page
@@ -4027,9 +5948,6 @@ class ReviewWindow:
     def scrape(self) -> None:
         """Scrape... on the golden copy's page (Merkliste 163): what the kept games lack comes from ScreenScraper,
         after a question that names the games and the requests; during the run the button stops it."""
-        from workbench_scrape_run import load_choice, prepare_run, run_scrape
-        from workbench_screenscraper import Client
-
         if self.scrape_stop is not None:
             self.scrape_stop.set()
             self.golden_panel.show_scraping(True)
@@ -4037,16 +5955,22 @@ class ReviewWindow:
             return
         if not self._golden_page_free():
             return
-        title, root, okay = "ScreenScraper", self.collection_root, (("dialog.ok", True),)
         logins = self._screenscraper_logins()
         if logins is None:
             return
         row = self.golden_panel.selected()
         one = [(tr("scrape.only", folder=row.name), row.name)] if row is not None else []
-        only = self.ask("question", title, tr("scrape.scope"),
+        only = self.ask("question", "ScreenScraper", tr("scrape.scope"),
                         [*one, ("scrape.all", ""), ("settings.cancel", None)], row.name if row is not None else "")
-        if only is None:
-            return
+        if only is not None:
+            self._scrape(logins, only)
+
+    def _scrape(self, logins, only: str) -> None:
+        """The folder only, or all of them (""), with this account."""
+        from workbench_scrape_run import error_text, load_choice, prepare_run, run_scrape
+        from workbench_screenscraper import LOGIN, Client
+
+        title, root, okay = "ScreenScraper", self.collection_root, (("dialog.ok", True),)
         try:
             config = self.config_loader()
         except (OSError, ValueError) as error:
@@ -4060,7 +5984,11 @@ class ReviewWindow:
             self.scrape_stop = None
             self.golden_panel.show_scraping(False)
             self.status.set("")
-            if error is not None:
+            if error is not None and error == error_text(LOGIN):  # ask for the account, then go on (Merkliste 246)
+                again = self._screenscraper_logins(error)
+                if again is not None:
+                    self._scrape(again, only)
+            elif error is not None:
                 self.ask("error", title, error, okay, True)
             elif plan is None or stop.is_set():
                 return
@@ -4123,7 +6051,7 @@ class ReviewWindow:
             now = overview_panel.rows.get(row.platform)
             if now is not None and row.state != "scraped":
                 row.state = now.golden
-        golden.show(golden.selection)
+        golden.show()
         if self.info_panel is None:
             golden.tree.focus_set()
 
@@ -4139,20 +6067,49 @@ class ReviewWindow:
             self._refresh_locks()
             self.overview_panel.tree.focus_set()
 
-    def open_golden_view(self, platform: str, state: str | None = None) -> None:
+    def open_golden_view(self, platform: str, state: str | None = None, at=None) -> None:
         """Enter on a row of the golden copy: its folder's fields and its games in columns that sort; g or Esc lead
-        back to the rows."""
-        from workbench_golden import golden_folder, golden_page
+        back to the rows. at: the game of the search the list opens at."""
+        from workbench_golden import golden_page
 
-        selection = self.golden_panel.selection if self.golden_panel is not None else None
         root = self.collection_root
-        page = self._wait_for(lambda: golden_page(root, platform, state, selection))
-        panel = self.info_panel = GoldenGamesPanel(self, page, golden_folder(root))
+        self._open_games(self._wait_for(lambda: golden_page(root, platform, state)),
+                         f"{at.folder}/{at.file}" if at is not None else None)
+
+    def open_device_games(self, profile, device, at: str | None = None) -> None:
+        """Enter on a device: all its games, with what goes along and why the others do not."""
+        from workbench_devices import device_page
+        from workbench_export import backend_label
+
+        root = self.collection_root
+        try:
+            page = self._wait_with_banner(
+                tr("profile.working", name=profile.name, target=backend_label(profile.backend)),
+                lambda report: device_page(root, profile, device, report), counted=True)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("profile.label").rstrip(" :"), str(error), parent=self.root)
+            return
+        self._open_games(page, at)
+
+    def _open_games(self, page, at: str | None) -> None:
+        """The page with these games; at: the one of the search it opens at, with its view on top."""
+        from workbench_golden import golden_folder
+
+        if self.games_search.get():  # the page opens with everything it has
+            self.games_search.set("")
+        self.filters["device" if page.device else "games"].clear()
+        panel = self.info_panel = GoldenGamesPanel(self, page, golden_folder(self.collection_root))
         if self.golden_panel is not None:
             self.golden_panel.frame.pack_forget()
         panel.frame.pack(fill="both", expand=True)
         self._refresh_locks()
-        panel.tree.focus_set()
+        panel.focus_list()
+        if page.device:
+            panel.show_going()
+        if at is not None and panel.tree.exists(at):
+            panel.highlight(at)
+            panel.from_hit = True
+            panel.open()
 
     def open_golden_game(self, game) -> None:
         """Enter on a game of the golden copy's page: its file, where it came from, what its gamelist.xml says and
@@ -4160,7 +6117,8 @@ class ReviewWindow:
         page = self.info_panel
         if page is None or page.kind != "golden":
             return
-        info = self.info_panel = GamePanel(self, "golden_game", self._golden_view(page, game), page.folder)
+        page.look_at(game)
+        info = self.info_panel = GamePanel(self, "golden_game", self._golden_view(page, game), page.folder, page.from_hit)
         info.back, info.game = page, game
         info.show(info.view)  # the button names what it does with this game
         page.frame.pack_forget()
@@ -4198,12 +6156,97 @@ class ReviewWindow:
                 hand_over({})
 
         def found(versions) -> None:
+            if page.versions:
+                return  # t read them meanwhile, and may have changed one
             page.versions = versions
             view = self.info_panel
             if versions and view is not None and view.kind == "golden_game" and view.back is page:
                 view.show(self._golden_view(page, view.game))
 
         self._aside(work, found)
+
+    # Another version of a game of the golden copy (P6, step 4) ------------------------------------
+
+    def other_version(self) -> None:
+        """t and the button, on the games' page and in a game's view: a menu with the files the collection has of
+        this game; the one chosen comes at the next F12."""
+        view = self.info_panel
+        if view is None or view.kind not in ("golden", "golden_game") or self._questions or self._busy is not None:
+            return
+        menu = self.version_menu()
+        if menu is None:
+            return
+        button = view.version_button
+        try:
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def version_menu(self) -> tk.Menu | None:
+        """Its entries; None (and the reason in the status row) where there is nothing to choose."""
+        from workbench_games_page import game_versions
+        from workbench_gameview import versions_by_file
+
+        view = self.info_panel
+        page = view.back if view.kind == "golden_game" else view
+        games = [view.game] if view.kind == "golden_game" else page.selected_games()
+        if len(games) != 1:
+            self.status.set(tr("version.one"))
+            return None
+        game, root = games[0], self.collection_root
+        page.look_at(game)
+        if not page.versions and page.platform is not None:
+            try:
+                config = self.config_loader()
+                page.versions = self._wait_with_banner(tr("version.reading"),
+                                                       lambda: versions_by_file(root, page.platform, config))
+            except (OSError, ValueError) as error:
+                self.status.set(str(error))
+                return None
+            self.status.set("")
+        versions, problem = game_versions(root, game, page.versions)
+        if problem is not None:
+            self.status.set(tr(f"version.{problem}", name=game.name))
+            return None
+        if getattr(self, "_version_menu", None) is not None:
+            self._version_menu.destroy()
+        menu = self._version_menu = _dark_menu(self.root)
+        menu.add_command(label=tr("version.title", name=game.name), state="disabled")
+        menu.add_separator()
+        kept = self._version_kept = tk.IntVar(self.root, next(
+            (number for number, version in enumerate(versions) if version.kept), -1))
+        for number, version in enumerate(versions):
+            menu.add_radiobutton(label=version.name, accelerator=version.size, variable=kept, value=number,
+                                 command=lambda version=version: self.take_version(page, game, version))
+        return menu
+
+    def take_version(self, page, game, version) -> None:
+        from workbench_games_page import choose_version
+
+        try:
+            config = self.config_loader()
+            changed = choose_version(self.collection_root, game, page.versions, version, config)
+        except (OSError, ValueError) as error:
+            self.status.set(str(error))
+            return
+        if changed:
+            self._refresh_golden_states(config, {page.platform})
+            page.show()
+            page.summary.configure(text=page.summary_text())
+            view = self.info_panel
+            if view is not None and view.kind == "golden_game":
+                view.show(self._golden_view(page, game))
+        self.status.set(tr("version.done", file=version.name, name=game.name) if changed and game.leaving
+                        else tr("version.back", name=game.name))
+
+    def show_games_view(self, view: str | None = None) -> None:
+        """The buttons beside the filters and z: the games of the golden copy as pictures or as a list."""
+        if not self._golden_games_page():
+            return
+        page = self.info_panel
+        page.show_view(view or ("list" if page.view == PICTURES else PICTURES))
+        self._refresh_filter()
+        page.focus_list()
 
     def _aside(self, work, take) -> None:
         """Runs work(hand_over) in a thread while the window goes on as usual; take gets in the main thread what
@@ -4229,8 +6272,8 @@ class ReviewWindow:
         """(the games of the page or list behind the game's view, the place of the one shown)."""
         page = getattr(self.info_panel, "back", None)
         if page is not None:
-            chosen = page.tree.selection()
-            return page.order, page.order.index(chosen[0]) if chosen and chosen[0] in page.order else -1
+            chosen = page.cursor()
+            return page.order, page.order.index(chosen) if chosen in page.order else -1
         games = [row for row in self.tree.get_children() if not self._is_separator(row)]
         row = self.tree.focus()
         while row and self.tree.parent(row):
@@ -4256,9 +6299,7 @@ class ReviewWindow:
         self.status.set("")
         if panel.kind == "golden_game":
             page, item = panel.back, games[at + step]
-            page.tree.selection_set(item)
-            page.tree.focus(item)
-            page.tree.see(item)
+            page.choose(item)
             panel.game = page.games[item]
             panel.show(self._golden_view(page, panel.game))
         else:
@@ -4286,8 +6327,16 @@ class ReviewWindow:
         if info is not None and info.kind in ("golden", "golden_game", "game"):
             folder = info.folder
         elif self.golden_panel is not None and info is None:
-            row = self.golden_panel.selected()
-            folder = self.golden_panel.golden / row.name if row is not None else self.golden_panel.golden
+            if self.golden_panel.devices:
+                device = self.golden_panel.device
+                if device is None or not device.online:
+                    return
+                folder = Path(device.target)
+                while not folder.is_dir() and folder.parent != folder:  # nothing exported there yet
+                    folder = folder.parent
+            else:
+                row = self.golden_panel.selected()
+                folder = self.golden_panel.golden / row.name if row is not None else self.golden_panel.golden
         else:
             return
         if folder is None:
@@ -4299,25 +6348,49 @@ class ReviewWindow:
     # The keys ---------------------------------------------------------------------------------
 
     def _show_short_keys(self) -> None:
-        """The few keys of the current view, right of "Platform: nes"; F1 or ? shows all."""
-        from workbench_keys import LIST, OVERVIEW, short_keys
+        """The few keys of the page, above the status; F1 or ? shows all."""
+        from workbench_keys import DEVICES, GAME, GAMES, GAMES_PROFILE, GOLDEN, LIST, OVERVIEW, short_keys
 
+        if self._filter_place() in ("games", "device"):
+            context = GAMES if self.info_panel.page.selection is None else GAMES_PROFILE
+        elif self.info_panel is not None or self.edit_panel is not None or self.profile_form is not None \
+                or self.settings_panel is not None or self.folder_panel is not None or self.keys_panel is not None:
+            context = GAME  # these pages name their own keys
+        elif self.golden_panel is not None:
+            context = DEVICES if self.golden_panel.devices else GOLDEN
+        else:
+            context = OVERVIEW if self.overview_panel is not None else LIST
+        if context == self._short_keys_shown:
+            return
+        self._short_keys_shown = context
         for child in self.short_keys.winfo_children():
             child.destroy()
-        context = OVERVIEW if self.overview_panel is not None else LIST
-        for index, (key, text) in enumerate(short_keys(context)):
-            ttk.Label(self.short_keys, text=key, font=self.bold_font, foreground=_KEEP_TEXT).pack(
-                side="left", padx=(0 if index == 0 else 24, 6))
-            ttk.Label(self.short_keys, text=text).pack(side="left")
-        self.root.after_idle(self._place_short_keys)
+        for key, text in short_keys(context):
+            part = ttk.Frame(self.short_keys)
+            ttk.Label(part, text=key, font=self.bold_font, foreground=_KEEP_TEXT).pack(side="left", padx=(0, 6))
+            ttk.Label(part, text=text, foreground="#bbbbbb").pack(side="left")
+        self._fit_short_keys()
 
-    def _place_short_keys(self) -> None:
-        """Beside "Platform: nes" if both fit, else in a line of their own below it."""
-        width = self.info_row.winfo_width() - 16
-        needed = self.platform_part.winfo_reqwidth() + 24 + self.short_keys.winfo_reqwidth()
-        place = (0, 1) if needed <= width else (1, 0)
-        if (int(self.short_keys.grid_info().get("row", -1)), int(self.short_keys.grid_info().get("column", -1))) != place:
-            self.short_keys.grid(row=place[0], column=place[1], columnspan=2 if place[1] == 0 else 1, sticky="e")
+    def _fit_short_keys(self) -> None:
+        """As many keys as fit in one line; the help (F1), always the last one, stays in any case."""
+        parts = self.short_keys.winfo_children()
+        if not parts:
+            return
+        self.short_keys.update_idletasks()
+        room = self.short_keys.winfo_width() - 32
+        if room <= 0:
+            room = sum(part.winfo_reqwidth() + 24 for part in parts)
+        used = parts[-1].winfo_reqwidth() + 24
+        shown = []
+        for part in parts[:-1]:
+            used += part.winfo_reqwidth() + 24
+            if used > room:
+                break
+            shown.append(part)
+        for part in parts:
+            part.pack_forget()
+        for part in [*shown, parts[-1]]:
+            part.pack(side="left", padx=(0, 24))
 
     def toggle_keys(self) -> str:
         """F1 and ? show all keys of the current view in place of the list, and a second time close them."""
@@ -4329,11 +6402,12 @@ class ReviewWindow:
         return "break"
 
     def open_keys(self) -> None:
-        from workbench_keys import GAME, LIST, OVERVIEW
+        from workbench_keys import GAME, GAMES, LIST, OVERVIEW
 
         if self.keys_panel is not None:
             return
-        context = OVERVIEW if self.overview_panel is not None else GAME if self.info_panel is not None else LIST
+        context = GAMES if self._golden_games_page() else OVERVIEW if self.overview_panel is not None else \
+            GAME if self.info_panel is not None else LIST
         panel = self.keys_panel = KeysPanel(self, context)
         if self.info_panel is not None:  # over the game view or the report, which come back afterwards
             self.info_panel.frame.pack_forget()
@@ -4505,7 +6579,7 @@ class ReviewWindow:
             panel.show()
         panel.frame.pack(fill="both", expand=True)
         self._refresh_locks()
-        panel.tree.focus_set()
+        panel.focus_list()
 
     def close_edit(self, reopen: bool = True) -> None:
         """Back to the game view, without saving."""
@@ -4558,13 +6632,13 @@ class ReviewWindow:
             return
         if self.info_panel is not None:
             if self.info_panel.kind == kind:
-                self.close_info()
+                self.leave_info()
             return
         if self.review is not None and not self._list_locked():
             self.open_info(kind)
 
     def open_info(self, kind: str) -> None:
-        """i: everything known about the highlighted game; g: the platform's gamelist report."""
+        """Everything known about the highlighted game, or the platform's gamelist report."""
         from workbench_db import gamelist_report
         from workbench_view import report_blocks
 
@@ -4576,7 +6650,8 @@ class ReviewWindow:
             if highlighted is None:
                 self.status.set(tr("game.no_selection"))
                 return
-            panel = self.info_panel = GamePanel(self, kind, self._list_view(highlighted), highlighted[1].path.parent)
+            panel = self.info_panel = GamePanel(self, kind, self._list_view(highlighted), highlighted[1].path.parent,
+                                                self._from_hit)
             self._show_panel(panel.frame)
             self._show_place(panel)
             panel.text.focus_set()
@@ -4585,6 +6660,30 @@ class ReviewWindow:
         panel = self.info_panel = InfoPanel(self, kind, tr("report.title", platform=self.directory.name), "",
                                             report_blocks(report))
         self._show_panel(panel.frame)
+
+    def leave_info(self) -> None:
+        """Esc, q or g: one step back; from a game the search found straight to the search, not to the list below."""
+        panel = self.info_panel
+        found = panel is not None and (panel.back.from_hit if panel.kind == "golden_game"
+                                       else panel.kind == "game" and self._from_hit)
+        self.close_info()
+        if found and panel.kind == "golden_game":
+            self.close_info()  # its folder's games as well
+        elif found:
+            self.back_to_overview()
+
+    def show_in_list(self) -> None:
+        """p in the view of a game the search found: its platform's list, or its folder's games, at this game."""
+        panel = self.info_panel
+        if panel is None or self._questions or self.edit_panel is not None or self.keys_panel is not None:
+            return
+        if panel.kind == "golden_game" and panel.back.from_hit:
+            panel.back.from_hit = False
+        elif panel.kind == "game" and self._from_hit:
+            self._from_hit = False
+        else:
+            return
+        self.close_info()
 
     def close_info(self) -> None:
         if self.info_panel is None:
@@ -4597,14 +6696,16 @@ class ReviewWindow:
         if back is not None:  # a game of the golden copy: back to its platform's games
             back.frame.pack(fill="both", expand=True)
             self._refresh_locks()
-            back.tree.focus_set()
+            back.focus_list()
             return
         if golden and self.golden_panel is not None:  # back to the golden copy's rows it lay on
             self.golden_panel.frame.pack(fill="both", expand=True)
             self._refresh_locks()
             panel = self.golden_panel
-            if changed and panel.profile in panel.profiles:  # a game locked or freed: counted again
-                self.choose_profile(panel.profiles.index(panel.profile))
+            if panel.devices:
+                panel.show()
+                if changed:  # a game chosen, locked or freed: compared again
+                    panel.check(panel.profile.name if panel.profile is not None else None)
             self.golden_panel.tree.focus_set()
             return
         if golden and self.overview_panel is not None:  # back to the overview it lay on
@@ -4632,22 +6733,48 @@ class ReviewWindow:
         if not self._list_locked():
             return "list"
         if (self.settings_panel is not None or self.folder_panel is not None or self.keys_panel is not None
-                or self.info_panel is not None or self.edit_panel is not None or self.profile_form is not None
-                or self._questions):
+                or self.edit_panel is not None or self.profile_form is not None or self._questions):
             return None
+        if self.info_panel is not None:
+            if self.info_panel.kind != "golden":
+                return None
+            return "device" if self.info_panel.page.device else "games"
         if self.golden_panel is not None:
-            return "golden"
+            return "devices" if self.golden_panel.devices else "golden"
         return "overview" if self.overview_panel is not None else None
 
     def _filter_text(self) -> tk.StringVar:
-        return {"overview": self.platform_search, "golden": self.golden_search}.get(self._filter_place(), self.search)
+        return {"overview": self.platform_search, "golden": self.golden_search,
+                "games": self.games_search, "device": self.games_search,
+                "devices": self.devices_search}.get(self._filter_place(), self.search)
 
     def _refresh_filter(self) -> None:
         place = self._filter_place()
         self.search_entry.state(["disabled"] if place is None else ["!disabled"])
         if place is not None:
-            self.filter_label.configure(text=tr("window.filter" if place == "list" else "window.filter_platforms"))
             self.search_entry.configure(textvariable=self._filter_text())
+            self.search_hint.configure(text=tr(f"way.search_{place}", platform=self._platform_name(place))
+                                       if place != "list" or self.info.get() else tr("window.filter").rstrip(" :"))
+        self._show_search_hint()
+        if place in (None, "devices"):  # devices have no filters
+            self.filter_bar.pack_forget()
+        else:
+            if not self.filter_bar.winfo_manager():
+                self.filter_bar.pack(fill="x", after=self.search_row)
+            self.filter_bar.show(place, self.filters[place])
+
+    def _platform_name(self, place: str) -> str:
+        return self.info_panel.platform_name if place == "games" else self.info.get()
+
+    def _show_search_hint(self, focused: bool | None = None) -> None:
+        """The grey words in the empty field; while one types they are gone and Esc stands at the right."""
+        if focused is None:
+            focused = self.root.focus_get() is self.search_entry
+        if focused or self._filter_text().get():
+            self.search_hint.place_forget()
+        else:
+            self.search_hint.place(x=8, rely=0.5, anchor="w")
+        self.search_key.configure(text=tr("keys.esc") if focused else "/")
 
     def focus_search(self) -> str | None:
         if self._filter_place() is None or self._golden_busy():
@@ -4662,7 +6789,10 @@ class ReviewWindow:
         if clear:
             self._filter_text().set("")
         self._apply_search()
-        panel = {"overview": self.overview_panel, "golden": self.golden_panel}.get(self._filter_place(), self)
+        if self._filter_place() in ("games", "device"):
+            self.info_panel.focus_list()
+            return "break"
+        panel = {"overview": self.overview_panel, "golden": self.golden_panel, "devices": self.golden_panel}.get(self._filter_place(), self)
         panel.tree.focus_set()
         return "break"
 
@@ -4676,11 +6806,16 @@ class ReviewWindow:
             self.root.after_cancel(self._search_job)
             self._search_job = None
         place = self._filter_place()
+        if place not in (None, "devices"):
+            self.filter_bar.show(place, self.filters[place])
         if place == "overview":
-            self.overview_panel._fill()
+            self.overview_panel.searched()
             return
-        if place == "golden":
-            self.golden_panel.show(self.golden_panel.selection)
+        if place in ("golden", "devices"):
+            self.golden_panel.searched()
+            return
+        if place in ("games", "device"):
+            self.info_panel.searched()
             return
         if place is None:
             return  # the field was left behind by another page, which reads its text when it comes back
@@ -4696,10 +6831,13 @@ class ReviewWindow:
         self.tree.delete(*self.tree.get_children())
         self._striped.clear()
         self._hide_nothing_to_do()
-        if self.review.nothing_to_do() and self.scope.get() != SCOPE_ALL_FILES:
+        if self.review.nothing_to_do() and self.filters["list"].state in (workbench_filter.MARKED,
+                                                                          workbench_filter.REMOVED):
             self._show_nothing_to_do()
+            self._show_count(0)
             return
-        visible = [result for result in self.review.results if self.review.is_visible(result, *self._scope_flags())]
+        visible = self.list_filter.visible(self.review, self.search.get())
+        self._show_count(len(visible))
         from workbench_view import name_sort_key
 
         visible.sort(key=lambda result: name_sort_key(result, self._game_info))  # the shown name (Merkliste 59)
@@ -4783,19 +6921,11 @@ class ReviewWindow:
         self.tree.column("#0", width=name, minwidth=name if name + others + note > width else 200)  # else Tk narrows it
         self.tree.column("hint", width=note, minwidth=self._wanted_widths[1])
 
-    def _scope_flags(self) -> tuple[bool, str, bool]:
-        """Translates the choice into the values show_all, pattern and only_removed of the Review."""
-        from workbench_state import scope_flags
-
-        return scope_flags(self.scope.get(), self.search.get())
-
-    def _scope_changed(self) -> None:
-        """Shows the choice and remembers it for the next start."""
-        self._show_all_groups()
-        try:
-            save_scope(self.settings_path, self.scope.get())
-        except OSError as error:
-            messagebox.showerror(tr("window.choice_not_saved"), str(error), parent=self.root)
+    def _show_count(self, shown: int) -> None:
+        """Beside the platform: how many of its games are shown."""
+        total = len(self.review.results) if self.review is not None else 0
+        self._shown = shown
+        self.shown_count.set("" if self.review is None else workbench_filter.shown_count(shown, total))
 
     def _show_nothing_to_do(self) -> None:
         self.status.set(tr("window.nothing_to_do_status"))
@@ -4882,7 +7012,10 @@ class ReviewWindow:
         self.status.set(tr("window.compact_on" if self.compact.get() else "window.compact_off"))
 
     def toggle_compact(self) -> None:
-        """z: only the game names on and off."""
+        """z: only the game names on and off; on a golden copy's page pictures or list."""
+        if self._golden_games_page():
+            self.show_games_view()
+            return
         if self.review is None or self._list_locked() or self.overview_panel is not None:
             return
         self.compact.set(not self.compact.get())
@@ -5083,7 +7216,7 @@ class ReviewWindow:
             yield from self._walk(child)
 
     def _update_status(self) -> None:
-        self.status.set(self.review.status(*self._scope_flags()))
+        self.status.set(workbench_filter.list_status(self.review, self.list_filter, self.search.get(), self._shown))
 
     def _move_selected(self, move_name: str) -> None:
         # With the settings open, the list is hidden: x and k must not change what cannot be seen.
@@ -5102,6 +7235,28 @@ class ReviewWindow:
             self._measure_list([self._group_ids[id(result)] for result in changed])
             self._restore_selection(rows)
             self._update_status()
+
+    def swap_selected(self) -> None:
+        """t on a file: it is kept instead of the one kept so far (Merkliste 208)."""
+        if self.review is None or self._list_locked():
+            return
+        rows = self.tree.selection()
+        result, entry = self._files.get(rows[0], (None, None)) if len(rows) == 1 else (None, None)
+        if result is None and len(rows) == 1:
+            result = self._games.get(rows[0])
+        if result is None:
+            self.status.set(tr("swap.pick"))
+            return
+        swapped = self.review.swap(result, entry)
+        if isinstance(swapped, str):
+            self.status.set(tr(f"swap.{swapped}"))
+            return
+        self._fill_group(result)
+        self._measure_list([self._group_ids[id(result)]])
+        self._restore_selection(rows)
+        kept, discarded = swapped
+        self.status.set(tr("swap.done", kept=kept.path.name if kept else "–",
+                           discarded=discarded.path.name if discarded else "–"))
 
     def _golden_game(self) -> bool:
         """A game of the golden copy is shown: x and k exclude it from every export or allow it again."""
@@ -5140,7 +7295,9 @@ class ReviewWindow:
     def confirm_delete(self) -> None:
         """F12 and Clean up...: the golden copy of the game repository is brought up to date, after one
         question; nothing in the collection is deleted. A folder on its own has no golden copy."""
-        if self._overview_keys_work() and self._batch is None:
+        if self._golden_games_page():  # its games are read anew afterwards
+            self.close_info()
+        if (self._golden_page_free() or self._overview_keys_work()) and self._batch is None:
             self.build_golden()
             return
         if self.review is None or self._list_locked() or self._busy is not None:
@@ -5232,7 +7389,7 @@ class ReviewWindow:
             return self._wait_for(work, tick if counted else None)
         finally:
             bar.stop()
-            bar.place_forget()
+            self._hide_bar()
             banner.destroy()
             if self.status.get() == shown["text"]:
                 self.status.set("")
@@ -5244,8 +7401,9 @@ class ReviewWindow:
         (scan all, golden copy, export, enrich, j), blue while the overview is read, yellow for a key that
         has to wait. The caller destroys it when the work is done."""
         label = tk.Label(self.root, text=text, bg=background, fg=foreground, pady=6,
-                         font=("TkDefaultFont", 11, "bold"))
+                         font=self.bold_font)
         label.pack(before=self.middle, fill="x")
+        label.bind("<Configure>", lambda event: label.configure(wraplength=max(event.width - 24, 200)))  # never cut off
         return label
 
     def _overview_key_waits(self) -> bool:
@@ -5263,11 +7421,34 @@ class ReviewWindow:
         bar = self.bottom_progress
         bar.stop()
         bar.configure(mode="determinate" if counting else "indeterminate", value=0, maximum=1 if counting else 100)
-        bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, anchor="e", x=-12)
+        self._bar_on, self._bar_owner = True, None
+        self._fit_folder_text()  # the text of the status comes first, then the bar, then the folder
         bar.lift()
         if not counting:
             bar.start(15)
         return bar
+
+    _BAR_ROOM = 160  # pixels the bar would like to have
+
+    def _fit_bar(self) -> None:
+        """The bar takes what the status text leaves; it never covers the text and goes where it finds no room
+        (Merkliste 236)."""
+        if not self._bar_on:
+            return
+        bar, width = self.bottom_progress, self.status_label.winfo_width()
+        if width <= 1:  # not drawn yet
+            bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth=0.3, width="", anchor="e", x=-12)
+            return
+        room = min(width * 3 // 10, width - tkfont.nametofont("TkDefaultFont").measure(self.status.get()) - 44)
+        if room < 60:
+            bar.place_forget()
+        else:
+            bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth="", width=room, anchor="e", x=-12)
+
+    def _hide_bar(self) -> None:
+        self._bar_on, self._bar_owner = False, None
+        self.bottom_progress.place_forget()
+        self._fit_folder_text()
 
     def _in_background(self, work, finished, writing: bool = False, banner: str | None = None) -> None:
         """Runs work(report) in a thread, so that the window keeps answering and redrawing.
@@ -5282,6 +7463,9 @@ class ReviewWindow:
         if banner:
             self.status.set(banner)  # what runs now, not the message of the work before (Merkliste 78)
         self._busy = "writing" if writing else "reading"
+        watch = self._watch
+        if watch is not None:  # looks after the devices: not beside other work
+            watch.cancel()
         panel = self.overview_panel
         widgets = list(panel.buttons) if panel is not None else []
         for widget in widgets:
@@ -5297,6 +7481,8 @@ class ReviewWindow:
 
         def run() -> None:
             try:
+                if watch is not None:
+                    watch.stop()  # no file is open any more when something is written
                 answer.put((work(report), None))
             except Exception as error:  # every error must reach the window
                 answer.put((None, str(error) or type(error).__name__))
@@ -5316,7 +7502,7 @@ class ReviewWindow:
                 return
             self._busy = None
             bar.stop()
-            bar.place_forget()
+            self._hide_bar()
             if banner_label is not None:
                 banner_label.destroy()
             for widget in widgets:
@@ -5329,6 +7515,9 @@ class ReviewWindow:
             if banner and self.status.get() == banner:
                 self.status.set("")
             finished(result, error)
+            panel = self.golden_panel
+            if panel is not None and panel.devices and self._busy is None:
+                panel.check(None if writing else "")
 
         gc.disable()  # as for the analysis: Tk objects must not be collected in the worker thread
         worker = threading.Thread(target=run, daemon=True)
@@ -5349,7 +7538,9 @@ class ReviewWindow:
             return
 
         def back() -> None:
-            if self.overview_panel is not None or self.review is None:
+            if self.golden_panel is not None:  # pressed on its page: that stays (Merkliste 247)
+                self._read_golden_page()
+            elif self.overview_panel is not None or self.review is None:
                 self.show_overview()
 
         def planned(plan, error) -> None:
@@ -5376,17 +7567,49 @@ class ReviewWindow:
                 messagebox.showwarning(title, error or outcome.message(plan), parent=self.root)
             else:
                 messagebox.showinfo(title, outcome.message(plan), parent=self.root)
-            self.status.set(tr("golden.done", copied=outcome.copied if outcome else 0,
+            back()
+            self.status.set(tr("golden.done", copied=outcome.copied if outcome else 0,  # reading anew says something too
                                written=outcome.written if outcome else 0, deleted=outcome.deleted if outcome else 0,
                                golden=str(plan.golden)).split("\n")[0])
-            back()
 
         self._in_background(lambda report: golden_plan(root, config, scan=True, **golden_progress(report)), planned,
                             banner=tr("golden.patience"))
 
+    def _read_golden_page(self) -> None:
+        """The golden copy's page and the overview behind it with new numbers, both where they are: the same
+        folder and the same profile chosen."""
+        from workbench_db import overview
+        from workbench_golden import golden_overview
+
+        panel, root = self.golden_panel, self.collection_root
+        self._overview_rows = None
+        note = self._show_banner(tr("overview.loading"), "#1f6feb")
+
+        def read():
+            rows = overview(root, self.config_loader())
+            states = {row.folder: row.golden for row in rows if getattr(row, "golden", None)}
+            return rows, workbench_way.way_facts(root), golden_overview(root, states)
+
+        try:
+            rows, self._way_facts, golden = self._wait_for(read)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(tr("window.analysis_failed_title"), str(error), parent=self.root)
+            return
+        finally:
+            note.destroy()
+        self._overview_rows = (root, rows)
+        if self.overview_panel is not None:
+            self.overview_panel.set_rows(rows)
+        self._overview_status = ""
+        panel.set_rows(golden)
+        self._refresh_way()
+
     def _merge_key(self) -> None:
         """j or Merge... in the overview: first on the platform to merge, then on the target."""
         if not self._overview_keys_work() or self._batch is not None:
+            return
+        if self._merge_source is None and len(self.overview_panel.selected_rows()) > 1:
+            self._integrate_several(self.overview_panel.selected_rows())
             return
         folder = self.overview_panel.selected()
         if folder is None:
@@ -5454,6 +7677,39 @@ class ReviewWindow:
         self._in_background(lambda report: (report(tr("distribute.checking", folder=folder), 0, 0),
                                             check(root, folder))[1], checked)
 
+    def _integrate_several(self, chosen) -> None:
+        """j on several rows (Merkliste 272): the subfolders not integrated yet go into their platforms, after one
+        question; every other row stays as it is, so that nothing is taken back by mistake."""
+        from workbench_db import can_be_integrated, integrate_subfolders, shown_key
+
+        rows, root, title = self.overview_panel.rows, self.collection_root, tr("subfolder.many_title")
+        folders = [row for row in chosen if row in rows and can_be_integrated(rows[row])]
+        if not folders:
+            self.status.set(tr("subfolder.many_none"))
+            return
+        listed = [shown_key(folder) for folder in folders[:15]]
+        if len(folders) > len(listed):
+            listed.append(tr("subfolder.many_more", count=len(folders) - len(listed)))
+        message = tr("subfolder.many", count=len(folders), folders="\n".join(listed))
+        if len(chosen) > len(folders):
+            message += "\n\n" + tr("subfolder.many_other", count=len(chosen) - len(folders))
+        if not messagebox.askyesno(title, message, parent=self.root):
+            return
+
+        def done(result, error) -> None:
+            integrated, failed = result if error is None else ([], [])
+            self.show_overview()
+            self.overview_panel.select(folders[0])
+            self.status.set(tr("subfolder.many_done", count=len(integrated)))
+            if error is not None or failed:
+                self.had_errors = True
+                messagebox.showerror(title, str(error) if error is not None else tr(
+                    "subfolder.many_failed", folders="\n".join(f"{shown_key(key)}: {why}" for key, why in failed)),
+                                     parent=self.root)
+
+        self._in_background(lambda report: integrate_subfolders(root, folders, lambda folder, ready, total: report(
+            tr("subfolder.scanning", folder=folder, done=ready, total=total), ready, total)), done, banner=title)
+
     def _integrate(self, folder: str) -> None:
         """j on a collection subfolder: it goes into its platform and is scanned (in the background), or it is
         left out of the golden copy again."""
@@ -5480,6 +7736,12 @@ class ReviewWindow:
         """t in the overview: which system the highlighted platform holds, by hand."""
         from workbench_db import assign_system
 
+        if self._filter_place() == "list":
+            self.swap_selected()
+            return
+        if self._golden_games_page() or self._golden_game():
+            self.other_version()
+            return
         if not self._overview_keys_work() or self._batch is not None:
             return
         folder = self.overview_panel.selected()
@@ -5505,15 +7767,19 @@ class ReviewWindow:
         self.status.set(message)
 
     def _export_key(self) -> None:
-        """b on the golden copy's page: exports the profile chosen. Elsewhere nothing is exported (167)."""
+        """b on the golden copy's page and on that of its games: exports the profile chosen. Elsewhere nothing is
+        exported (167)."""
+        if self._golden_games_page() and self.golden_panel is not None:
+            self.close_info()
         if self._golden_page_free():
             self.export_profile()
 
     def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
         golden copy that is missing or out of date is offered to be updated first."""
-        from workbench_export import (clear_and_export, export_plan, foreign_choices, foreign_text, other_choices,
-                                      others_question, others_suffice, run_export)
+        from workbench_cards import OTHER, UNKNOWN
+        from workbench_export import (ExportNow, card_of, card_question, card_refusal, clear_and_export, export_plan,
+                                      foreign_choices, foreign_text, other_choices, others_question, others_suffice, run_export)
         from workbench_golden import golden_plan, run_golden
 
         root, title = self.collection_root, tr("export.title")
@@ -5546,7 +7812,7 @@ class ReviewWindow:
                                         else messagebox.showerror(title, error, parent=self.root), writing=True,
                                         banner=tr("golden.patience"))
                     return
-            if not plan.files:
+            if plan.nothing:
                 messagebox.showinfo(title, tr("export.nothing") + "\n\n" + plan.message(), parent=self.root)
                 return
             others = []
@@ -5570,19 +7836,36 @@ class ReviewWindow:
             else:
                 answer = "go" if self.ask("question", title, plan.message(),
                                           (("export.go", True), ("settings.cancel", False)), False) else None
+            if answer == "go" and plan.removes_many and not self.ask(  # Merkliste 264
+                    "warning", title, plan.removal_question(),
+                    (("export.many_go", True), ("settings.cancel", False)), False):
+                answer = None
             if answer is None:
                 self.status.set(tr("export.cancelled"))
                 return
+            now = ExportNow(profile.name if profile is not None else title)
+            panel, line = self.golden_panel, tr("export.updating", name=now.name)
+            if isinstance(panel, DevicesPanel):
+                panel.follow(now)
+            self.status.set(line)  # how far it is stands on the page (Merkliste 287)
+
+            def short(report):
+                return lambda _text, done, total: report(line, done, total)
+
             if answer == "clear":
-                self._in_background(lambda report: clear_and_export(plan, root, config, profile, report, others),
-                                    lambda result, error: done(*(result if error is None else (plan, None)), error),
-                                    writing=True, banner=tr("export.patience"))
+                self._in_background(
+                    lambda report: clear_and_export(plan, root, config, profile, short(report), others, now),
+                    lambda result, error: done(*(result if error is None else (plan, None)), error), writing=True)
                 return
-            self._in_background(lambda report: run_export(plan, report), lambda outcome, error: done(plan, outcome, error),
-                                writing=True, banner=tr("export.patience"))
+            self._in_background(lambda report: run_export(plan, short(report), now),
+                                lambda outcome, error: done(plan, outcome, error), writing=True)
 
         def done(plan, outcome, error) -> None:
+            panel = self.golden_panel
+            if isinstance(panel, DevicesPanel):
+                panel.follow(panel.now if error is None else None)
             if error is not None:
+                self.status.set("")
                 self.had_errors = True
                 messagebox.showerror(title, error, parent=self.root)
             else:
@@ -5594,8 +7877,28 @@ class ReviewWindow:
                     messagebox.showinfo(title, message, parent=self.root)
                 self.status.set(message.split("\n")[0])
 
-        self._in_background(lambda report: export_plan(root, backend, config, report, profile=profile), planned,
-                            banner=tr("export.dry_run"))  # nothing copied yet (Merkliste 36)
+        def looked(card, error) -> None:
+            """Whose card is in, before the dry run, which can take minutes (Merkliste 264)."""
+            self.status.set("")
+            if error is not None:
+                messagebox.showerror(title, error, parent=self.root)
+                return
+            if card is not None and card.state == OTHER:  # no question: a refusal (Merkliste 299)
+                messagebox.showwarning(title, card_refusal(card, profile), parent=self.root)
+                self.status.set(tr("export.cancelled"))
+                return
+            claim = None
+            if card is not None and card.state == UNKNOWN:
+                text, buttons = card_question(card, profile)
+                claim = self.ask("warning", title, text, buttons, None)
+                if claim is None:
+                    self.status.set(tr("export.cancelled"))
+                    return
+            self._in_background(lambda report: export_plan(root, backend, config, report, profile=profile, claim=claim),
+                                planned, banner=tr("export.dry_run"))  # nothing copied yet (Merkliste 36)
+
+        self._in_background(lambda report: card_of(root, profile) if profile is not None else None, looked,
+                            banner=tr("export.dry_run"))
 
     def _normalize_key(self) -> None:
         """v in the overview: plans that the folders of one system go into one (genesis and md into megadrive),
@@ -5628,7 +7931,7 @@ class ReviewWindow:
         self._in_background(lambda report: normalize_plan(root, config), planned)
 
     def _rename_key(self) -> None:
-        """F2 or Rename... in the overview: the name a folder without a known system gets in the golden copy.
+        """F2 or More in the overview: the name a folder without a known system gets in the golden copy.
         Only planned; an empty name takes it back. The collection is not changed."""
         from workbench_db import plan_name
 
@@ -5988,14 +8291,16 @@ class ReviewWindow:
         elif self._merge_source is not None and self._overview_keys_work():
             self._merge_source = None
             self.status.set(tr("merge.cancelled"))
-        elif self._filter_place() in ("overview", "golden") and self._filter_text().get():
-            self.leave_search(clear=True)  # first all platforms again, then back or close
+        elif self._filter_place() is not None and self._filter_text().get():
+            self.leave_search(clear=True)  # first the search, then the filters, then back or close
+        elif self._filter_place() is not None and self.filters[self._filter_place()]:
+            self.clear_filters()
         elif self.keys_panel is not None:
             self.close_keys()
         elif self.edit_panel is not None:
             self.close_edit()
         elif self.info_panel is not None:
-            self.close_info()
+            self.leave_info()
         elif self.profile_form is not None:
             self.leave_profile_form()
         elif self.golden_panel is not None:
@@ -6020,13 +8325,8 @@ class ReviewWindow:
         for widget in self._list_controls:
             widget.state(["disabled"] if locked else ["!disabled"])
         self._refresh_filter()
-        busy = self._busy is not None or self._batch is not None  # Enrich, F12, a scan in the background
-        # In the overview as the key s: the general settings, unless something runs or lies on top (Merkliste 197).
-        blocked = self.overview_panel is not None and (busy or not self._overview_keys_work())
-        self.settings_button.state(["disabled"] if self._questions or self.folder_panel or blocked
-                                   else ["!disabled"])
-        self.folder_button.state(["disabled"] if self._questions or self.folder_panel or self.settings_panel or busy
-                                 else ["!disabled"])
+        self.more_button.state(["disabled"] if self._questions else ["!disabled"])
+        self._refresh_frame()
 
     def offer_menu_entry(self) -> None:
         """The AppImage asks once whether it may put itself into the desktop's menu (Merkliste 188); an entry that

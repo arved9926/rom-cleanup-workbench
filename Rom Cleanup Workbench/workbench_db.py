@@ -81,6 +81,13 @@ CREATE TABLE IF NOT EXISTS platforms (
     golden_name TEXT,  -- planned (F2): the folder's name in the golden copy; NULL: by its system or its own
     apart INTEGER NOT NULL DEFAULT 0  -- 1: not joined with the other folders of its system (taken back with j)
 );
+-- What the search over all platforms looks through (workbench_search.pack): a platform's games as the rules left
+-- them, written with its summary; it holds only while summary_key is the platform's own.
+CREATE TABLE IF NOT EXISTS found_games (
+    platform_id INTEGER PRIMARY KEY REFERENCES platforms(id) ON DELETE CASCADE,
+    summary_key TEXT NOT NULL,
+    games TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
     platform_id INTEGER NOT NULL REFERENCES platforms(id) ON DELETE CASCADE,
@@ -544,7 +551,83 @@ class Collection:
         if version < 18:  # the table was created above
             with self._db:
                 self._db.execute("UPDATE schema_info SET version = 18")
+        if self.stamp("cleaned") is None:
+            self._clean()
+        if self.stamp("years") is None:
+            self._take_years()
+        if self.stamp("ratings") is None:
+            self._scale_ratings()
         _register_sources(self.root, self.sources())
+
+    def _clean(self) -> None:
+        """Once per database: impossible release dates become unknown, so that they can be filled (Merkliste 242),
+        text files among the games are no games (240), and the overview counts anew. Fields changed by hand stay."""
+        from workbench_gamelist import plausible_date
+
+        dates = [(row_id,) for row_id, day, edited in self._db.execute(
+            "SELECT rowid, release_date, edited_json FROM game_info WHERE release_date IS NOT NULL")
+            if day and plausible_date(day) is None and "release_date" not in json.loads(edited or "[]")]
+        texts = [(row_id,) for row_id, rom in self._db.execute("SELECT rowid, rom FROM game_info WHERE kind = 'game'")
+                 if is_document(rom)]
+        with self._db:
+            self._db.executemany("UPDATE game_info SET release_date = NULL WHERE rowid = ?", dates)
+            self._db.executemany("UPDATE game_info SET kind = 'no_game' WHERE rowid = ?", texts)
+            self._db.execute("UPDATE platforms SET summary_key = NULL")
+            self._db.execute("INSERT OR REPLACE INTO stamps (name, stamp) VALUES ('cleaned', '1')")
+
+    def _take_years(self) -> None:
+        """Once per database: a release date that is only a year ("1998") was kept as an unknown field; now it is
+        the game's (Merkliste 251). Only these platforms count anew. A full date from elsewhere stays."""
+        from workbench_gamelist import is_year, plausible_date
+
+        rows, platforms = [], set()
+        for row_id, platform_id, day, extra_json, edited, donor_json in self._db.execute(
+                "SELECT rowid, platform_id, release_date, extra_json, edited_json, donor_json FROM game_info "
+                "WHERE extra_json LIKE '%\"releasedate\"%'"):
+            extra = json.loads(extra_json)
+            year = next((text for tag, text, _attributes in extra if tag == "releasedate" and is_year(text)), None)
+            if year is None:
+                continue
+            donor = json.loads(donor_json or "{}")
+            if not day and "release_date" not in json.loads(edited or "[]"):
+                day = plausible_date(year)
+            elif "release_date" in donor and plausible_date(year):
+                donor.setdefault(BEFORE, {}).setdefault("release_date", year)  # the collection's own
+            extra = [item for item in extra if not (item[0] == "releasedate" and is_year(item[1]))]
+            rows.append((day, json.dumps(extra, ensure_ascii=False) if extra else None,
+                         json.dumps(donor, ensure_ascii=False) if donor else None, row_id))
+            platforms.add((platform_id,))
+        with self._db:
+            self._db.executemany("UPDATE game_info SET release_date = ?, extra_json = ?, donor_json = ? "
+                                 "WHERE rowid = ?", rows)
+            self._db.executemany("UPDATE platforms SET summary_key = NULL WHERE id = ?", sorted(platforms))
+            self._db.execute("INSERT OR REPLACE INTO stamps (name, stamp) VALUES ('years', '1')")
+
+    def _scale_ratings(self) -> None:
+        """Once per database: ratings from 0 to 10 become 0 to 1 (Merkliste 281), and 1969-12-31 becomes unknown, so
+        that it can be filled (282). Only these platforms count anew; what was changed by hand stays."""
+        from workbench_gamelist import common_scale, plausible_date
+
+        lists, changes, platforms = {}, [], set()
+        for row_id, platform_id, rating, day, edited, donor in self._db.execute(
+                "SELECT rowid, platform_id, rating, release_date, edited_json, donor_json FROM game_info "
+                "WHERE rating IS NOT NULL OR release_date = '1969-12-31'"):
+            by_hand = json.loads(edited or "[]")
+            if day and plausible_date(day) is None and "release_date" not in by_hand:
+                changes.append(("release_date", None, row_id))
+                platforms.add((platform_id,))
+            if rating is not None and "rating" not in by_hand and "rating" not in json.loads(donor or "{}"):
+                lists.setdefault(platform_id, []).append((row_id, rating))
+        for platform_id, rows in lists.items():  # a platform's ratings come from its one gamelist.xml
+            for (row_id, rating), scaled in zip(rows, common_scale([rating for _row, rating in rows])):
+                if scaled != rating:
+                    changes.append(("rating", scaled, row_id))
+                    platforms.add((platform_id,))
+        with self._db:
+            for column, value, row_id in changes:
+                self._db.execute(f"UPDATE game_info SET {column} = ? WHERE rowid = ?", (value, row_id))
+            self._db.executemany("UPDATE platforms SET summary_key = NULL WHERE id = ?", sorted(platforms))
+            self._db.execute("INSERT OR REPLACE INTO stamps (name, stamp) VALUES ('ratings', '1')")
 
     def close(self) -> None:
         self._db.close()
@@ -968,16 +1051,16 @@ class Collection:
                       when: datetime | None = None) -> None:
         """Takes over a checked gamelist: new values replace the old ones, except fields edited by hand.
         Entries the gamelist no longer has stay: the gamelist.xml is input, not the master."""
-        from workbench_gamelist import COLUMNS
+        from workbench_gamelist import COLUMNS, is_year
 
         platform_id = self._platform_id(folder)
         moment = (when or datetime.now()).isoformat(timespec="seconds")
         with self._db:
             if not gamelist.unreadable:
-                edited, old_extra, donors = {}, {}, {}
-                for rom, value, extra_json, donor_json in self._db.execute(
-                        "SELECT rom, edited_json, extra_json, donor_json FROM game_info WHERE platform_id = ?",
-                        (platform_id,)):
+                edited, old_extra, donors, days = {}, {}, {}, {}
+                for rom, value, extra_json, donor_json, days[rom] in self._db.execute(
+                        "SELECT rom, edited_json, extra_json, donor_json, release_date FROM game_info "
+                        "WHERE platform_id = ?", (platform_id,)):
                     edited[rom] = set(json.loads(value or "[]"))
                     old_extra[rom] = json.loads(extra_json or "[]")
                     donors[rom] = json.loads(donor_json or "{}")
@@ -985,6 +1068,9 @@ class Collection:
                     keep = set(edited.get(entry.rom, set()))
                     donor = dict(donors.get(entry.rom, {}))
                     has_genreid = any(item[0] == "genreid" for item in entry.extra)
+                    year = entry.values.get("release_date")
+                    if "release_date" in donor and is_year(year) and (days.get(entry.rom) or "").startswith(year + "-"):
+                        donor.setdefault(BEFORE, {})["release_date"] = year  # the donor's day of that year stays
                     before = donor.get(BEFORE) or {}
                     for column in list(donor):  # taken from another collection: stays unless the gamelist has it
                         if column == BEFORE:
@@ -1109,6 +1195,11 @@ class Collection:
             "SELECT rom, name, kind FROM game_info WHERE platform_id = ? AND name LIKE 'ZZZ(notgame)%'", (platform_id,))
             if kind == "game" and not is_bios(rom) and "bios" not in rom.casefold() and "bios" not in name.casefold()}
 
+    def no_games_of(self, folder: str) -> set[str]:
+        """The files of a platform that are no game."""
+        return {rom for (rom,) in self._db.execute("SELECT rom FROM game_info WHERE kind = 'no_game' AND "
+                                                   "platform_id = ?", (self._platform_id(folder, create=False),))}
+
     def metadata_points(self, folder: str) -> dict[str, int]:
         """rom -> its metadata points (see METADATA_WEIGHTS), for the ROMs of the list that have any."""
         platform_id = self._platform_id(folder, create=False)
@@ -1157,7 +1248,7 @@ class Collection:
         # known as a game before helper, side and empty files counted as no game (Scan_for_new_games.alg,
         # Title.srm, menu.ldb)
         helpers = [rom for rom in rom_names if rows.get(rom) == "game" and (
-            is_frontend_helper(rom) or is_side_file(rom) or rom in empty)]
+            is_frontend_helper(rom) or is_side_file(rom) or is_document(rom) or rom in empty)]
         if helpers:  # known as a game before helper files counted as no game (Scan_for_new_games.alg)
             with self._db:
                 self._db.executemany("UPDATE game_info SET kind = 'no_game' WHERE platform_id = ? AND rom = ?",
@@ -1166,7 +1257,7 @@ class Collection:
         for rom in rom_names:
             if rom in rows:
                 continue
-            kind = "no_game" if is_bios(rom) or is_side_file(rom) or rom in empty else "game"
+            kind = "no_game" if is_bios(rom) or is_side_file(rom) or is_document(rom) or rom in empty else "game"
             rows[rom] = kind
             new.append((platform_id, rom, kind, None if kind == "no_game" else title_of(rom)))
         if new:
@@ -1268,7 +1359,7 @@ class Collection:
     def save_edits(self, folder: str, rom: str, values: dict) -> list[str]:
         """Fields changed by hand: stored and kept against later imports of the gamelist.xml.
         An empty entry becomes a real one. Returns the columns that changed."""
-        from workbench_gamelist import title_of
+        from workbench_gamelist import is_year, title_of
 
         platform_id = self._platform_id(folder)
         values = dict(values)
@@ -1282,6 +1373,9 @@ class Collection:
                 row = (None,)
             current = self._db.execute(f"SELECT {', '.join(values)} FROM game_info WHERE platform_id = ? AND rom = ?",
                                        (platform_id, rom)).fetchone()
+            for column, old in zip(values, current):  # the form makes a day of a year: not touched, it stays one
+                if column == "release_date" and is_year(old) and values[column] == f"{old}-01-01":
+                    values[column] = old
             changed = [column for column, old in zip(values, current) if values[column] != old
                        and not (values[column] in (0, None) and old in (0, None))]
             extra = json.loads(self._db.execute("SELECT extra_json FROM game_info WHERE platform_id = ? AND rom = ?",
@@ -1376,7 +1470,7 @@ class Collection:
                                     "edited_json, donor_json FROM game_info WHERE platform_id = ?", (platform_id,)):
             values = dict(zip(COLUMNS, row[2:2 + len(COLUMNS)]))
             donor = json.loads(row[-1] or "{}")
-            values.update(rom=row[0], kind=row[1], xml_id=row[-5], extra=json.loads(row[-4] or "[]"),
+            values.update(rom=row[0], kind=row[1], xml_id=row[-5], extra=json.loads(row[-4] or "[]"), scraped=None,
                           created=bool(row[-3]), edited=set(json.loads(row[-2] or "[]")) - {"kind"}, media={},
                           before=donor.pop(BEFORE, {}), donor=donor)  # donor: column -> where it came from
             info[row[0]] = values
@@ -1384,7 +1478,21 @@ class Collection:
                                                     "ORDER BY category, path", (platform_id,)):
             if rom in info:
                 info[rom]["media"].setdefault(category, []).append(path)
+        days = None  # read only where something came from ScreenScraper
+        for values in info.values():
+            sources = [*values["donor"].values(), *(path for paths in values["media"].values() for path in paths)]
+            if any("ScreenScraper" in str(source) for source in sources):
+                days = self.scraper_days() if days is None else days
+                values["scraped"] = scraped_on(sources, days)
         return info
+
+    def scraper_days(self) -> dict[tuple[str, str], str]:
+        """(system, game) at ScreenScraper -> when it was asked for last ("2026-12-28T16:36:26")."""
+        try:
+            return {(str(system), str(game)): asked for system, game, asked in self._db.execute(
+                "SELECT system, game, MAX(asked) FROM scraper_answers WHERE game IS NOT NULL GROUP BY system, game")}
+        except sqlite3.OperationalError:  # nothing was ever scraped: no such table
+            return {}
 
     # The golden copy ---------------------------------------------------------------------------
 
@@ -1403,6 +1511,12 @@ class Collection:
                 self._db.execute("INSERT OR IGNORE INTO locked_games (path) VALUES (?)", (path,))
             else:
                 self._db.execute("DELETE FROM locked_games WHERE path = ?", (path,))
+
+    def set_locked_games(self, paths, locked: bool) -> None:
+        """The same for many games in one step: on a NAS every step of its own takes its time."""
+        with self._db:
+            self._db.executemany("INSERT OR IGNORE INTO locked_games (path) VALUES (?)" if locked else
+                                 "DELETE FROM locked_games WHERE path = ?", [(path,) for path in paths])
 
     def set_golden_file(self, path: str, folder: str, source: str, size: int | None, mtime_ns: int | None) -> None:
         with self._db:
@@ -1455,12 +1569,29 @@ class Collection:
     # Summary for the overview ------------------------------------------------------------------
 
     def save_summary(self, folder: str, games: int, marked: int, removed: int | None = None,
-                     info_points: int | None = None, *, key: str) -> None:
-        """The numbers of the overview, with the settings and information (key) they were computed with."""
+                     info_points: int | None = None, *, key: str, found: str | None = None) -> None:
+        """The numbers of the overview, with the settings and information (key) they were computed with. found:
+        the platform's games for the search (workbench_search.pack)."""
         platform_id = self._platform_id(folder)
         with self._db:
             self._db.execute("UPDATE platforms SET games = ?, marked = ?, removed = ?, info_points = ?, "
                              "summary_key = ? WHERE id = ?", (games, marked, removed, info_points, key, platform_id))
+            if found is not None:
+                self._db.execute("INSERT OR REPLACE INTO found_games (platform_id, summary_key, games) "
+                                 "VALUES (?, ?, ?)", (platform_id, key, found))
+
+    def found_games(self) -> dict[str, str]:
+        """platform -> its games for the search, of every platform whose numbers are known."""
+        return dict(self._db.execute(
+            "SELECT folder, found_games.games FROM found_games JOIN platforms ON platforms.id = platform_id "
+            "WHERE found_games.summary_key = platforms.summary_key AND substr(found_games.games, -3) = ?",
+            (_packed_end(),)))
+
+    def knows_games(self, folder: str, key: str) -> bool:
+        return self._db.execute(
+            "SELECT 1 FROM found_games JOIN platforms ON platforms.id = platform_id WHERE folder = ? "
+            "AND found_games.summary_key = ? AND substr(found_games.games, -3) = ?",
+            (folder, key, _packed_end())).fetchone() is not None
 
     # Enriching from another collection -----------------------------------------------------------
 
@@ -1473,6 +1604,10 @@ class Collection:
         our value a longer one replaces; kept (under "_before"), so that discarding brings it back. The caller
         commits (one transaction per platform: on a network drive every commit costs time).
         """
+        from workbench_gamelist import plausible_date
+
+        if values.get("release_date") and plausible_date(values["release_date"]) is None:
+            values = {column: value for column, value in values.items() if column != "release_date"}
         platform_id = self._platform_id(folder)
         row = self._db.execute("SELECT extra_json, donor_json FROM game_info WHERE platform_id = ? AND rom = ?",
                                (platform_id, rom)).fetchone()
@@ -1777,6 +1912,27 @@ def origin_label(folder: Path) -> str:
     return Path(folder).name
 
 
+# "ScreenScraper/12/4518" (a field) or ".../Donor Media/ScreenScraper/12/4518-box-2D-us.png" (a medium)
+_SCREENSCRAPER = re.compile(r"(?:^|[/\\])ScreenScraper[/\\](\d+)[/\\](\d+)(?=\D|$)")
+
+
+def scraped_on(sources, days: dict) -> str | None:
+    """When what came from ScreenScraper was fetched, the newest; "" if that is not known, None if nothing did."""
+    found = [match.groups() for match in map(_SCREENSCRAPER.search, map(str, sources)) if match]
+    return max((days.get(game) or "" for game in found), default=None)
+
+
+def media_origin(path, root: Path | None = None) -> str | None:
+    """Who a medium comes from: "ScreenScraper", the short name of an included collection, or the name of the own
+    one (a path below its folder); None if that is not known."""
+    text = str(path or "")
+    if _SCREENSCRAPER.search(text):
+        return "ScreenScraper"
+    if os.path.isabs(text):
+        return collection_of(Path(text))
+    return Path(root).name if root is not None and "/" in text else None
+
+
 def collection_of(folder: Path) -> str | None:
     """The short name of the included collection a folder belongs to; None for one of the own collection."""
     key = os.path.normcase(os.path.abspath(folder))
@@ -1996,7 +2152,16 @@ def originals_of(folder: Path) -> Path | None:
 #    ports only the start files are games (2026-12-16).
 # 9: a list number with a point goes without a space as well: "003.Title" (2026-12-16).
 # 10: files in folders of letters hand over their media and information in the golden copy (2026-12-16).
-RULES_VERSION = 11
+# 12: a faulty copy [b] loses to every other one, and in a tie the verified copy [!] wins (2026-12-28).
+# 13: (World) and (W) count as Japan, USA and Europe, (NP) as Japan (2026-12-28).
+RULES_VERSION = 13
+
+
+def _packed_end() -> str:
+    """How the games of a platform end in the database (workbench_search.pack); an older form is written anew."""
+    from workbench_search import PACKED
+
+    return f",{PACKED}]"
 
 
 def config_key(config: Config) -> str:
@@ -2046,14 +2211,23 @@ def metadata_score(fields: dict, categories) -> int:
     return sum(weight for name, weight in METADATA_WEIGHTS.items() if has_metadata(name, fields, categories))
 
 
-def summary_of(results: list[GroupResult], points=None) -> tuple[int, int, int, int]:
+def holds_game(result, info) -> bool:
+    """False for a group of files that are no game: settings, a BIOS, a text (Merkliste 240)."""
+    files = (*result.keep, *result.marked)
+    return info is None or not files or any(
+        (info_of(info, entry.path) or {}).get("kind") != "no_game" for entry in files)
+
+
+def summary_of(results: list[GroupResult], points=None, info=None) -> tuple[int, int, int, int]:
     """Games, marked files, games of which nothing remains and the metadata points of all games (each game
-    counts with its best file; points: rom -> its points), as the overview shows them."""
+    counts with its best file; points: rom -> its points), as the overview shows them. info: what is known about
+    the files; what holds only files that are no game (settings, a BIOS, a text) is no game (Merkliste 240)."""
     from rom_cleanup_workbench import removes_whole_game
 
     points = points or {}
-    return (len(results), sum(len(result.marked) for result in results),
-            sum(1 for result in results if removes_whole_game(result)),
+    games = [result for result in results if holds_game(result, info)]
+    return (len(games), sum(len(result.marked) for result in results),
+            sum(1 for result in games if removes_whole_game(result)),
             sum(max((info_of(points, entry.path) or 0 for entry in (*result.keep, *result.marked)), default=0)
                 for result in results))
 
@@ -2067,6 +2241,12 @@ def summary_key(collection: "Collection", folder: str, config: Config) -> str:
     no_games = collection.scraper_no_games(folder)
     if no_games:  # marked to go (decide_parts)
         points += "\n!" + "\n".join(sorted(no_games))
+    others = collection.no_games_of(folder)
+    if others:  # not counted (summary_of)
+        points += "\n-" + "\n".join(sorted(others))
+    moves = collection.moves(folder)
+    if moves:  # k and x change what is discarded (Merkliste 241)
+        points += "\n=" + "\n".join(f"{name}\t{moves[name]}" for name in sorted(moves))
     return config_key(config) + hashlib.sha256(points.encode("utf-8")).hexdigest()[:8]
 
 
@@ -2287,10 +2467,21 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
         collection.update_checksums(collection.key(directory), {
             name: entry._sha256 for result in results for entry in result.keep + result.marked
             if not entry.is_zip and entry._sha256 and (name := _name_in(directory, entry.path)) is not None})
-    collection.save_summary(folders[0], *summary_of(results, members_points(collection, folders)),
-                            key=members_summary_key(collection, folders, config))
     for directory, facts in parts:
         _apply_moves(collection, collection.key(directory), facts, results, config, directory)
+    from workbench_search import pack
+
+    def name_of(path) -> tuple | None:
+        for directory, _facts in parts:
+            name = _name_in(directory, path)
+            if name is not None:
+                return collection.key(directory), name
+        return None
+
+    # after k and x, which count too (Merkliste 241)
+    collection.save_summary(folders[0], *summary_of(results, members_points(collection, folders), info),
+                            key=members_summary_key(collection, folders, config),
+                            found=pack([result for result in results if holds_game(result, info)], info, name_of))
     return results
 
 
@@ -2307,7 +2498,7 @@ class ByFile(dict):
         return list(self.files.values()) if self.files else list(super().values())
 
 
-def _file_key(path) -> str:
+def file_key(path) -> str:
     return os.path.normcase(os.path.abspath(str(path)))
 
 
@@ -2316,7 +2507,7 @@ def info_of(info: dict, path):
     of its name."""
     files = getattr(info, "files", None)
     if files:
-        found = files.get(_file_key(path))
+        found = files.get(file_key(path))
         if found is not None:
             return found
     return info.get(Path(path).name)
@@ -2329,7 +2520,7 @@ def _by_file(collection: "Collection", folders: list[str], read) -> ByFile:
         result.update(values)
         directory = folder_path(collection.root, folder)
         for rom, value in values.items():
-            result.files[_file_key(directory / rom)] = value
+            result.files[file_key(directory / rom)] = value
     return result
 
 
@@ -2603,6 +2794,12 @@ SIDE_FILE_EXTENSIONS = frozenset({
 PLATFORM_SIDE_EXTENSIONS = SIDE_FILE_EXTENSIONS - {".md"}
 
 
+def is_document(name: str) -> bool:
+    """A text, picture or web page among the games (_missing.txt): the golden copy leaves it out, so it is no
+    game (Merkliste 240)."""
+    return Path(name).suffix.casefold() in PLATFORM_SIDE_EXTENSIONS
+
+
 def is_collection(folder: Path) -> bool:
     """A roms folder: it has a game repository or an old database, or it holds no ROM files itself
     (side files such as info.txt do not count) but platform folders."""
@@ -2647,6 +2844,21 @@ class OverviewRow:
     unassignable: bool = False  # a subfolder of a folder of no system whose files fit no platform (Merkliste 91)
     own_files: int | None = None  # with folders going into it: the files of its own folder alone (Merkliste 107)
     own_state: str | None = None  # with folders going into it: the state of its own folder alone
+
+    @property
+    def holds_games(self) -> bool:
+        """Games of its own, or only those of the folders that go into it (pcengine, empty, with tg16; Merkliste
+        216): it is a platform all the same, with a golden copy that has a state."""
+        return self.has_games or bool(self.sources and self.files)
+
+    @property
+    def can_be_named(self) -> bool:
+        """Whether a name planned with F2 counts (Merkliste 267): only for a platform folder without a known
+        system that gets a folder of its own in the golden copy; a name planned before can always be taken back."""
+        if self.system is not None or self.parent is not None:
+            return False
+        return self.golden_name is not None or (
+            self.merged_into is None and self.state != "omitted" and self.holds_games)
 
     @property
     def shown_system(self) -> str | None:
@@ -2973,7 +3185,7 @@ def _subfolder_row(collection: "Collection", directory: Path, parent: OverviewRo
     state = collection.state(directory, stamps)
     row = collection.platform(key)
     # Not integrated: not scanned, but its game files counted from the listing, so that one sees what it
-    # holds before j (Merkliste 57: Handheld sfc/GAMES full of files looked empty).
+    # holds before j (Merkliste 57: a folder sfc/GAMES full of files looked empty).
     files = row.files if target else game_file_count(stamps)
     unassignable = False
     if target is None and parent.system is None:
@@ -2985,6 +3197,8 @@ def _subfolder_row(collection: "Collection", directory: Path, parent: OverviewRo
         note_unassignable(collection, key, unassignable)
         if unassignable:
             state = OMITTED
+    if target is None and state != OMITTED:
+        state = NOT_SCANNED  # also one taken out again: its old scan does not count, and no date is shown
     return OverviewRow(key, state, files, last_scan=row.last_scan if target else None,
                        has_games=True, merged_into=target, parent=parent.folder,
                        parent_merged=bool(parent.merged_into), unassignable=unassignable)
@@ -2995,20 +3209,40 @@ def subfolder_contents(root: Path, key: str, limit: int = 60) -> str:
     integrating or scanning it. Its game files by name; a check mark where the platform it would go into has a
     file of that name already (# MK # in Handheld mame: all three)."""
     from translations import tr
+    from workbench_names import folder_details, game_notes, numbered, shared_notes
+    from workbench_state import format_kb, format_mb
 
     with Collection(root) as collection:
         parent = key.rsplit("/", 1)[0]
         target = collection.merge_target(parent) or parent
         members = [member for member in collection.members(target) if member != key]
-    names = sorted((name for name in _stamps(folder_path(root, key)) if game_file_count([name])), key=str.casefold)
+    stamps = _stamps(folder_path(root, key))
+    names = sorted((name for name in stamps if game_file_count([name])), key=str.casefold)
     there = {Path(name).name.casefold() for member in members if folder_path(root, member).is_dir()
              for name in _stamps(folder_path(root, member))}
     known = sum(Path(name).name.casefold() in there for name in names)
-    lines = [f"{'✓' if Path(name).name.casefold() in there else '  '} {name}" for name in names[:limit]]
+    # Above the list what is known about the folder and what nearly all its games have in common; beside each
+    # game its size and what else the brackets of its name say (Merkliste 266).
+    notes = {name: game_notes(key, Path(name).name) for name in names}
+    shared = shared_notes(list(notes.values()))
+    head = [tr("subfolder.contents", folder=shown_key(key), count=len(names), known=known, platform=shown_key(target))]
+    if details := folder_details(key):
+        head.append(details)
+    head += [tr("subfolder.shared", count=count, total=len(names), note=note) for note, count in shared]
+    if numbered([Path(name).name for name in names]):
+        head.append(tr("subfolder.numbered"))
+    if names:
+        head.append(tr("subfolder.size", size=format_mb(sum(stamps[name][0] or 0 for name in names))))
+    common = {note for note, _count in shared}
+    width = min(max((len(name) for name in names[:limit]), default=0), 60)
+    lines = []
+    for name in names[:limit]:
+        mark = "✓" if Path(name).name.casefold() in there else "  "
+        own = " · ".join(note for note in notes[name] if note not in common)
+        lines.append(f"{mark} {name:<{width}}  {format_kb(stamps[name][0]):>10}  {own}".rstrip())
     if len(names) > limit:
         lines.append(tr("enrich.more", count=len(names) - limit))
-    return tr("subfolder.contents", folder=shown_key(key), count=len(names), known=known,
-              platform=shown_key(target)) + "\n\n" + "\n".join(lines)
+    return "\n".join(head) + "\n\n" + "\n".join(lines)
 
 
 def integrate_subfolder(root: Path, key: str, progress=None) -> str | None:
@@ -3026,6 +3260,55 @@ def integrate_subfolder(root: Path, key: str, progress=None) -> str | None:
         if collection.platform(key).last_scan is None:
             scan_platform(collection, folder_path(root, key), progress)
         return target
+
+
+COLUMN_CHARACTERS = 10  # what a column of the overview has room for; only the last scan needs more
+# A heading that sorts is one shorter: the arrow stands behind it.
+_SHORT = frozenset({"marked", "orphaned", "complete", "golden", "golden.outdated", "state.not_scanned", "state.no_games",
+                    "state.omitted"})
+
+
+def column_text(name: str) -> str:
+    """A heading or a state of the overview's table, short enough for its column (Merkliste 233)."""
+    from translations import tr
+
+    return tr(f"overview.short.{name}" if name in _SHORT else f"overview.{name}")
+
+
+def golden_text(row) -> str:
+    """The column Golden Copy."""
+    return column_text(f"golden.{row.golden}") if getattr(row, "golden", None) else ""
+
+
+def state_text(row) -> str:
+    """The column State. A subfolder not integrated says so behind its name and was never scanned: a line there, so
+    that "not scanned" does not make the column wide and the gap before the next one large (Merkliste 233)."""
+    if getattr(row, "parent", None) and not getattr(row, "merged_into", None) and row.state == NOT_SCANNED:
+        return "–"
+    return column_text(f"state.{row.state}")
+
+
+def can_be_integrated(row) -> bool:
+    """A collection subfolder that is not integrated and that j can put into its platform."""
+    return bool(row.parent and not row.merged_into and not row.unassignable)
+
+
+def integrate_subfolders(root: Path, keys, progress=None) -> tuple[list[str], list[tuple[str, str]]]:
+    """j on several collection subfolders chosen together (Merkliste 272): each goes into its platform; one that
+    is integrated already stays so. Returns those integrated and (folder, error) of those that could not be;
+    one that fails does not keep the others out. progress(folder, done, total) counts the files of a scan."""
+    done, failed = [], []
+    for key in keys:
+        with Collection(root) as collection:
+            if collection.merge_target(key):
+                continue
+        try:
+            integrate_subfolder(root, key, (lambda ready, total, key=key: progress(key, ready, total))
+                                if progress else None)
+            done.append(key)
+        except Exception as error:  # a folder that is gone, a share that went away
+            failed.append((key, str(error)))
+    return done, failed
 
 
 def family_of(names) -> str:
@@ -3080,7 +3363,7 @@ def golden_state(collection: "Collection", row: OverviewRow, config: Config) -> 
     """Whether a scanned platform's golden copy is missing, current or outdated; None for the others."""
     from workbench_golden import GOLDEN_CURRENT, GOLDEN_MISSING, GOLDEN_OUTDATED
 
-    if row.state != CURRENT or not row.has_games or getattr(row, "merged_into", None):
+    if row.state != CURRENT or not row.holds_games or getattr(row, "merged_into", None):
         return None
     key = collection.golden_keys().get(row.folder)
     if key is None:
@@ -3118,7 +3401,7 @@ def _numbers_row(collection: "Collection", directory: Path, config: Config, stam
             break
     effective = with_own_settings(config, collection.own_config(name))
     key = members_summary_key(collection, folders, effective)
-    if state != NOT_SCANNED and row.summary_key != key:
+    if state != NOT_SCANNED and (row.summary_key != key or not collection.knows_games(name, key)):
         _decide_members(collection, root, [(folder_path(root, folder), collection.load_facts(folder) or [])
                                             for folder in folders], effective)
         row = collection.platform(name)
@@ -3283,6 +3566,17 @@ def own_folder_label(row, root: Path) -> str:
     return f"{source or Path(root).name}: {folder}  → {golden_target(row)}"
 
 
+def name_labels(row, root: Path) -> list[tuple[bool, str]]:
+    """The names a row of the overview really shows, for the width of their column (Merkliste 265): (below a
+    heading, name). A platform has its heading and its own folder; a folder below another one only its own name,
+    which each version writes itself ("")."""
+    if getattr(row, "parent", None):  # without its note, which takes only the room there is (266)
+        return [(True, subfolder_label(row))]
+    if getattr(row, "merged_into", None):
+        return [(True, "")]
+    return [(False, platform_heading(row)), (True, own_folder_label(row, root))]
+
+
 def own_row_folder(key: str) -> str:
     """The platform a row of the overview stands for: the own-folder row (OWN_ROW) for its platform."""
     return key[len(OWN_ROW):] if key.startswith(OWN_ROW) else key
@@ -3300,6 +3594,13 @@ def subfolder_label(row) -> str:
     return f"{name}  → {row.merged_into}" if row.merged_into else f"{name}  ({tr('overview.subfolder_off')})"
 
 
+def subfolder_note(row) -> str:
+    """What a collection subfolder that is not integrated holds, in a few words (Merkliste 266); "" if unknown."""
+    from workbench_names import folder_note
+
+    return folder_note(row.folder) if getattr(row, "parent", None) and not row.merged_into else ""
+
+
 def golden_target(row) -> str:
     """The folder name a platform gets in the golden copy: the one planned with F2, else the standard name
     of its system (Knulli/Batocera), else its own."""
@@ -3310,6 +3611,18 @@ def golden_target(row) -> str:
     if row.system:
         return target_name(row.system, BATOCERA) or plain_name(row.folder)
     return plain_name(row.folder)
+
+
+def name_tip(row) -> str:
+    """The tooltip of "Name in the golden copy...": what it does, and where it cannot be chosen, why."""
+    from translations import tr
+
+    text = tr("overview.rename_tip")
+    if row is not None and row.can_be_named:
+        return text
+    if row is not None and row.system is not None and row.parent is None:
+        return text + "\n\n" + tr("rename.has_system", folder=row.folder, system=row.system)
+    return text + "\n\n" + tr("overview.rename_locked")
 
 
 # j in the overview: planning a merge -------------------------------------------------------------
@@ -3474,7 +3787,7 @@ def confirmed_saves_of(root: Path, directory: Path, from_settings: dict[str, int
         if new:
             collection.add_confirmed(collection.key(directory), new)
             known.update(new)
-    return {save_file_key(directory / name): size for name, size in known.items()}
+    return {savefile_key(directory / name): size for name, size in known.items()}
 
 
 # A platform's own settings --------------------------------------------------------------------

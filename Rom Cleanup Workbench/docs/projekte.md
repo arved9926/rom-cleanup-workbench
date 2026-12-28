@@ -7,7 +7,11 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 | P1 | 2026-12-20 | [Prüfung gegen DAT-Dateien](#p1-prüfung-gegen-dat-dateien) | auf der Roadmap für 0.60, zuerst nur No-Intro (User 2026-12-21), Konzept fehlt noch |
 | P2 | 2026-12-20 | [Karte mit Medien auffüllen, bis sie voll ist](#p2-karte-mit-medien-auffüllen-bis-sie-voll-ist) | Idee |
 | P3 | 2026-12-26 | [Testsuite für alle wesentlichen Plattformen](#p3-testsuite-für-alle-wesentlichen-plattformen) | Idee, Konzept fehlt noch |
-| P4 | 2026-12-26 | [Spiele in der ganzen Sammlung suchen](#p4-spiele-in-der-ganzen-sammlung-suchen) | Idee |
+| P4 | 2026-12-26 | [Spiele in der ganzen Sammlung suchen](#p4-spiele-in-der-ganzen-sammlung-suchen) | gebaut 2026-12-27 im Zweig `new-interface` (P6, Schritt 2) |
+| P5 | 2026-12-27 | [Spiele als Bilderraster](#p5-spiele-als-bilderraster) | Idee |
+| P6 | 2026-12-27 | [Neue Oberfläche: Weg, Suche, Filter](#p6-neue-oberfläche-weg-suche-filter) | beschlossen, wird vor der Beta gebaut (User 2026-12-28) |
+| P7 | 2026-12-28 | [Spiele und Angaben von einem Gerät übernehmen](#p7-spiele-und-angaben-von-einem-gerät-übernehmen) | Idee für später, nicht zum Launch (User 2026-12-28) |
+| P8 | 2026-12-28 | [Mehrere Geräte in einem Zug aktualisieren](#p8-mehrere-geräte-in-einem-zug-aktualisieren) | Idee |
 
 ## P1: Prüfung gegen DAT-Dateien
 
@@ -19,6 +23,12 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 - Bei mehreren Fassungen eines Spiels die geprüfte bevorzugen, als zusätzliche Regel.
 - Spiele mit falschem Dateinamen sicher erkennen.
 - Auf Wunsch zeigen, was zu einem vollständigen Set fehlt.
+
+**Aussortieren beim Übertragen** (User 2026-12-27): Wenn das Programm weiß, welche Spiele Originale sind, kann es anbieten, alle anderen spätestens beim Übertragen auf das Handheld wegzulassen. Anlass: In vielen Sammlungen stehen bei `nes` zahlreiche Dateien mit „Super Mario“, dem Namen nach meist Hacks. Die Löschwörter (`Hack`, `Remix`) erkennen sie nicht, weil das Wort im Namen fehlt.
+
+- **Drei Gruppen (Vorschlag):** geprüft (Inhalt steht in der Liste); bekannter Name, anderer Inhalt (vermutlich ein Original in schlechter oder veränderter Kopie); unbekannt (Hacks, Übersetzungen, Eigenentwicklungen).
+- **Auswahl im Profil (Vorschlag):** „nur geprüfte Spiele“ oder „ohne unbekannte“. In der Golden Copy bleibt alles, jeder entscheidet je Gerät.
+- **Plattformen ohne Liste** (am Anfang Arcade und CDs): Der Filter gilt dort nicht und sagt das vor dem Export, sonst fehlen ganze Plattformen auf dem Gerät.
 
 **Mögliche Schritte**
 
@@ -92,10 +102,94 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 1. Das Feld findet Plattformen wie bisher und dazu Spiele. Jede Plattform mit Treffern steht in der Liste, darunter ihre gefundenen Spiele.
 2. `Enter` auf einem Spiel öffnet seine Plattform an dieser Stelle.
 
+**So gebaut** (2026-12-27, Fenster und Terminal)
+
+- **Gesucht wird** im Dateinamen, auch in dem verworfener Fassungen, und im Namen aus der `gamelist.xml`.
+- **Alle Spiele:** auch verworfene, diese in Rot.
+- **Tempo:** Die Suche liest nur die Datenbank, keine Ordner. Gemessen mit 25.000 Spielen auf 50 Plattformen: rund 0,1 Sekunden je Buchstabe. Ab 500 Treffern zeigt jede Plattform nur ihre ersten 20.
+- **Noch nicht gescannte Plattformen:** Die Statuszeile nennt ihre Zahl.
+- **Golden Copy:** Dort sucht das Feld genauso, in den Spielen der Golden Copy.
+- **Noch offen:** Tempo mit einer Datenbank auf der NAS.
+
+## P5: Spiele als Bilderraster
+
+**Stand:** gebaut 2026-12-27 im Zweig `new-interface` als Teil von [P6](#p6-neue-oberfläche-weg-suche-filter), Schritt 4: nur im Fenster und nur in der Golden Copy. Auf der Karte steht die Boxart, sonst der Screenshot, sonst das nächste Bild; ohne Bild der Name. Gemessen mit 1.049 Arcade-Spielen: Seite öffnen 0,8 s, Blättern unter 0,1 s.
+
+**Worum es geht** (User 2026-12-27): Spiele als Karten mit Bild und Namen nebeneinander zeigen, umschaltbar zur Liste. Das macht Lust auf die fertige Sammlung und erhöht den „Haben-wollen“-Faktor. Anregung: die Spieleseite des [muOS Anbernic Manager](https://github.com/aaronns87/muos-anbernic-manager). Übernommen wird nur die Idee, kein Code und keine Symbole (das Projekt steht unter AGPL, unseres unter GPLv3).
+
+**Wie es heute ist:** Spiele stehen in Listen. Bilder zeigt nur die Ansicht eines einzelnen Spiels.
+
+**Entschieden** (User 2026-12-27): Das Programm bleibt bei Python; eine Oberfläche mit TypeScript und Server ist dafür zu aufwendig. Das Raster entsteht also im vorhandenen Fenster.
+
+**Mögliche Schritte**
+
+1. Auf der Seite der Golden Copy ein Knopf, der zwischen Liste und Raster umschaltet.
+2. Jede Karte zeigt Bild, Name und wenige Angaben, etwa Jahr und Bewertung. `Enter` oder ein Doppelklick öffnet die Spielansicht.
+3. Größe der Karten einstellbar.
+
 **Vorher zu klären**
 
-- **Wonach gesucht wird:** nur im Dateinamen, wie beim Filter einer Plattform, oder auch im Titel aus der `gamelist.xml`. Vorschlag: beides.
-- **Welche Spiele:** alle oder nur behaltene. Vorschlag: alle, verworfene wie in der Spieleliste gekennzeichnet.
-- **Tempo:** Bei großen Sammlungen muss die Liste beim Tippen flüssig bleiben.
-- **Noch nicht gescannte Plattformen:** Dort kennt das Programm keine Spiele; ein Hinweis sollte das sagen.
-- **Seite der Golden Copy:** Sie hat dasselbe Feld. Soll es dort genauso suchen?
+- **Wo:** Vorschlag: zuerst nur in der Golden Copy. Zum Aussortieren in der Sammlung ist die Liste besser, weil sie alle Fassungen mit ihren Hinweisen zeigt.
+- **Welches Bild:** Cover, Screenshot oder das gemischte Bild, und was eine Karte ohne Bild zeigt.
+- **Tempo:** Bei Tausenden von Spielen dürfen nur die sichtbaren Bilder geladen werden, auch von einer NAS. Vorher an einer großen Plattform messen.
+- **Terminal-Version:** Vorschlag: dort bei der Liste bleiben.
+
+## P6: Neue Oberfläche: Weg, Suche, Filter
+
+**Worum es geht** (User 2026-12-27): Die Oberfläche wird überarbeitet, ohne klassische Menüstruktur, und zwar noch vor dem Start der Beta in den Foren (User 2026-12-28): Ein so großer Umbau kurz danach käme bei den Nutzern vielleicht nicht gut an, und getestet werden muss er ohnehin. Sammlung (Collections View), Plattform (Platform View) und Golden Copy bekommen denselben Rahmen. Das Konzept mit gezeichneten Entwürfen liegt als PDF beim User („UI-Konzept“, 2026-12-27).
+
+**Der Rahmen**
+
+1. **Weg:** drei Stationen, Sammlung → Golden Copy → Geräte, jede mit ihrer wichtigsten Zahl und dem, was offen ist.
+2. **Suche:** immer an derselben Stelle, findet Spiele und Plattformen.
+3. **Filter:** Plattform, Genre, Bewertung, Jahr, Zustand. Sie ändern nur die Anzeige.
+4. **Ein farbiger Knopf** für den nächsten sinnvollen Schritt, Selteneres unter „Mehr“.
+5. **Liste** und Statuszeile wie heute. Die Tasten behalten ihre Bedeutung.
+
+**Schritte,** jeder einzeln zu veröffentlichen:
+
+1. Rahmen auf allen drei Seiten: gebaut 2026-12-27 im Zweig `new-interface`, mit der neuen Schrift (Merkliste 202) und „Abgleichen“ (209); vom User getestet
+2. Suche über alle Plattformen ([P4](#p4-spiele-in-der-ganzen-sammlung-suchen)): gebaut 2026-12-27 im Zweig `new-interface`; vom User getestet
+3. Filter statt der drei Ansichten; Tausch-Taste (Merkliste 208): gebaut 2026-12-27 im Zweig `new-interface`; vom User getestet
+4. Golden Copy: mehrere Spiele auf einmal sperren, „Andere Fassung“ wählen, Bilderraster ([P5](#p5-spiele-als-bilderraster)), Suche und Filter bei den Spielen: gebaut 2026-12-27 im Zweig `new-interface`; vom User getestet
+5. Eigene Seite „Geräte“ mit Profilen und Export: alle Geräte mit ihrem Stand, was der nächste Export ändern würde, und der Platz auf der Karte. Entwurf vom User bestätigt (2026-12-27); dazu die Anzeige, ob das Gerät online ist (Merkliste 260). Gebaut 2026-12-28 im Zweig `new-interface`; der User probiert es aus
+
+**Entschieden** (User 2026-12-27)
+
+- **Eigene Seite „Geräte“:** ja, in Schritt 5.
+- **Start:** mit der Sammlung wie heute, keine eigene Startseite.
+- **Golden Copy:** Plattformen als Liste, Spiele als Bilder; das Programm merkt sich die letzte Wahl.
+- **Bilderraster:** unter dem Namen Jahr und Bewertung, in derselben Zeile rechtsbündig die Anzahl der Spieler.
+- **Die drei Ansichten** unter der Spieleliste entfallen, der Filter „Zustand“ ersetzt sie; `1`, `2` und `3` setzen ihn.
+
+**Vorher zu klären**
+
+- **Tempo:** Suche und Bilder an einer großen Sammlung messen, auch auf einer NAS.
+- **Dokumentation:** Fast alle Bilder in Handbüchern und Tutorials werden neu. Die Videos entstehen erst mit der neuen Oberfläche.
+
+## P7: Spiele und Angaben von einem Gerät übernehmen
+
+**Idee** (User 2026-12-28): Wird ein neues Gerät angeschlossen, bietet das Programm an, was es dort findet und noch nicht kennt, zu übernehmen: ROMs und Informationen. Zum Launch gibt es das nicht.
+
+**Vorher zu klären**
+
+- **Wohin:** Die Sammlung wird nur gelesen. Die ROMs brauchen also einen eigenen Platz, etwa im Game-Repository, der als weitere Sammlung eingebunden ist.
+- **Unbekannt:** am Inhalt erkannt, nicht nur am Namen; andere Fassungen eines vorhandenen Spiels getrennt nennen.
+- **Informationen:** was dazugehört (Beschreibungen, Bewertungen, Medien) und ob auch Favoriten, Spielzeiten und Spielstände. Vorhandene Angaben bleiben, das Gerät füllt nur Lücken.
+- **Auswahl:** erst zeigen, was gefunden wurde, je Plattform wählbar; auf dem Gerät ändert sich nichts.
+
+## P8: Mehrere Geräte in einem Zug aktualisieren
+
+**Idee** (User 2026-12-28): Mehrere Handhelds gleichzeitig auf den Stand der Golden Copy bringen. Heute läuft ein Export nach dem anderen, und jeder wird einzeln gestartet.
+
+**Zwei Stufen**
+
+1. **Alle aktualisieren:** ein Knopf für alle Geräte, die online sind. Alle Fragen kommen vorher, danach laufen die Exporte ohne weiteres Zutun nacheinander.
+2. **Gleichzeitig:** Exporte auf verschiedene Karten und Netzgeräte laufen nebeneinander. Das spart Zeit, wenn die Karten selbst die langsamste Stelle sind; an einem gemeinsamen Kartenleser, USB-Hub oder im selben WLAN bringt es wenig.
+
+**Vorher zu klären**
+
+- **Messen:** wie viel zwei und drei Karten gleichzeitig bringen, an einem gemeinsamen und an getrennten USB-Anschlüssen. Davon hängt ab, ob sich Stufe 2 lohnt.
+- **Fehler:** Eine volle oder gezogene Karte hält nur den eigenen Export an, die anderen laufen weiter.
+- **Anzeige:** entschieden (User 2026-12-28): keine Gesamtübersicht. Die Seite Geräte bleibt, wie sie ist; wer ein Gerät in der Tabelle wählt, sieht darunter dessen Export.
+- **Sicherheit:** nie zwei Exporte auf dieselbe Karte; die Fragen zu fremden Karten und vielen entfallenden Spielen bleiben je Gerät.

@@ -33,12 +33,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from translations import DEFAULT_LANGUAGE, LANGUAGES, NO_REGION_WORDS, current_language, set_language, tr
-from workbench_regions import LANGUAGES as LANGUAGES_OF_REGIONS, REGIONS, with_letters
+from workbench_regions import BELONGS_TO, LANGUAGES as LANGUAGES_OF_REGIONS, REGIONS, with_letters
 from workbench_state import config_folder
 
 NO_REGION = "none"
 REVIEW_ALL = "all"
-# The radio button values in the window; without --review the saved choice applies there.
+# The state filter a list opens with (workbench_filter.LIST_STATES); without --review it shows every game.
 _REVIEW_SCOPES = {REVIEW_ALL: "marked"}
 DEFAULT_CONFIG_PATH = config_folder() / "redundanz_config.json"  # next to the program, or in the Docker container's /config
 DEFAULT_CONFIG = {
@@ -390,6 +390,10 @@ class Config:
             return False
         return self._ranks[tag] < self._none_rank or tag in self._aliased
 
+    def names_region(self, tag: str) -> bool:
+        """is_region, or a mark that belongs to one: "(World)", "(NP)"."""
+        return self.is_region(tag) or any(self.is_region(self._region(name)) for name in BELONGS_TO.get(tag, ()))
+
     def _position(self, tag: str) -> int | None:
         """The place of a bracket part in the priority list; a keyword also matches "Beta 2"."""
         tag = self.canonical(tag)
@@ -397,6 +401,9 @@ class Config:
             return None
         if tag in self._ranks:
             return self._ranks[tag]
+        if tag in BELONGS_TO:  # a region that is not in the list counts as "none", so it is never pushed back
+            place = min(self._ranks.get(self._region(name), self._none_rank) for name in BELONGS_TO[tag])
+            return place if place != self._none_rank else None
         positions = [index for index, entry in enumerate(self.region_priority)
                      if self.canonical(entry) != NO_REGION and _matches_tag(tag, [entry])]
         return min(positions) if positions else None
@@ -504,6 +511,9 @@ class Config:
         """The keyword in another spelling: "Deutschland" means "(Germany)". A language counts only alone in its
         bracket: the keyword "Deutsch" means "(German)", never "(En,Fr,De)"."""
         part = self.canonical(part)
+        if BELONGS_TO.get(part) == (next((region for region in REGIONS if normalize(region) == self.canonical(name)),
+                                         None),):
+            return True  # "(NP)" is Japanese
         if part != self.canonical(name):
             return False
         return part in self._aliased or (part in self._languages and len(group) == 1)
@@ -761,11 +771,11 @@ def _adopt_tags_from_zip(entry: Entry, config: Config) -> None:
         if game_key(game) != game_key(entry.game):
             continue
         for tag in map(config.canonical, tags):
-            if config.is_region(tag) and tag not in regions:
+            if config.names_region(tag) and tag not in regions:
                 regions.append(tag)
             elif version_number([tag]):
                 versions.append(tag)
-    if regions and not any(config.is_region(tag) for tag in entry.tags):
+    if regions and not any(config.names_region(tag) for tag in entry.tags):
         entry.tags.extend(regions)
         if entry.tag_groups is not None:
             entry.tag_groups.append(list(regions))  # like one bracket "(USA, Europe)"
@@ -823,17 +833,37 @@ def _rank(entry: Entry, config: Config) -> tuple[int, int]:
     return config.rank(entry.tags, entry.tag_groups)
 
 
+# The marks of old collections, only in square brackets: "(B)" stands for Brazil.
+_BAD_COPY_RE = re.compile(r"\[b\d*(?: [^\]]*)?\]")
+_CHANGED_COPY_RE = re.compile(r"\[(?:[hopft]\d*|T[-+])[^\]]*\]")
+
+
+def _is_bad_copy(entry: Entry) -> bool:
+    """[b], [b1]: a faulty copy; it stays only where the game has no other one (Merkliste 268)."""
+    return _BAD_COPY_RE.search(entry.path.name) is not None
+
+
+def _is_verified(entry: Entry) -> bool:
+    """[!]: a copy checked to be faithful (Merkliste 268)."""
+    return "[!]" in entry.path.name
+
+
 def _sort_key(entry: Entry, config: Config):
     place, best = _rank(entry, config)
+    verified = _is_verified(entry)
     return (
+        _is_bad_copy(entry),
         place,
         best,
         _newest_first(entry.tags),
         # Like a version: The higher number wins, a Beta without a number loses to Beta 1.
         tuple(-part for part in config.keyword_number(entry.tags)) + (1,),
+        # Of two that fit equally well, the verified copy; but no verified pirate copy "[p1][!]" before the original.
+        not verified or _CHANGED_COPY_RE.search(entry.path.name) is not None,
         # In a tie the name with a number in front wins ("073 Batman" before "Batman").
         not has_leading_number(entry.game),
-        len(config.version_key(entry.tags)),
+        len(config.version_key(entry.tags) - {"!"}),
+        not verified,
         entry.is_zip != config.prefer_zip,  # the preferred form first (prefer_zip)
         # Where the rules see no difference, the own collection wins, then the included ones in their order.
         entry.precedence,
@@ -856,6 +886,12 @@ def _may_be_lost(entry: Entry) -> bool:
 def removes_whole_game(result) -> bool:
     """Nothing of the game remains: all its files are marked."""
     return bool(result.marked) and not result.keep
+
+
+def content_differs(result) -> bool:
+    """A file of the game holds something else than the file that is kept instead."""
+    notes = [note for entry in result.keep + result.marked for note in entry.notes]
+    return _has_note(notes, "content_differs", "differs", "warning", "warning_plain")
 
 
 def find_problems(keep: list[Entry], marked: list[Entry]) -> list[str]:
@@ -1026,7 +1062,9 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
             if config.version_key(entry.tags) == best_version:
                 keep.append(entry)
             else:
-                if _rank(entry, config) == _rank(best, config):
+                if _is_bad_copy(entry) and not _is_bad_copy(best):
+                    entry.notes.append(Note("bad_copy"))
+                elif _rank(entry, config) == _rank(best, config):
                     if version_number(entry.tags) < version_number(best.tags):
                         entry.notes.append(Note("older_version"))
                     elif (
@@ -1034,6 +1072,8 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
                         and config.keyword_number(entry.tags) < config.keyword_number(best.tags)
                     ):
                         entry.notes.append(Note("older_beta"))
+                    elif _is_verified(best) and not _is_verified(entry):
+                        entry.notes.append(Note("verified_preferred"))
                     else:
                         entry.notes.append(Note("tie"))
                 else:
@@ -1121,7 +1161,7 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
         covering = _covering_entries(entry, keep)
         if covering:
             entry.notes.append(Note("identical", names=_names(covering)))
-        elif _has_note(entry.notes, "priority", "older_version", "older_beta"):
+        elif _has_note(entry.notes, "priority", "older_version", "older_beta", "bad_copy", "verified_preferred"):
             # Another region or an older version: other content is expected, no problem.
             entry.notes.append(Note("content_differs"))
         else:
@@ -1390,7 +1430,7 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
             size = unpacked_size(item)
             if title and size:
                 same_title.setdefault(f"{game_key(title_without_tags(title))}	{size}	{sequel_numbers(entry.game)}",
-                                      []).append((key, any(config.is_region(tag) for tag in entry.tags)))
+                                      []).append((key, any(config.names_region(tag) for tag in entry.tags)))
     for alike in same_title.values():
         # Regions of one game: at least one of them names a region. Files without any ("Destiny of an Emperor -
         # Rise of Lu Bu V2", "... - Yuan Shaos Revenge") are hacks or editions of their own, however a scraper names them.
@@ -1558,6 +1598,8 @@ class Review:
     # Set when the folder is a platform of a collection: deleting and renaming update its database.
     collection_root: Path | None = None
     directory: Path | None = None
+    # What t did last to a game, until k or x changes it: (game, file kept, file discarded or None).
+    _swaps: dict[int, tuple[GroupResult, Entry, Entry | None]] = field(default_factory=dict, repr=False)
 
     def priority_text(self) -> str:
         return tr(
@@ -1602,6 +1644,7 @@ class Review:
         """Keeps the file and sorts it in where the rules place it."""
         if entry not in result.marked:
             return False
+        self._swaps.pop(id(result), None)
         place = result.place(entry)
         result.marked.remove(entry)
         entry.moved = not entry.moved
@@ -1623,6 +1666,7 @@ class Review:
         """Marks the file for deletion and puts it at the end of the game; a k taken back goes where it was."""
         if entry not in result.keep:
             return False
+        self._swaps.pop(id(result), None)
         result.place(entry)  # before the first move: notes the places
         result.keep.remove(entry)
         entry.moved = not entry.moved
@@ -1632,6 +1676,32 @@ class Review:
         result.retitle()
         self._record_move(entry, kept=False)
         return True
+
+    def swap(self, result: GroupResult, entry: Entry | None = None) -> tuple[Entry | None, Entry | None] | str:
+        """t (Merkliste 208): keeps this discarded file and discards the one kept so far, in one step; on the kept
+        file or the game's row (entry None) what t did last to this game is taken back, else the only discarded one is
+        kept. Returns (kept, discarded), None where there is no such file, or why it cannot say which: "pick" (no or
+        several discarded files), "several" (several kept)."""
+        if entry is None or entry in result.keep:
+            _game, kept, discarded = self._swaps.get(id(result), (None, None, None))
+            if kept is not None and discarded is None:  # nothing was kept before: so again
+                self.demote(result, kept)
+                return None, kept
+            if kept is not None:
+                return self.swap(result, discarded)
+            if len(result.marked) != 1:
+                return "pick"
+            entry = result.marked[0]
+        if entry not in result.marked:
+            return "pick"
+        if len(result.keep) > 1:
+            return "several"
+        before = result.keep[0] if result.keep else None
+        self.promote(result, entry)
+        if before is not None:
+            self.demote(result, before)
+        self._swaps[id(result)] = (result, entry, before)
+        return entry, before
 
     def _record_move(self, entry: Entry, kept: bool) -> None:
         """In a collection, k and x are kept in the database until Proceed or a new scan."""
@@ -1682,8 +1752,11 @@ class Review:
             return 0
         return self.moved_count()
 
-    def status(self, show_all: bool = False, pattern: str = "", only_removed: bool = False) -> str:
-        visible = sum(self.is_visible(result, show_all, pattern, only_removed) for result in self.results)
+    def status(self, show_all: bool = False, pattern: str = "", only_removed: bool = False,
+               visible: int | None = None) -> str:
+        """visible: how many games are shown, where filters leave out more than the view and the text do."""
+        if visible is None:
+            visible = sum(self.is_visible(result, show_all, pattern, only_removed) for result in self.results)
         marked = len(marked_paths(self.results))
         problems = sum(
             bool(result.problems and (result.marked or show_all or has_suspected_save_file(result)))
@@ -1727,7 +1800,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "game repository (give the game repository or the roms folder)")
     mode.add_argument(
         "--review", choices=[REVIEW_ALL],
-        help="open the window with all marked games, whatever view was chosen last",
+        help="open the list with only the games that have discarded alternatives",
     )
     parser.add_argument("--deep-scan", "--full", dest="full", action="store_true",
                         help="with --scan-all: read every file again (deep scan)")
@@ -1741,6 +1814,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--ascii", action="store_true",
         help="terminal version with ASCII characters only, for terminals without UTF-8 "
              "(automatic on the Linux console); implies --tui",
+    )
+    parser.add_argument(
+        "--colors", choices=("auto", "16", "256"), default="auto",
+        help="colors of the terminal version (default: auto); 16 if a terminal shows the 256 colors wrong",
     )
     return parser
 
@@ -2001,7 +2078,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         # None: the terminal version finds out itself whether it may draw more than ASCII.
         return run_tui(analyze, args.directory, scope, config_file, True if args.ascii else None,
-                       config_loader=load_config, practice=args.tutorial)
+                       config_loader=load_config, practice=args.tutorial, colors=args.colors)
 
     # Loaded only here: Without the window the program also runs without tkinter.
     try:

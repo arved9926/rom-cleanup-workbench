@@ -54,6 +54,15 @@ def list_title(info: dict | None, ascii: bool = False) -> str:
     return star + (info.get("name") or "")
 
 
+def players_text(value) -> str:
+    """The number of players as shown: a gamelist names only the most, so "2" is 1-2 (Merkliste 256)."""
+    text = " ".join(str(value or "").split())
+    match = re.fullmatch(r"0*([1-9]\d*)(\+?)", text)
+    if match is None:
+        return text
+    return f"1-{match[1]}{match[2]}" if int(match[1]) > 1 else match[1] + match[2]
+
+
 def _value(column: str, value) -> str | None:
     if value is None or value == "":
         return None
@@ -61,6 +70,8 @@ def _value(column: str, value) -> str | None:
         return tr("game.yes") if value else None
     if column == "rating":
         return f"{value * 5:g} / 5  ({value:g})"
+    if column == "players":
+        return players_text(value) or None
     if column == "playtime":
         hours, rest = divmod(int(value), 3600)
         return f"{hours}:{rest // 60:02d} h"
@@ -335,7 +346,7 @@ def game_facts(result, info_by_rom: dict, ascii: bool = False) -> dict[str, str]
             continue
         year = str(info.get("release_date") or "")[:4]
         facts = {"rating": stars(info.get("rating"), ascii),
-                 "players": " ".join(str(info.get("players") or "").split()),
+                 "players": players_text(info.get("players")),
                  "year": year if len(year) == 4 and year.isdigit() else ""}
         if any(facts.values()):
             return facts
@@ -345,7 +356,7 @@ def game_facts(result, info_by_rom: dict, ascii: bool = False) -> dict[str, str]
 LIST_ORDERS = ("name", "genre", *FACT_COLUMNS)  # how the list may be sorted: a click on a heading
 
 
-def _fact_values(result, info_by_rom: dict) -> dict:
+def fact_values(result, info_by_rom: dict) -> dict:
     """Rating (0 to 1), most players and year as numbers, from the same file as game_facts; None if unknown."""
     for entry in result.keep + result.marked:
         info = info_of(info_by_rom, entry.path)
@@ -365,7 +376,7 @@ def _fact_values(result, info_by_rom: dict) -> dict:
 def fact_sort_key(column: str, result, info_by_rom: dict) -> tuple:
     """The sort key for a click on Rating (best first), Players (most first) or Year (oldest first);
     games without a value come last. Sorting is stable, so equal games stay in the order of names."""
-    value = _fact_values(result, info_by_rom)[column]
+    value = fact_values(result, info_by_rom)[column]
     if value is None:
         return (1, 0)
     return (0, value if column == "year" else -value)

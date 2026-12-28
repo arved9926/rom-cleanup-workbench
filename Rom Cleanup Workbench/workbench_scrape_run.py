@@ -324,7 +324,7 @@ def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, co
     from workbench_golden import _heirs
     from workbench_ports import ports_folder
     from workbench_profiles import games_parts
-    from workbench_db import folder_path
+    from workbench_db import folder_path, is_document
 
     store = AnswerStore(collection)
     heirs = _heirs(plan.root, results, members)
@@ -346,7 +346,8 @@ def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, co
                   if PurePosixPath(item.name).suffix.casefold() in _SHEETS]
         for item in facts:
             path = directory / item.name
-            if _path_key(path) not in kept_files or is_side_file(item.name) or item.name in belongs \
+            if _path_key(path) not in kept_files or is_side_file(item.name) or is_document(item.name) \
+                    or item.name in belongs \
                     or _is_track(item.name, sheets):
                 continue
             info = infos[folder].get(item.name) or by_rom[folder].get(item.name.casefold())
@@ -751,6 +752,8 @@ def search_text(one: OneGame) -> str:
 def search_games(client: Client, one: OneGame, text: str) -> list[Hit]:
     """The games of the system whose name fits, the likeliest first; one request. Files that are no game, which
     ScreenScraper lists too, are left out."""
+    from workbench_view import players_text
+
     hits = []
     regions = region_codes(PurePosixPath(one.rom).name, one.config)
     for data in client.search(text.strip(), one.system):
@@ -763,7 +766,7 @@ def search_games(client: Client, one: OneGame, text: str) -> list[Hit]:
         facts = translate(data, list(FIELDS), one.languages, regions).values
         base = one.base(game)
         hits.append(Hit(game, html.unescape(name), (facts.get("release_date") or "")[:4], facts.get("publisher") or "",
-                        facts.get("players") or "", data,
+                        players_text(facts.get("players")), data,
                         translate(data, missing(base, one.wanted), one.languages, regions), base is not one.info,
                         facts.get("description") or ""))
     return hits

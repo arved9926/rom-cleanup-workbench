@@ -35,7 +35,7 @@ import os
 import re
 import shutil
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
@@ -96,6 +96,7 @@ class GoldenPlan:
     away: list = field(default_factory=list)  # [(name, folder)] included collections that cannot be reached now
     enriched: list = field(default_factory=list)  # [(name, games)] filled from a collection only for its information
     to_keep: list = field(default_factory=list)  # [path] media taken from another collection, copied into the repository
+    whole: bool = True  # every platform was looked at, not only those out of date
     parts: dict = field(default_factory=dict)  # golden file -> the golden file of its game (a disc -> its .m3u, 179)
 
     @property
@@ -1233,12 +1234,19 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
     left_out = {row.folder for row in rows if row.parent and not row.merged_into}  # what they had there goes
     rows = [row for row in rows if not row.merged_into and not row.parent]  # a subfolder left out stays out
     rows.sort(key=lambda row: (row.folder != row.system, row.folder.casefold()))
+    members_of = {row.folder: (row.folder, *row.sources) for row in rows}
     with Collection(root) as collection:
         own_files = collection.golden_files()
         # folders of ports an earlier version put loose into it: now they go there as they are (Merkliste 144)
         left_out |= {folder for folder in {listed[0] for listed in own_files.values()}
                      if "/" in folder and ports_folder(folder_path(root, folder).parent)}
         plan.away = [(name, folder) for name, folder in collection.sources() if not folder.is_dir()]
+        settled = _settled(collection, root, golden, config, rows, own_files)
+        for row in rows:
+            if row.folder in settled:
+                plan.platforms += [(folder, golden_target(row)) for folder in (row.folder, *row.sources)]
+        plan.whole = not settled
+        rows = [row for row in rows if row.folder not in settled]
         # What the planning asks the network drive, read beforehand and side by side (Merkliste 52): the game
         # files of every folder and the folders of their media.
         members = [folder for row in rows if row.state not in NO_GAMES_STATES for folder in (row.folder, *row.sources)]
@@ -1255,10 +1263,44 @@ def golden_plan(root: Path, config, progress=None, scan: bool = False, scanning=
         jobs[path] = Job(path, entries[0][0], text=build_gamelist(_distinct_names(_one_entry_per_file(
             [entry for _folder, entry in entries]), name), None, name))
     _compare(plan, jobs, own_files, built | left_out, comparing, stamps)
+    plan.current += sum(1 for folder, *_file in own_files.values() if folder in {
+        folder for name in settled for folder in members_of[name]})
     plan.free = _free_space(golden)
     if plan.free is not None and plan.needed > plan.free:
         plan.problem = tr("golden.no_space", needed=megabytes(plan.needed), free=megabytes(plan.free))
+    if scan and plan.problem is None and not plan.has_work() and golden.is_dir():
+        run_golden(plan)  # writes no file: notes that every platform is up to date now
     return plan
+
+
+LAYOUT = "1"  # raise it when the program writes other names or other gamelist.xml files: F12 then looks everywhere
+PROGRAM = "golden_layout"  # stamps table: the LAYOUT with which every platform was looked at last
+
+
+def _settled(collection, root: Path, golden: Path, config, rows, own_files: dict) -> set[str]:
+    """The platforms F12 need not look at (Merkliste 243): up to date by the database, no file came or went in their
+    folder of the golden copy, no scraper wrote there, and none of the others shares it. None where nothing is out
+    of date, after an update that writes something else (LAYOUT) or of a golden copy from an older version: then every file is compared,
+    which also finds what changed there without leaving a trace."""
+    from workbench_db import NO_GAMES, daphne_folder, folder_path, golden_state, golden_target
+
+    if collection.stamp(FOLDER_TIMES) is None or collection.stamp(PROGRAM) != LAYOUT:
+        return set()
+    states = {row.folder: golden_state(collection, row, config) for row in rows}
+    current = {folder for row in rows if states[row.folder] == GOLDEN_CURRENT for folder in (row.folder, *row.sources)}
+    places: dict[str, set] = {}  # platform folder -> the golden folders its files lie in
+    for path, listed in own_files.items():
+        places.setdefault(listed[0], set()).add(path.partition("/")[0].casefold())
+    whole = {row.folder for row in rows if row.state == NO_GAMES or (  # copied as they are, always looked at
+        not row.has_games and daphne_folder(folder_path(root, row.folder)))}
+    touched = {name.casefold() for name in (*_changed_folders(golden, collection), *scraped_folders(root))}
+    if not touched and not any(state in (GOLDEN_MISSING, GOLDEN_OUTDATED) for state in states.values()) \
+            and not places.keys() - current - whole:
+        return set()
+    busy = touched | {name for folder, names in places.items() if folder not in current for name in names} \
+        | {golden_target(row).casefold() for row in rows if row.folder not in current}
+    return {row.folder for row in rows if row.folder in current and golden_target(row).casefold() not in busy
+            and not any(places.get(folder, set()) & busy for folder in (row.folder, *row.sources))}
 
 
 def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict, taken: dict, gamelists: dict,
@@ -1374,7 +1416,7 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
         pass  # the included collections are known (folder_path, source_unreachable)
     stamps = stamps if stamps is not None else _Stamps()
     folders: dict[str, bool] = {}
-    stamps.prefetch({(plan.golden / path).parent for path in jobs} | {(plan.golden / path).parent for path in own_files}
+    stamps.prefetch({(plan.golden / path).parent for path in jobs}
                     | {job.source.parent for job in jobs.values() if job.text is None and job.source is not None})
 
     def is_folder(folder: str) -> bool:
@@ -1515,22 +1557,36 @@ class TimeLeft:
     def add(self, size: int, files: int = 0) -> None:
         self.done += max(size, 0) + files * self.FILE_COST
 
+    def seconds(self) -> float | None:
+        elapsed = self.clock() - self.start
+        if elapsed < 20 or self.done <= 0 or self.total <= self.done:
+            return None
+        return elapsed * (self.total - self.done) / self.done
+
+    def span(self) -> str:
+        """"2 h 10 min" or "under 1 min", or nothing yet."""
+        from translations import tr
+
+        seconds = self.seconds()
+        if seconds is None:
+            return ""
+        if seconds < 60:
+            return tr("time.below_minute")
+        if seconds < 3600:
+            return tr("time.minutes", minutes=max(1, round(seconds / 60)))
+        hours, minutes = divmod(round(seconds / 60), 60)
+        return tr("time.hours", hours=hours, minutes=minutes)
+
     def text(self) -> str:
         """", noch etwa 2 h 10 min" for the end of a progress line, or nothing yet."""
         from translations import tr
 
-        elapsed = self.clock() - self.start
-        if elapsed < 20 or self.done <= 0 or self.total <= self.done:
+        seconds = self.seconds()
+        if seconds is None:
             return ""
-        seconds = elapsed * (self.total - self.done) / self.done
         if seconds < 60:
             return tr("time.under_minute")  # not "about less than a minute" (Merkliste 100)
-        if seconds < 3600:
-            span = tr("time.minutes", minutes=max(1, round(seconds / 60)))
-        else:
-            hours, minutes = divmod(round(seconds / 60), 60)
-            span = tr("time.hours", hours=hours, minutes=minutes)
-        return tr("time.left", span=span)
+        return tr("time.left", span=self.span())
 
 
 class Stages:
@@ -1639,6 +1695,8 @@ def run_golden(plan: GoldenPlan, progress=None) -> GoldenOutcome:
             built = datetime.now().isoformat(timespec="seconds")
             for folder, key in plan.keys.items():
                 collection.save_golden_key(folder, key, built)
+            if plan.whole:
+                collection.set_stamp(PROGRAM, LAYOUT)
         _save_folder_times(plan.golden, collection)
     return outcome
 
@@ -1755,6 +1813,11 @@ class GoldenGame:
     edited: set = field(default_factory=set)  # its fields changed by hand (e), marked ✎ (Merkliste 32)
     rom: str | None = None  # its name in the source folder, where source is a whole path (included collection)
     choice: object = None  # workbench_profiles.Choice: what the chosen profile decides about it, x and k change it
+    on_device: str | None = None  # the page of a device: "new" or "changed" at its next export
+    leaving: bool = False  # discarded in the collection by hand since: the next F12 replaces or removes it
+    scraped: str | None = None  # when something of it came from ScreenScraper ("": not known), None: nothing did
+    boxes: set = field(default_factory=set)  # media named <image> that were box art in the collection
+    origins: dict = field(default_factory=dict)  # path of a medium in its entry -> the collection it comes from
 
     @property
     def source_rom(self) -> str:
@@ -1786,11 +1849,11 @@ class GoldenGame:
 
     def facts(self, ascii: bool = False) -> dict[str, str]:
         """Rating as stars, players and year as the list of a platform shows them."""
-        from workbench_view import stars
+        from workbench_view import players_text, stars
 
         year = str(self.info.get("release_date") or "")[:4]
         return {"rating": stars(self.info.get("rating"), ascii),
-                "players": " ".join(str(self.info.get("players") or "").split()),
+                "players": players_text(self.info.get("players")),
                 "year": year if len(year) == 4 and year.isdigit() else ""}
 
     def sort_key(self, column: str) -> tuple:
@@ -1812,6 +1875,10 @@ class GoldenGame:
         if column == "players":
             numbers = [int(number) for number in re.findall(r"\d+", str(self.info.get("players") or ""))]
             return (0, max(numbers)) if numbers else (1, 0)
+        if column == "on_device":
+            from workbench_devices import game_text
+
+            return (0, game_text(self).casefold())
         if column == "year":
             year = self.facts()["year"]
             return (0, int(year)) if year else (1, 0)
@@ -1842,13 +1909,15 @@ class GoldenPage:
     games: list = field(default_factory=list)  # GoldenGame, by name
     selection: object = None  # of the chosen profile; None: the whole golden copy
     platform: str | None = None  # the folder of the collection
+    device: bool = False  # the games of a device: every folder, with what its profile does (workbench_devices)
+    name: str = ""  # platform as it is shown: one that only an included collection has by its folder here
 
 
 def _read_entries(gamelist: Path) -> dict | None:
     """The entries of a gamelist.xml of the golden copy: rom path -> (info, media); None without one."""
     import xml.etree.ElementTree as ET
 
-    from workbench_gamelist import FIELDS, MEDIA_TAGS, _value
+    from workbench_gamelist import FIELDS, MEDIA_TAGS, _value, scale_ratings
 
     try:
         tree = ET.parse(gamelist)
@@ -1860,6 +1929,9 @@ def _read_entries(gamelist: Path) -> dict | None:
         info, media = {}, {}
         for child in game:
             text = (child.text or "").strip()
+            if child.tag == "scrap" and child.attrib:  # who fetched it and when; it has no text (Merkliste 279)
+                info.setdefault("extra", []).append(["scrap", text, dict(child.attrib)])
+                continue
             if not text:
                 continue
             if child.tag in FIELDS:
@@ -1867,34 +1939,44 @@ def _read_entries(gamelist: Path) -> dict | None:
                 if value is not None:
                     info[FIELDS[child.tag]] = value
             elif child.tag == "genreid":
-                info["extra"] = [["genreid", text, {}]]
+                info.setdefault("extra", []).append(["genreid", text, {}])
             elif child.tag in MEDIA_TAGS or text.startswith(f"./{MEDIA_FOLDER}/"):
                 media.setdefault(child.tag, []).append(text)
         entries[rom] = (info, media)
+    scale_ratings([info for info, _media in entries.values()])
     return entries
 
 
-def golden_page(root: Path, platform: str, state: str | None = None, selection=None) -> GoldenPage:
+def golden_page(root: Path, platform: str | None, state: str | None = None, selection=None) -> GoldenPage:
     """What the golden copy holds for a platform of the overview (with the folders that go into it): per folder
     where it is, its game files, size, media and gamelist.xml; and every game file with what its gamelist.xml
     says. With a profile's selection (workbench_profiles.select), the files it leaves out carry the reason.
-    Reads the database's list of the golden copy's files and its gamelist.xml; changes nothing."""
+    platform None: every folder (the page of a device). Reads the database's list of the golden copy's files and
+    its gamelist.xml; changes nothing."""
     from translations import tr
-    from workbench_db import Collection
+    from workbench_db import Collection, media_origin, scraped_on, split_key
+    from workbench_gamelist import is_box_art
 
     root = Path(root)
     golden = golden_folder(root)
-    title = tr("golden.view.title", platform=platform)
     with Collection(root) as collection:
-        members = set(collection.members(platform))
+        members = set(collection.members(platform)) if platform is not None else set()
         members |= {key for key, target in collection.merges().items() if target in members}  # its subfolders
-        files = {path: values for path, values in collection.golden_files().items() if values[0] in members}
+        files = {path: values for path, values in collection.golden_files().items()
+                 if platform is None or values[0] in members}
         locked = collection.locked_games()
-        edited = {folder: {rom: info["edited"] for rom, info in collection.game_info(folder).items() if info["edited"]}
-                  for folder in {values[0] for values in files.values()}}
+        known = {folder: collection.game_info(folder) for folder in {values[0] for values in files.values()}}
+        edited = {folder: {rom: info["edited"] for rom, info in games.items() if info["edited"]}
+                  for folder, games in known.items()}
+        scraper_days = collection.scraper_days()
+        discarded = {folder: {rom for rom, (_size, _mtime, decision) in collection.moves(folder).items()
+                              if decision == "delete"} for folder in edited}
     names = sorted({path.split("/", 1)[0] for path in files}, key=str.casefold)
+    source, name = split_key(platform) if platform is not None else (None, "")  # "+Backup|SFC": never shown so
+    shown = names[0] if source is not None and names else name
+    title = tr("golden.view.title", platform=shown)
     if golden is None or not names:
-        return GoldenPage(title, "", [("note", tr("golden.view.none", platform=platform))], None)
+        return GoldenPage(title, "", [("note", tr("golden.view.none", platform=shown))], None, name=shown)
     source_roms = _SourceRoms(root)
     blocks: list = []
     games: list = []
@@ -1948,9 +2030,18 @@ def golden_page(root: Path, platform: str, state: str | None = None, selection=N
             game.choice = choice
             game.rom = source_roms.rom(source_folder, source)
             game.edited = set(edited.get(source_folder, {}).get(game.source_rom, set()))
+            game.leaving = game.source_rom in discarded.get(source_folder, ())
+            sources = {medium: files.get(f"{name}/{medium.removeprefix('./')}", (None, None))[1]
+                       for paths in game_media.values() for medium in paths}
+            game.origins = {medium: media_origin(source, root) for medium, source in sources.items()}
+            game.boxes = {medium for medium, source in sources.items() if source is not None and is_box_art(source)}
+            game.scraped = max((day for day in (scraped_on(sources.values(), scraper_days),
+                                                known.get(source_folder, {}).get(game.source_rom, {}).get("scraped"))
+                                if day is not None), default=None)
             games.append(game)
     subtitle = str(golden / names[0]) if len(names) == 1 else str(golden)
-    return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"), selection, platform)
+    return GoldenPage(title, subtitle, blocks, golden / names[0], sort_games(games, "name"), selection, platform,
+                      name=shown)
 
 
 def lock_game(root: Path, game: GoldenGame, locked: bool) -> bool:
@@ -2007,36 +2098,6 @@ def exclude_game(root: Path, game: GoldenGame, exclude: bool) -> tuple[bool, str
     return lock_game(root, game, exclude), tr("golden.locked" if exclude else "golden.unlocked", name=game.name)
 
 
-def platform_question(selection, folder: str, take: bool) -> tuple[str, list] | None:
-    """(text, buttons) of the question behind x and k on a folder of the golden copy with a profile chosen
-    (Merkliste 153): all of its games; the answer True does it, "rules" takes the choices by hand there back.
-    None: nothing to choose there."""
-    from translations import tr
-
-    own = [choice for choice in selection.choices if choice.folder == folder and choice.reason != "locked"]
-    taken = sum(choice.reason is None for choice in own)
-    by_hand = sum(choice.by_hand is not None for choice in own)
-    buttons = []
-    if taken < len(own) if take else taken:
-        buttons.append(("profile.hand_all_in" if take else "profile.hand_all_out", True))
-    if by_hand:
-        buttons.append(("profile.hand_rules", "rules"))
-    if not buttons:
-        return None
-    text = tr("profile.hand_platform", folder=folder, taken=taken, total=len(own), by_hand=by_hand,
-              profile=selection.profile.name)
-    return text, [*buttons, ("settings.cancel", None)]
-
-
-def take_platform(root: Path, selection, folder: str, answer, take: bool) -> str:
-    """Does what platform_question was answered; returns the line for the status."""
-    from translations import tr
-    from workbench_profiles import choose_by_hand
-
-    own = [choice for choice in selection.choices if choice.folder == folder]
-    count = choose_by_hand(root, selection, own, None if answer == "rules" else take)
-    return tr("profile.hand_platform_rules" if answer == "rules" else "profile.hand_platform_in" if take
-              else "profile.hand_platform_out", folder=folder, count=count, profile=selection.profile.name)
 
 
 FILE_NAME_STAMP = "filename|"  # + folder|rom of the collection: the file name planned by hand (Merkliste 94)
@@ -2103,7 +2164,8 @@ def edit_golden_game(root: Path, game: GoldenGame, form: dict) -> list[str]:
         changed = collection.save_edits(game.source_folder, game.source_rom, values)
     for column in changed:
         if column == "genreid":
-            game.info["extra"] = [["genreid", str(values[column]), {}]] if values.get(column) else []
+            others = [item for item in game.info.get("extra") or [] if item[0] != "genreid"]
+            game.info["extra"] = others + ([["genreid", str(values[column]), {}]] if values.get(column) else [])
         elif column in values:
             if values[column] in (None, ""):
                 game.info.pop(column, None)
@@ -2111,6 +2173,16 @@ def edit_golden_game(root: Path, game: GoldenGame, form: dict) -> list[str]:
                 game.info[column] = values[column]
     game.edited |= set(changed)
     return changed
+
+
+def take_gift(game: GoldenGame, gift) -> None:
+    """What the user just picked at ScreenScraper, on the page at once; its gamelist.xml gets it at the next F12."""
+    from datetime import datetime
+
+    game.info.update(gift.values)
+    for category, path in gift.media.items():
+        game.media.setdefault(category, []).append(Path(path).as_posix())
+    game.scraped = datetime.now().isoformat(timespec="seconds")
 
 
 def golden_game_blocks(game: GoldenGame, golden: Path | None = None, wanted=(), versions=None) -> tuple[str, str, list]:
@@ -2126,6 +2198,11 @@ def open_in_file_manager(folder: Path) -> str | None:
     import subprocess
     import sys
 
+    from translations import tr
+
+    if sys.platform not in ("win32", "darwin") and not (
+            shutil.which("xdg-open") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))):
+        return tr("golden.view.no_file_manager")  # over SSH or on the console (Merkliste 222)
     try:
         if sys.platform == "win32":
             os.startfile(str(folder))  # noqa: S606 - the user's own folder
@@ -2149,6 +2226,7 @@ class GoldenRow:
     gamelist: bool = False
     state: str | None = None  # missing, current or outdated as the overview's column; scraped: a scraper added
     points: int | None = None  # the metadata points of its games, from its gamelist.xml (None: none read)
+    found: list = field(default_factory=list)  # (name, file, size, workbench_filter.Facts) of each game, for the search
 
     @property
     def folder(self) -> str:  # as the overview's rows: workbench_platforms.group_rows groups by it
@@ -2170,7 +2248,21 @@ def complete_of(rows) -> int | None:
     return percent(sum(row.points for row in counted), sum(row.games for row in counted) * METADATA_TOTAL)
 
 
-_POINTS: dict = {}  # gamelist.xml -> (its size and time, rom -> points), so that g reads each one once
+# gamelist.xml -> (its size and time, rom -> points, rom -> (name, facts for the filters)), so that g reads each one once
+_POINTS: dict = {}
+
+
+def _filter_facts(info: dict, media):
+    """What the filters of the golden copy's page look at in one entry of a gamelist.xml."""
+    from workbench_db import has_metadata
+    from workbench_filter import NO_DESCRIPTION, NO_PICTURE, Facts
+    from workbench_profiles import genre_number
+
+    rating, year = info.get("rating"), str(info.get("release_date") or "")[:4]
+    missing = [state for state, field_name in ((NO_PICTURE, "image"), (NO_DESCRIPTION, "description"))
+               if not has_metadata(field_name, info, media)]
+    return Facts(genre_number(info), rating if isinstance(rating, (int, float)) and rating > 0 else None,
+                 int(year) if len(year) == 4 and year.isdigit() else None, tuple(missing))
 
 
 def _points_by_rom(gamelist: Path) -> dict | None:
@@ -2188,7 +2280,9 @@ def _points_by_rom(gamelist: Path) -> dict | None:
     entries = _read_entries(gamelist)
     points = None if entries is None else {
         rom.casefold(): metadata_score(info, media.keys()) for rom, (info, media) in entries.items()}
-    _POINTS[str(gamelist)] = (stamp, points)
+    _POINTS[str(gamelist)] = (stamp, points, {
+        rom.casefold(): (info.get("name"), _filter_facts(info, media.keys()))
+        for rom, (info, media) in (entries or {}).items()})
     return points
 
 
@@ -2226,12 +2320,14 @@ def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
     gamelist.xml and at each folder's time (a scraper may have added something: state "scraped"). states: platform folder -> state of its
     golden copy (the overview's column)."""
     from workbench_db import Collection
+    from workbench_filter import LOCKED, NO_DESCRIPTION, NO_PICTURE, Facts
 
     with Collection(root) as collection:
         files = collection.golden_files()
         targets = collection.merges()
+        locked = collection.locked_games()
     rows: dict[str, GoldenRow] = {}
-    candidates: dict[str, list[str]] = {}  # golden folder -> its files but media and gamelist.xml
+    candidates: dict[str, dict] = {}  # golden folder -> its files but media and gamelist.xml, with their size
     for path, (folder, source, size, _mtime) in files.items():
         name, _, rest = path.partition("/")
         head = targets.get(folder) or folder
@@ -2245,13 +2341,22 @@ def golden_overview(root: Path, states: dict | None = None) -> list[GoldenRow]:
         elif source == GAMELIST or rest.casefold() == "gamelist.xml":  # Daphne's own, copied as it is (90)
             row.gamelist = True
         else:
-            candidates.setdefault(name.casefold(), []).append(rest)
+            candidates.setdefault(name.casefold(), {})[rest] = size or 0
     scraped = {name.casefold() for name in [*scraped_folders(root), *(found[0] for found in new_media(root, True))]}
     golden = golden_folder(root)
     for key, row in rows.items():
         points = _points_by_rom(golden / row.name / "gamelist.xml") if golden is not None and row.gamelist             else None
-        games = _games_among(candidates.get(key, []), row.gamelist, points)
+        sizes = candidates.get(key, {})
+        games = _games_among(sizes, row.gamelist, points)
         row.games = len(games)
+        known = _POINTS[str(golden / row.name / "gamelist.xml")][2] if points is not None else {}
+        for rom in games:  # a game that is a folder (Daphne): its files together
+            size = sizes[rom] if rom in sizes else sum(
+                size for file, size in sizes.items() if file.startswith(f"{rom}/"))
+            name, facts = known.get(rom.casefold()) or (None, Facts(states=(NO_PICTURE, NO_DESCRIPTION)))
+            if f"{row.name}/{rom}" in locked:
+                facts = replace(facts, states=(*facts.states, LOCKED))
+            row.found.append((name or PurePosixPath(rom).stem, rom, size, facts))
         if points is not None:
             row.points = sum(points[rom.casefold()] for rom in games)
     for row in rows.values():

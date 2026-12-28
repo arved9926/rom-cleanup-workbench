@@ -60,7 +60,6 @@ def _user_config_folder() -> Path:
 
 # A file of its own, so that the front ends do not rewrite the hand-maintained redundanz_config.json.
 SETTINGS_PATH = config_folder() / "rom_cleanup_workbench_settings.json"
-_SCOPE_KEY = "scope"
 _CONFIRMED_KEY = "confirmed_save_files"
 _COLLECTION_KEY = "last_collection"
 _PRACTICE_KEY = "practice_folder"  # where the practice collection of the tutorial lies
@@ -68,24 +67,11 @@ _REPOSITORIES_KEY = "repositories"  # every game repository opened, for the menu
 _HIDE_EMPTY_KEY = "hide_empty_folders"
 _LIST_SORT_KEY = "list_sort"
 _COMPACT_KEY = "only_game_names"
+_GAMES_VIEW_KEY = "golden_games_view"  # the games of the golden copy as pictures or as a list
+_CARD_KEY = "picture_size"
 _SORT_KEY = "overview_sort"
 _FONT_KEY = "font_size"
 _MENU_KEY = "menu_entry_asked"  # the AppImage asked for its menu entry (Merkliste 188)
-SCOPE_MARKED = "marked"
-SCOPE_REMOVED = "removed"
-SCOPE_ALL_FILES = "all"
-DEFAULT_SCOPE = SCOPE_MARKED
-# The value is saved and stays the same in every language; the label is a text key. Keys 1 to 3.
-SCOPES = (
-    (SCOPE_MARKED, "window.scope.marked"),
-    (SCOPE_REMOVED, "window.scope.removed"),
-    (SCOPE_ALL_FILES, "window.scope.all"),
-)
-
-
-def scope_flags(scope: str, pattern: str = "") -> tuple[bool, str, bool]:
-    """Translates a view into the values show_all, pattern and only_removed of the Review object."""
-    return scope == SCOPE_ALL_FILES, pattern, scope == SCOPE_REMOVED
 
 
 def format_kb(size: int | None) -> str:
@@ -105,10 +91,11 @@ def scan_share(number: int, count: int, done: int, total: int) -> tuple[float, i
 
 
 def format_mb(size: int) -> str:
-    """Megabytes, below one the kilobytes, with the language's thousands separator: 420,573 MB reads like a
-    fraction in German (Merkliste 124)."""
-    number, unit = (size / 1024 / 1024, "unit.mb") if size >= 1024 * 1024 else (size / 1024, "unit.kb")
-    return f"{number:,.0f}".replace(",", tr("number.thousands")) + f" {tr(unit)}"
+    """Megabytes, below one the kilobytes as format_kb has them, with the language's thousands separator:
+    420,573 MB reads like a fraction in German (Merkliste 124)."""
+    if size < 1024 * 1024:
+        return format_kb(size)
+    return f"{size / 1024 / 1024:,.0f}".replace(",", tr("number.thousands")) + f" {tr('unit.mb')}"
 
 
 def _load_settings(path: Path) -> dict:
@@ -130,17 +117,10 @@ def _save_settings(path: Path, **values) -> None:
         handle.write("\n")
 
 
-def load_scope(path: Path) -> str:
-    scope = _load_settings(path).get(_SCOPE_KEY)
-    return scope if scope in (value for value, _label in SCOPES) else DEFAULT_SCOPE
-
-
-def save_scope(path: Path, scope: str) -> None:
-    _save_settings(path, **{_SCOPE_KEY: scope})
-
-
-def folder_line(directory: Path | None, collection_root: Path | None, empty: str = "window.no_folder") -> str:
-    """The folder in the title row: in the overview the game repository and its collection."""
+def folder_line(directory: Path | None, collection_root: Path | None, empty: str = "window.no_folder",
+                short: bool = False) -> str:
+    """The folder in the title row: in the overview the game repository and its collection. short: only the folder
+    (of the game repository in the overview), for the window's status row."""
     if directory is None:
         return tr(empty)
     if collection_root is not None and Path(directory) == Path(collection_root):
@@ -150,8 +130,10 @@ def folder_line(directory: Path | None, collection_root: Path | None, empty: str
         if repository is not None:
             shown = repository.folder if repository.name == Path(repository.folder).name else \
                 f"{repository.name} ({repository.folder})"
+            if short:
+                return str(shown)
             return tr("window.repository", folder=shown, originals=collection_root)
-    return tr("window.folder", directory=directory)
+    return str(directory) if short else tr("window.folder", directory=directory)
 
 
 def load_last_collection(path: Path) -> Path | None:
@@ -209,6 +191,14 @@ def known_repositories(path: Path) -> list:
         if repository is not None and all(Path(other.folder) != Path(repository.folder) for other in found):
             found.append(repository)
     return found
+
+
+def known_repository_of(path: Path, roms: Path):
+    """The game repository opened last for this roms folder, wherever it lies; None if none is known (Merkliste 214)."""
+    from workbench_db import _same_key
+
+    return next((repository for repository in reversed(known_repositories(path))
+                 if _same_key(repository.originals) == _same_key(roms)), None)
 
 
 SORT_COLUMNS = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")
@@ -278,12 +268,59 @@ def save_hide_empty(path: Path, hide: bool) -> None:
     _save_settings(path, **{_HIDE_EMPTY_KEY: bool(hide)})
 
 
+def load_games_view(path: Path) -> str:
+    """How the golden copy shows its games: "pictures" (as long as nobody chose) or "list"."""
+    return "list" if _load_settings(path).get(_GAMES_VIEW_KEY) == "list" else "pictures"
+
+
+def save_games_view(path: Path, view: str) -> None:
+    _save_settings(path, **{_GAMES_VIEW_KEY: view})
+
+
+CARD_SIZES = (13, 17, 22, 28, 36)  # the width of a card in digits of the window's font
+
+
+def load_card_size(path: Path) -> int:
+    """Which of CARD_SIZES."""
+    size = _load_settings(path).get(_CARD_KEY)
+    return size if isinstance(size, int) and not isinstance(size, bool) and 0 <= size < len(CARD_SIZES) else 2
+
+
+def save_card_size(path: Path, size: int) -> None:
+    _save_settings(path, **{_CARD_KEY: size})
+
+
 def load_confirmed_saves(path: Path) -> dict[str, int]:
     """Status or save files confirmed when deleting: file key to size in bytes."""
     confirmed = _load_settings(path).get(_CONFIRMED_KEY)
     if not isinstance(confirmed, dict):
         return {}
     return {key: size for key, size in confirmed.items() if isinstance(size, int) and not isinstance(size, bool)}
+
+
+def folder_to_create(text: str, parent: Path | None = None) -> Path | None:
+    """The folder a typed path or name means, if it can be created: a whole path on a drive that is there, or with
+    parent one plain name in it (Merkliste 229)."""
+    text = text.strip().strip('"').strip()
+    if not text:
+        return None
+    if parent is not None:
+        if text in (".", "..") or any(sign in text for sign in '/\\:*?"<>|'):
+            return None
+        return Path(parent) / text
+    folder = Path(text)
+    return folder if folder.is_absolute() and Path(folder.anchor).is_dir() and not folder.exists() else None
+
+
+def create_folder(folder: Path) -> str | None:
+    """Creates it, with the folders above it; what went wrong, else None."""
+    from translations import tr
+
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return tr("folder.create_failed", folder=folder, error=error.strerror or error)
+    return None
 
 
 def drives() -> list[Path]:

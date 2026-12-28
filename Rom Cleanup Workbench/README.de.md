@@ -17,11 +17,11 @@ Macht aus mehreren ROM-Sammlungen eine saubere Kopie, die Golden Copy, und darau
 
 **Auf dieser Seite:** [Installation](#installation) · [Erste Schritte](#erste-schritte) · [Was das Programm kann](#was-das-programm-kann) · [Zielsysteme](#zielsysteme) · [Wichtige Tasten](#wichtige-tasten) · [Hilfe](#hilfe)
 
-**Zum Nachlesen:** Tutorial ([PDF](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).docx>)) · Benutzerhandbuch ([PDF](<docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>) · [Word](<docs/Rom Cleanup Workbench - Benutzerhandbuch.docx>)) · [Referenz](docs/referenz.md) mit allen Regeln, Tasten und Einstellungen
+**Zum Nachlesen:** Tutorial ([PDF](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial (Deutsch).docx>)) · Benutzerhandbuch ([PDF](<docs/Rom Cleanup Workbench - Benutzerhandbuch.pdf>) · [Word](<docs/Rom Cleanup Workbench - Benutzerhandbuch.docx>)) · [Cheat-Sheet](docs/cheat-sheet.de.pdf) · [Referenz](docs/referenz.md) mit allen Regeln, Tasten und Einstellungen
 
 ## Installation
 
-Die fertigen Pakete stehen beim [neuesten Release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) unter **Assets**. Python brauchst du dafür nicht. `<Version>` steht für die Nummer, etwa `0.51.2`.
+Die fertigen Pakete stehen beim [neuesten Release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) unter **Assets**. Python brauchst du dafür nicht. `<Version>` steht für die Nummer, etwa `0.55`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ Administratorrechte sind nicht nötig. Ohne Setup geht es auch: `RomCleanupWorkb
 
 ### Linux
 
-Das AppImage ist eine einzige Datei und läuft auf PCs mit x86_64, unter den gängigen Distributionen ab etwa 2022 ([welche genau](docs/referenz.md#installation)). Fenster und Terminal-Version sind beide enthalten. Lege die Datei in einen Ordner, in dem sie bleiben soll, öffne dort ein Terminal und starte sie, hier für die Version 0.51.2:
+Das AppImage ist eine einzige Datei und läuft auf PCs mit x86_64, unter den gängigen Distributionen ab etwa 2022 ([welche genau](docs/referenz.md#installation)). Fenster und Terminal-Version sind beide enthalten. Lege die Datei in einen Ordner, in dem sie bleiben soll, öffne dort ein Terminal und starte sie, hier für die Version 0.55:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.51.2-x86_64.AppImage
-./RomCleanupWorkbench-0.51.2-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55-x86_64.AppImage
+./RomCleanupWorkbench-0.55-x86_64.AppImage
 ```
 
 Beim ersten Start fragt das Programm, ob es sich in das Menü des Desktops eintragen soll.
@@ -57,12 +57,12 @@ Unter Windows das neue Setup ausführen, unter Linux die neue Datei einmal start
 Am besten lernst du das Programm mit dem **Tutorial** kennen: Der Startmenü-Eintrag `Rom Cleanup Workbench - Tutorial` (unter Linux `--tutorial`) legt Übungssammlungen mit erfundenen Spielen an. Danach mit deinen eigenen Spielen:
 
 1. **Öffnen:** Wähle den Ordner mit deinen Plattform-Ordnern (`nes`, `snes`, `psx` …). Daneben legt das Programm ein *Game-Repository* an; dort landet alles, was es schreibt.
-2. **Weitere Sammlungen einbinden:** mit `Sammlungen...`, zum Beispiel die Karte eines Geräts.
+2. **Weitere Sammlungen einbinden:** mit `Weitere Sammlungen einbinden...`, zum Beispiel die Karte eines Geräts.
 3. **Scannen:** mit `Scannen ▾` → `Alle`. Das erste Mal dauert am längsten, danach liest das Programm nur Neues und Geändertes.
 4. **Prüfen:** Mit `Enter` öffnest du eine Plattform und siehst, was verworfen wird. `k` behält ein Spiel, `x` verwirft es.
 5. **Golden Copy bauen:** `F12`. Deine Sammlungen bleiben unverändert.
 6. **Bilder und Beschreibungen laden:** `g` zeigt die Golden Copy, dort auf `Scrapen...`. Danach bringt `F12` das Neue in die Golden Copy.
-7. **Exportieren:** auf derselben Seite `Exportieren...`. Ein Probelauf zeigt vorher, was kopiert wird und wie viel Platz es braucht.
+7. **Exportieren:** Lege auf der dritten Seite, `Geräte` (`b`), mit `Neues Gerät` ein Gerät an und klicke auf `Aktualisieren`. Die Export-Vorbereitung zeigt vorher, was kopiert wird und wie viel Platz es braucht.
 
 ## Was das Programm kann
 
@@ -89,11 +89,13 @@ Am besten lernst du das Programm mit dem **Tutorial** kennen: Der Startmenü-Ein
 - **ScreenScraper.fr:** Du brauchst ein eigenes, kostenloses Konto beim Anbieter; trage es unter `Einstellungen...` → `ScreenScraper...` ein. Gefüllt werden nur Lücken, deine eigenen Angaben bleiben. Du kannst jederzeit anhalten, später weitermachen und alles wieder zurücknehmen.
 - **Andere Scraping-Quellen** unterstützt das Programm derzeit nicht. Richte dafür einen eigenen Scraper wie Skraper oder ARRM auf den Ordner `Golden Copy` aus. Das nächste `F12` übernimmt, was er dort ergänzt hat.
 
-### Profile für deine Geräte
+### Deine Geräte
 
-- Ein Profil legt fest, was aus der Golden Copy auf eines deiner Geräte kommt: nach Plattform, Genre, Baujahr der Konsole, Sternen oder Höchstgröße, zum Beispiel *Konsolen vor 2000, Genre Adventure, ab 3 Sterne, höchstens 32 GB*.
+- Jedes deiner Geräte, also eine Karte oder eine Konsole, hat eigene Regeln, was es aus der Golden Copy bekommt: nach Plattform, Genre, Baujahr der Konsole, Sternen oder Höchstgröße, zum Beispiel *Konsolen vor 2000, Genre Adventure, ab 3 Sterne, höchstens 32 GB*.
+- Die Seite `Geräte` zeigt zu jedem Gerät, ob es verbunden ist, wie viel Platz frei ist und was sich beim nächsten Export ändert.
+- Eine Karte erkennt das Programm an einer Kennung im Ordner `.rcw`, auch an einem anderen Laufwerksbuchstaben. Auf die Karte eines anderen Geräts schreibt es nichts.
 - BIOS-Dateien und die Eltern-Sets von Arcade-Klonen gehen von selbst mit.
-- Einzelne Spiele schließt du in der Spielansicht der Golden Copy mit `Vom Export ausschließen` aus.
+- `x` in der Golden Copy sperrt ein Spiel für alle Geräte, `x` bei den Spielen eines Geräts lässt es nur dort weg.
 - Spielstände auf dem Gerät überschreibt der Export nicht.
 
 ## Zielsysteme
@@ -116,14 +118,17 @@ Was `[!]`, `(Rev A)` oder ein Ordner wie `fbneo` bedeuten, erklärt [Was die Nam
 | Wo | Taste | Wirkung |
 | :--- | :--- | :--- |
 | überall | `F1` oder `?` | alle Tasten zeigen |
-| Übersicht | `Enter` | Plattform öffnen |
-| Übersicht | `r` / `a` / `d` | eine Plattform scannen / alle scannen / Tiefenscan |
-| Übersicht | `F12` | Golden Copy bauen oder aktualisieren |
-| Übersicht | `g` | Golden Copy ansehen |
+| Sammlung | `Enter` | Plattform öffnen |
+| Sammlung | `r` / `a` / `d` | eine Plattform scannen / alle scannen / Tiefenscan |
+| Sammlung | `F12` | Golden Copy abgleichen |
+| Sammlung | `g` | Golden Copy ansehen |
+| Sammlung | `/` / `L` | Spiele auf allen Plattformen suchen / Filter |
 | Plattform | `k` / `x` | behalten / verwerfen |
+| Plattform | `t` | Fassung tauschen: die markierte Datei statt der behaltenen |
 | Plattform | `1` / `2` / `3` | verworfene Alternativen / nicht übernommene Spiele / alle Spiele |
-| Golden Copy | `p` / `+` / `e` | Profil wechseln / neu / bearbeiten |
-| Golden Copy | `b` | exportieren |
+| Golden Copy | `x` / `k` | ein Spiel für jeden Export sperren / freigeben |
+| Golden Copy | `z` | Bilder oder Liste |
+| Geräte | `+` / `e` / `b` | neu / bearbeiten / aktualisieren |
 
 Alle Tasten, Optionen der Befehlszeile und Regeln stehen in der [Referenz](docs/referenz.md).
 

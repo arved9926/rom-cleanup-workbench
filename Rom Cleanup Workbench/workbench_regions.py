@@ -47,7 +47,12 @@ LANGUAGES = {
 
 # GoodTools' letters for these regions count only as a bracket of their own, round and in capitals: [f] is a fixed
 # dump, [S] a Super Game Boy game. (U, E and J are unmistakable and stand among the short forms above.)
-LETTERS = {"G": "Germany", "F": "France", "I": "Italy", "S": "Spain"}
+LETTERS = {"G": "Germany", "F": "France", "I": "Italy", "S": "Spain", "W": "World"}
+
+# Marks that are no other name of a region, but say where a release belongs (Merkliste 277): "(World)" is the same
+# release in all three, Nintendo Power ("(NP)") loaded games in Japanese shops. They only take the place of the best
+# of these regions: "(J)" and "(J) (NP)" stay two versions. An entry of their own in the priority list goes first.
+BELONGS_TO = {"world": ("Japan", "USA", "Europe"), "np": ("Japan",)}
 
 
 def with_letters(filename: str, groups: list[list[str]]) -> list[list[str]]:

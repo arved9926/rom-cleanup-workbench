@@ -24,20 +24,32 @@ from translations import tr
 LIST = "list"
 OVERVIEW = "overview"
 GAME = "game"  # the game view (Enter) and the gamelist report (g)
+GOLDEN = "golden"  # the golden copy's page, one row per folder
+DEVICES = "devices"  # the devices, one row each
+GAMES = "games"  # the games of one of its folders
+GAMES_PROFILE = "games_profile"  # the games of a device
 
 ALL_KEYS = "F1 / ?"
 
 
 def short_keys(context: str) -> list[tuple[str, str]]:
-    """The few keys of the short line: (key, what it does)."""
-    if context == OVERVIEW:  # F12 after the help, at the end of the line
-        keys = [("Enter", "keys.short.open"), ("r", "keys.short.scan"), ("a", "keys.short.scan_all")]
-        after = [("F12", "keys.short.cleanup_all")]
+    """The few keys of the short line: (key, what it does); the help is always the last one."""
+    help_key = (ALL_KEYS, tr("keys.short.all"))
+    if context == GAME:  # the page names its own keys
+        return [help_key]
+    if context in (GOLDEN, DEVICES):  # "Enter files · o open the folder": the key, then what it does
+        hint = tr("golden.overview.hint" if context == GOLDEN else "profile.hint")
+        return [*(tuple(part.split(" ", 1)) for part in hint.split(" · ")), help_key]
+    if context in (GAMES, GAMES_PROFILE):
+        hint = tr("golden.games.hint" if context == GAMES else "golden.games.hint_profile")
+        return [*(tuple(part.split(" ", 1)) for part in hint.split(" · ")), help_key]
+    if context == OVERVIEW:
+        keys = [("Enter", "keys.short.open"), ("r", "keys.short.scan"), ("a", "keys.short.scan_all"),
+                ("F12", "keys.short.cleanup_all")]
     else:
-        keys = [("x", "keys.short.delete"), ("k", "keys.short.keep"), ("Enter", "keys.short.game_info"),
+        keys = [("t", "keys.short.swap"), ("x", "keys.short.delete"), ("k", "keys.short.keep"), ("Enter", "keys.short.game_info"),
                 ("F12", "keys.run_cleanup")]
-        after = []
-    return [(key, tr(text)) for key, text in [*keys, (ALL_KEYS, "keys.short.all"), *after]]
+    return [*((key, tr(text)) for key, text in keys), help_key]
 
 
 def key_sections(context: str, window: bool, collection: bool, ascii: bool = False) -> list[tuple[str, list]]:
@@ -57,10 +69,38 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
         sections = [
             ("keys.section.game", [("e", "keys.edit_game_here"), ("F2", "keys.rename_file"),
                                    ("x", "keys.exclude_game"), ("k", "keys.allow_game"),
-                                   ("#", "keys.number"), *medium, (tr("keys.page_keys"), "keys.other_game"),
-                                   ("o", "keys.game_folder"), *search,
-                                   ("g", "keys.close_report"), (f"q  {esc}", "keys.back_to_list"),
+                                   ("#", "keys.number"), ("t", "keys.other_version"), *medium, (tr("keys.page_keys"), "keys.other_game"),
+                                   ("o", "keys.game_folder"), ("p", "keys.show_in_list"), *search,
+                                   ("g", "keys.to_golden"), (f"q  {esc}", "keys.back_to_list"),
                                    *zoom, ("F1  ?", "keys.this_overview")]),
+        ]
+        return [(tr(title), [(key, tr(text)) for key, text in rows]) for title, rows in sections]
+    if context == DEVICES:
+        sections = [
+            ("keys.section.devices", [(up_down, "keys.select_device"), ("p", "keys.next_device"),
+                                      ("Enter", "devices.games"), ("+", "keys.new_device"), ("e", "keys.edit_device"),
+                                      (tr("way.key_delete"), "profile.delete"), ("b", "keys.update_device")]),
+            ("keys.section.view", [("/", "way.search_devices"), *([] if window else [("r", "devices.check")]),
+                                   ("o", "way.open_folder"), ("g", "keys.to_golden"), (f"q  {esc}", "keys.device_back"),
+                                   *zoom, ("F1  ?", "keys.this_overview")]),
+        ]
+        return [(tr(title), [(key, tr(text)) for key, text in rows]) for title, rows in sections]
+    if context in (GAMES, GAMES_PROFILE):
+        device = context == GAMES_PROFILE
+        pictures = [("z", "keys.pictures_list"), ("+  -", "keys.picture_size"),
+                    (tr("golden.select_all_key"), "keys.all_games")] if window else []
+        sections = [
+            ("keys.section.decide", [("x", "keys.leave_games" if device else "keys.lock_games"),
+                                     ("k", "keys.take_games" if device else "keys.free_games"),
+                                     *([("r", "devices.as_rules")] if device and not window else []),
+                                     ("t", "keys.other_version"),
+                                     (f"Shift+{up_down}", "keys.select_games"),
+                                     *(pictures[2:]), ("F12", "keys.cleanup_all"), ("b", "keys.update_device" if device else "keys.export")]),
+            ("keys.section.game", [("Enter", "keys.view_game"), ("e", "keys.edit_game_here"), ("F2", "keys.rename_file"),
+                                   ("#", "keys.number")]),
+            ("keys.section.view", [("/", "keys.search_games"), ("L", "keys.filters"), *pictures[:2], *zoom,
+                                   ("o", "keys.game_folder"), (f"g  q  {esc}", "keys.back_to_devices" if device else "keys.back_to_folders"),
+                                   ("F1  ?", "keys.this_overview")]),
         ]
         return [(tr(title), [(key, tr(text)) for key, text in rows]) for title, rows in sections]
     if context == OVERVIEW:
@@ -70,7 +110,7 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
                                         ("F12", "keys.cleanup_all"), ("j", "keys.merge"),
                                         ("F2", "keys.rename"), ("t", "keys.system"), ("v", "keys.normalize"),
                                         ("b", "keys.export"), ("g", "keys.golden_view"),
-                                        ("/", "keys.filter_platforms")]),
+                                        ("/", "keys.filter_platforms"), ("L", "keys.filters")]),
             ("keys.section.switches", [("d", "keys.deep_scan"), ("h", "keys.hide_empty"), ("n", "keys.no_games")]),
             ("keys.section.program", [("s", "keys.general_settings"), ("f", "keys.other_roms_folder"), *zoom,
                                       ("c", "keys.credits"),
@@ -79,16 +119,16 @@ def key_sections(context: str, window: bool, collection: bool, ascii: bool = Fal
     else:
         back = [("o", "keys.to_overview")] if collection and not window else []
         sections = [
-            ("keys.section.decide", [("x", "keys.delete_file"), ("k", "keys.keep_file"),
+            ("keys.section.decide", [("x", "keys.delete_file"), ("k", "keys.keep_file"), ("t", "keys.swap"),
                                      ("F12", "keys.run_cleanup")]),
             ("keys.section.navigate", [(up_down, "keys.select_row"), (f"Shift+{up_down}", "keys.select_several"),
                                        ("Tab", "keys.next_game"), ("Shift+Tab", "keys.previous_game"),
                                        ("/", "keys.filter")]),
             ("keys.section.view", [("1", "window.scope.marked"), ("2", "window.scope.removed"),
                                    ("3", "window.scope.all"),
-                                   ("z", "keys.compact"), *zoom]),
+                                   ("L", "keys.filters"), ("z", "keys.compact"), *zoom]),
             *([("keys.section.game", [("Enter", "keys.game_view_window" if window else "keys.game_view"),
-                                      ("e", "keys.edit_game"), ("n", "keys.no_game"), ("g", "keys.report")])]
+                                      ("e", "keys.edit_game"), ("n", "keys.no_game"), ("g", "keys.to_golden")])]
               if collection else []),
             ("keys.section.program", [("r  F5", "keys.analyze_again"), ("s", "keys.settings"),
                                       *back, (f"q  {esc}", "keys.back_or_close" if collection else "keys.close"),
@@ -108,5 +148,6 @@ def key_notes(context: str) -> list[str]:
 
 
 def keys_title(context: str) -> str:
-    where = {OVERVIEW: "keys.where.overview", GAME: "keys.where.game"}.get(context, "keys.where.list")
+    where = {OVERVIEW: "keys.where.overview", GAME: "keys.where.game", GAMES: "keys.where.games",
+             GAMES_PROFILE: "keys.where.device", DEVICES: "keys.where.devices"}.get(context, "keys.where.list")
     return tr("keys.title", where=tr(where))

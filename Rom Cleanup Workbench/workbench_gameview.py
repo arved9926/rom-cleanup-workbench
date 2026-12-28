@@ -19,6 +19,7 @@ ScreenScraper settings, and its discarded versions. The window and the terminal 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from translations import tr
@@ -69,15 +70,20 @@ def _medium_path(base: Path | None, path: str) -> Path:
     return Path(path) if base is None or Path(path).is_absolute() else Path(base) / path.removeprefix("./")
 
 
-def tiles_of(media: dict, base: Path | None, gaps) -> list[Tile]:
+def tiles_of(media: dict, base: Path | None, gaps, boxes=None) -> list[Tile]:
     """The tiles: box art, screenshot, logo, video and manual always, every other medium if it is there. A file
-    that serves two of them (the box art as the picture of the list) is shown once."""
+    that serves two of them (the box art as the picture of the list) is shown once. boxes: the pictures named as
+    <image> that are box art; None: their folders tell."""
+    from workbench_gamelist import is_box_art
     from workbench_scrape_run import shown_name
 
     tiles, used = [], set()
+    boxes = {path for path in media.get("image", ()) if (is_box_art(path) if boxes is None else path in boxes)}
     for name, categories in _TILES:
         found = next(((category, path) for category in categories for path in media.get(category, ())
-                      if path not in used), None)
+                      if path not in used and (category != "image" or path not in boxes)), None)
+        if found is None and name == "boxart":
+            found = next((("image", path) for path in media.get("image", ()) if path in boxes), None)
         if found is not None:
             used.add(found[1])
         tiles.append(Tile(name, shown_name(name), _medium_path(base, found[1]) if found else None, name in gaps))
@@ -134,17 +140,38 @@ def file_lines(result, entry, size_text, directory=None) -> list:
             for item in entries]
 
 
-def _media_lines(media: dict) -> list:
+def _media_lines(media: dict, origin) -> list:
+    """The paths of the media with where they come from; origin(path): the name of the collection, if known."""
     blocks = [("heading", tr("game.section.media"))]
     if not media:
         blocks.append(("note", tr("game.no_media")))
-    return blocks + [("field", category, path) for category in sorted(media) for path in media[category]]
+    return blocks + [("field", category, path + (f"  ({tr('game.media_from', name=name)})" if name else ""))
+                     for category in sorted(media) for path in media[category] for name in [origin(path)]]
+
+
+def scraped_from(extra, screenscraper: str | None = None) -> str:
+    """What the scrapers noted in <scrap name="HfsDB" date="20250117T032837"/>: "HfsDB, 2025-01-17", the newest
+    first. The element itself has no text (Merkliste 279). screenscraper: when this program fetched something
+    there ("": not known), None if it did not."""
+    notes = {(str(attributes.get("date") or ""), str(attributes.get("name") or "").strip())
+             for tag, _text, attributes in extra or [] if tag == "scrap" and attributes}
+    if screenscraper is not None:
+        notes.add((screenscraper[:10].replace("-", ""), "ScreenScraper"))
+    lines = []
+    for date, name in sorted(notes, reverse=True):
+        try:
+            day = datetime.strptime(date[:8], "%Y%m%d").strftime(tr("game.scraped_day"))
+        except ValueError:
+            day = date
+        lines.append(", ".join(part for part in (name, day) if part))
+    return " · ".join(line for line in lines if line)
 
 
 def game_view(result, entry, info_by_rom: dict, size_text, directory=None, wanted=()) -> GameView:
     """The view of a file of the list. result: the game; entry: the highlighted file; info_by_rom: what the
     database knows (workbench_db.game_info); size_text(entry): its size as shown; wanted: what counts as a gap."""
     from workbench_genres import genre_name
+    from workbench_db import collection_of, media_origin
     from workbench_view import _origin, golden_twins, info_of, shown_name
 
     info = info_of(info_by_rom, entry.path)
@@ -181,13 +208,20 @@ def game_view(result, entry, info_by_rom: dict, size_text, directory=None, wante
     if once is not None:
         blocks.append(("note", tr("game.golden_once", name=shown_name(once, directory))))
     further = _facts(known, view.marks, _LAST) if is_game else []
+    scraped = scraped_from(known.get("extra"), known.get("scraped"))
+    if scraped:
+        further.append(("field", tr("game.scraped"), scraped))
     for tag, text, _attributes in known.get("extra") or []:
         value = " ".join(str(text).split())
+        if tag == "scrap" and not value:
+            continue
         if tag != "genreid" or genre_name(value) is None:  # a genre of the list stands at the top
+            if tag.startswith("@"):  # an attribute of <game>
+                tag = tr("game.field.source") if tag == "@source" else tag[1:]
             further.append(("field", tag, value))
     if further:
         blocks += [("heading", tr("game.section.extra")), *further]
-    blocks += _media_lines(media)
+    blocks += _media_lines(media, lambda path: media_origin(path) or collection_of(entry.path))
     if is_game and (edited or donor):
         blocks.append(("heading", tr("game.section.origin")))
         if edited:
@@ -200,12 +234,14 @@ def game_view(result, entry, info_by_rom: dict, size_text, directory=None, wante
 def golden_game_view(game, golden: Path | None = None, wanted=(), versions=None) -> GameView:
     """The view of a game of the golden copy: what its gamelist.xml says, its media, its file and where it came
     from. versions: its files in the collection (file_lines), once they are known."""
+    from workbench_db import media_origin
     from workbench_state import format_kb
 
     view = GameView(game.name, game.file, format_kb(game.size), game.info.get("rating"))
     view.marks = dict.fromkeys(game.edited, "✎")
-    view.gaps = _gaps(dict(game.info, media=game.media, edited=game.edited), wanted)
-    view.tiles = tiles_of(game.media, golden / game.folder if golden is not None else None, view.gaps)
+    view.gaps = [gap for gap in _gaps(dict(game.info, media=game.media, edited=game.edited), wanted)
+                 if gap != "boxart" or not game.boxes]
+    view.tiles = tiles_of(game.media, golden / game.folder if golden is not None else None, view.gaps, game.boxes)
     blocks = view.blocks = [("heading", tr("game.section.info"))]
     facts = _facts(game.info, view.marks, ("name", *_FIRST))
     blocks += facts or [("note", tr("golden.game.no_entry"))]
@@ -224,9 +260,12 @@ def golden_game_view(game, golden: Path | None = None, wanted=(), versions=None)
     if versions:
         blocks += [("heading", tr("game.section.versions")), *versions]
     further = _facts(game.info, view.marks, _LAST)
+    scraped = scraped_from(game.info.get("extra"), game.scraped)
+    if scraped:
+        further.append(("field", tr("game.scraped"), scraped))
     if further:
         blocks += [("heading", tr("game.section.extra")), *further]
-    blocks += _media_lines(game.media)
+    blocks += _media_lines(game.media, lambda path: game.origins.get(path) or media_origin(path))
     if game.edited:
         blocks += [("heading", tr("game.section.origin")), ("note", tr("golden.game.edited_note"))]
     return view
@@ -268,9 +307,10 @@ def _key(path) -> str:
 _LARGEST = 64 * 1024 * 1024  # bytes of a picture's file
 
 
-def load_picture(path: Path, width: int, height: int) -> bytes | None:
+def load_picture(path: Path, width: int, height: int, dim: bool = False) -> bytes | None:
     """A picture as PNG that fits into width x height (small ones grow, up to three times); None if it cannot be
-    shown: not there, broken, or a format that needs Pillow where there is none. Safe in a thread."""
+    shown: not there, broken, or a format that needs Pillow where there is none. dim: dark, for a game left out.
+    Safe in a thread."""
     import io
 
     try:
@@ -288,6 +328,10 @@ def load_picture(path: Path, width: int, height: int) -> bytes | None:
             size = max(1, round(picture.width * scale)), max(1, round(picture.height * scale))
             mode = "RGBA" if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info else "RGB"
             small = picture.convert(mode).resize(size, Image.Resampling.LANCZOS)
+        if dim:
+            from PIL import ImageEnhance
+
+            small = ImageEnhance.Brightness(small).enhance(0.35)
         out = io.BytesIO()
         small.save(out, "PNG", compress_level=1)
         return out.getvalue()

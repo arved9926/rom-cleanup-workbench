@@ -17,11 +17,11 @@ Turns several ROM collections into one clean copy, the golden copy, and that int
 
 **On this page:** [Installation](#installation) · [First steps](#first-steps) · [What the program can do](#what-the-program-can-do) · [Target systems](#target-systems) · [Important keys](#important-keys) · [Help](#help)
 
-**Further reading:** tutorial ([PDF](<docs/Rom Cleanup Workbench - Tutorial.pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial.docx>)) · user guide ([PDF](<docs/Rom Cleanup Workbench - User Guide.pdf>) · [Word](<docs/Rom Cleanup Workbench - User Guide.docx>)) · [reference](docs/reference.md) with all rules, keys and settings
+**Further reading:** tutorial ([PDF](<docs/Rom Cleanup Workbench - Tutorial.pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutorial.docx>)) · user guide ([PDF](<docs/Rom Cleanup Workbench - User Guide.pdf>) · [Word](<docs/Rom Cleanup Workbench - User Guide.docx>)) · [Cheat sheet](docs/cheat-sheet.en.pdf) · [reference](docs/reference.md) with all rules, keys and settings
 
 ## Installation
 
-The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.51.2`.
+The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.55`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ You need no administrator rights. It also works without the setup: unpack `RomCl
 
 ### Linux
 
-The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.51.2:
+The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.55:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.51.2-x86_64.AppImage
-./RomCleanupWorkbench-0.51.2-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55-x86_64.AppImage
+./RomCleanupWorkbench-0.55-x86_64.AppImage
 ```
 
 On the first start the program asks whether it should add itself to the desktop menu.
@@ -57,12 +57,12 @@ On Windows run the new setup, on Linux start the new file once: the menu entry f
 The best way to get to know the program is the **tutorial**: the start menu entry `Rom Cleanup Workbench - Tutorial` (on Linux `--tutorial`) creates practice collections with made-up games. Then with your own games:
 
 1. **Open:** Choose the folder with your platform folders (`nes`, `snes`, `psx` …). Beside it the program creates a *game repository*; everything it writes goes there.
-2. **Include further collections:** with `Collections...`, for example the card of a device.
+2. **Include further collections:** with `Include more collections...`, for example the card of a device.
 3. **Scan:** with `Scan ▾` → `All`. The first time takes longest; after that the program reads only what is new or has changed.
 4. **Check:** `Enter` opens a platform and shows what is discarded. `k` keeps a game, `x` discards it.
 5. **Build the golden copy:** `F12`. Your collections stay unchanged.
 6. **Load pictures and descriptions:** `g` shows the golden copy; click `Scrape...` there. After that `F12` brings the new data into the golden copy.
-7. **Export:** `Export...` on the same page. A trial run shows beforehand what is copied and how much space it takes.
+7. **Export:** On the third page, `Devices` (`b`), create a device with `New device`, then click `Update`. Preparing the export shows beforehand what is copied and how much space it takes.
 
 ## What the program can do
 
@@ -89,11 +89,13 @@ The best way to get to know the program is the **tutorial**: the start menu entr
 - **ScreenScraper.fr:** You need a free account of your own with the provider; enter it under `Settings...` → `ScreenScraper...`. Only gaps are filled, your own information stays. You can stop at any time, continue later and take everything back.
 - **Other scraping sources** are not supported at present. For those, point a scraper of your own such as Skraper or ARRM at the folder `Golden Copy`. The next `F12` takes over what it added there.
 
-### Profiles for your devices
+### Your devices
 
-- A profile sets what goes from the golden copy to one of your devices: by platform, genre, year of the console, stars or maximum size, for example *consoles before 2000, genre adventure, at least 3 stars, at most 32 GB*.
+- Each of your devices, a card or a console, has its own rules for what it gets from the golden copy: by platform, genre, year of the console, stars or maximum size, for example *consoles before 2000, genre adventure, at least 3 stars, at most 32 GB*.
+- The page `Devices` shows for each device whether it is connected, how much space is left and what changes with the next export.
+- The program recognizes a card by an ID in the folder `.rcw`, even at another drive letter. It writes nothing on the card of another device.
 - BIOS files and the parent sets of arcade clones go along by themselves.
-- You leave out single games in the game view of the golden copy with `Exclude from export`.
+- `x` in the golden copy locks a game for all devices; `x` in the games of a device leaves it out only there.
 - The export does not overwrite saved games on the device.
 
 ## Target systems
@@ -116,14 +118,17 @@ What `[!]`, `(Rev A)` or a folder such as `fbneo` mean is explained in [What the
 | Where | Key | Effect |
 | :--- | :--- | :--- |
 | everywhere | `F1` or `?` | show all keys |
-| overview | `Enter` | open the platform |
-| overview | `r` / `a` / `d` | scan one platform / scan all / deep scan |
-| overview | `F12` | build or update the golden copy |
-| overview | `g` | view the golden copy |
+| collection | `Enter` | open the platform |
+| collection | `r` / `a` / `d` | scan one platform / scan all / deep scan |
+| collection | `F12` | sync the golden copy |
+| collection | `g` | view the golden copy |
+| collection | `/` / `L` | search games on all platforms / filters |
 | platform | `k` / `x` | keep / discard |
+| platform | `t` | swap version: the marked file instead of the one kept |
 | platform | `1` / `2` / `3` | discarded alternatives / games not included / all games |
-| golden copy | `p` / `+` / `e` | switch profile / new / edit |
-| golden copy | `b` | export |
+| golden copy | `x` / `k` | lock a game for every export / free it |
+| golden copy | `z` | pictures or list |
+| devices | `+` / `e` / `b` | new / edit / update |
 
 All keys, command line options and rules are in the [reference](docs/reference.md).
 

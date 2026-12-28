@@ -90,12 +90,16 @@ class Profile:
     # whatever the rules say. None: not asked for (a form does not know them), saving keeps the stored ones.
     by_hand: dict | None = None
     leave_out: list = field(default_factory=list)  # of TRANSFERS: what the target does not get (Merkliste 164)
+    # The ID its exports leave on the card (workbench_cards, Merkliste 264); the first export gives it. None: a form
+    # does not know it, saving keeps the stored one.
+    target_id: str | None = None
 
     def rules(self) -> dict:
         return {"platforms": self.platforms, "year_from": self.year_from, "year_to": self.year_to,
                 "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata,
                 "min_stars": self.min_stars, "games_dir": self.games_dir, "esde_dir": self.esde_dir,
-                "doubles": self.doubles, "by_hand": self.by_hand or {}, "leave_out": self.leave_out}
+                "doubles": self.doubles, "by_hand": self.by_hand or {}, "leave_out": self.leave_out,
+                "target_id": self.target_id}
 
 
 DOUBLES = ("larger", "smaller")  # of a game that is there several times only the larger or the smaller one
@@ -214,7 +218,7 @@ def load_profiles(root: Path) -> list[Profile]:
     profiles = []
     lists = ("platforms", "genres", "metadata", "leave_out")
     keys = ("platforms", "year_from", "year_to", "genres", "max_bytes", "metadata", "min_stars", "games_dir", "esde_dir",
-            "doubles", "leave_out")
+            "doubles", "leave_out", "target_id")
     for name, backend, rules in rows:
         values = json.loads(rules or "{}")
         profiles.append(Profile(name, backend, by_hand=values.get("by_hand") or {},
@@ -241,9 +245,37 @@ def save_profile(root: Path, profile: Profile, old_name: str | None = None) -> N
             if profile.by_hand is None:  # the games chosen by hand stay with the profile, also under a new name
                 stored = collection._db.execute("SELECT rules_json FROM profiles WHERE name = ?", (old_name,)).fetchone()
                 profile.by_hand = json.loads(stored[0] or "{}").get("by_hand") if stored else None
+            if profile.target_id is None:
+                profile.target_id = _stored_id(collection, old_name)
             collection._db.execute("DELETE FROM profiles WHERE name = ?", (old_name,))
         collection._db.execute("INSERT OR REPLACE INTO profiles (name, backend, rules_json) VALUES (?, ?, ?)",
                                (profile.name, profile.backend, json.dumps(profile.rules())))
+
+
+def _stored_id(collection, name: str) -> str | None:
+    stored = collection._db.execute("SELECT rules_json FROM profiles WHERE name = ?", (name,)).fetchone()
+    return json.loads(stored[0] or "{}").get("target_id") if stored else None
+
+
+def target_id(root: Path, profile: Profile) -> str | None:
+    """The ID of the device, None before its first export."""
+    from workbench_db import Collection
+
+    if profile.target_id is None:
+        with Collection(root) as collection:
+            profile.target_id = _stored_id(collection, profile.name)
+    return profile.target_id
+
+
+def keep_target_id(root: Path, name: str, ident: str) -> None:
+    """Notes the ID with the stored device; its rules stay as they are."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection, collection._db:
+        stored = collection._db.execute("SELECT rules_json FROM profiles WHERE name = ?", (name,)).fetchone()
+        if stored:
+            collection._db.execute("UPDATE profiles SET rules_json = ? WHERE name = ?",
+                                   (json.dumps({**json.loads(stored[0] or "{}"), "target_id": ident}), name))
 
 
 def delete_profile(root: Path, name: str) -> None:
@@ -252,13 +284,6 @@ def delete_profile(root: Path, name: str) -> None:
     with Collection(root) as collection, collection._db:
         collection._db.execute("DELETE FROM profiles WHERE name = ?", (name,))
 
-
-def by_hand_text(selection: "Selection") -> str:
-    """" · by hand: 3 in, 1 out" behind the profile's line, or nothing."""
-    from translations import tr
-
-    brought, left_out = selection.hand_counts()
-    return tr("profile.by_hand", brought=brought, left_out=left_out) if brought or left_out else ""
 
 
 def choose_by_hand(root: Path, selection: "Selection", choices, take: bool | None) -> int:
@@ -401,34 +426,23 @@ class Selection:
 
     def files(self) -> dict[str, set]:
         """folder -> the relative paths the profile takes there: its games' files and, for a folder with at
-        least one game taken, the files that belong to no game."""
+        least one game taken, the files that belong to no game. A folder no entry names a game of (DOS: game
+        folders alone) goes along as a whole, see whole."""
         chosen: dict[str, set] = {}
         for choice in self.taken():
             chosen.setdefault(choice.folder, set()).update(choice.files)
-        for folder in chosen:
+        for folder in {*chosen, *self.whole}:
+            chosen.setdefault(folder, set())
             chosen[folder].update(self.extra.get(folder, ()))
         return chosen
 
     def size(self) -> int:
         total = sum(choice.size for choice in self.taken())
-        folders = {choice.folder for choice in self.taken()}
+        folders = {choice.folder for choice in self.taken()} | self.whole
         return total + sum(self._extra_size.get(folder, 0) for folder in folders)
 
     _extra_size: dict = field(default_factory=dict)
-
-    def by_folder(self) -> dict[str, tuple[int, int, int]]:
-        """folder -> (games taken, games in it, bytes taken with its media)."""
-        result: dict[str, list] = {}
-        for choice in self.choices:
-            entry = result.setdefault(choice.folder, [0, 0, 0])
-            entry[1] += 1
-            if choice.reason is None:
-                entry[0] += 1
-                entry[2] += choice.size
-        for folder, entry in result.items():
-            if entry[0]:
-                entry[2] += self._extra_size.get(folder, 0)
-        return {folder: tuple(entry) for folder, entry in result.items()}
+    whole: set = field(default_factory=set)  # folders without a single entry that go along: no rule asks for one
 
 
 INDEX_FILE_LIMIT = 1024 * 1024  # a real .cue, .gdi or .m3u has a few hundred bytes (Merkliste 95)
@@ -778,6 +792,14 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
         extra[name] = rest
         extra_size[name] = sum(own[relative] for relative in rest)
     selection = Selection(profile, choices, extra, extra_size)
+    if not (chosen_genres or profile.metadata or profile.min_stars or profile.max_bytes):
+        known = {choice.folder for choice in choices}
+        selection.whole = {
+            name for name in names if extra[name] and name not in known
+            and (not platforms or name.casefold() in platforms)
+            and (not (profile.year_from or profile.year_to) or (year := release_year(name)) is not None
+                 and (not profile.year_from or year >= profile.year_from)
+                 and (not profile.year_to or year <= profile.year_to))}
     if profile.doubles:
         _one_version(choices, titles, profile.doubles)
     if profile.max_bytes:

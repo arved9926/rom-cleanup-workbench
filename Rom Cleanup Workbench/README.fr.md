@@ -17,11 +17,11 @@ Transforme plusieurs collections de ROM en une seule copie propre, la copie de r
 
 **Sur cette page :** [Installation](#installation) · [Premiers pas](#premiers-pas) · [Ce que le programme sait faire](#ce-que-le-programme-sait-faire) · [Systèmes cibles](#systèmes-cibles) · [Touches importantes](#touches-importantes) · [Aide](#aide)
 
-**Pour aller plus loin :** tutoriel ([PDF](<docs/Rom Cleanup Workbench - Tutoriel.pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutoriel.docx>)) · guide de l'utilisateur ([PDF](<docs/Rom Cleanup Workbench - Guide utilisateur.pdf>) · [Word](<docs/Rom Cleanup Workbench - Guide utilisateur.docx>)) · [référence](docs/reference.md) avec toutes les règles, les touches et les paramètres (en anglais)
+**Pour aller plus loin :** tutoriel ([PDF](<docs/Rom Cleanup Workbench - Tutoriel.pdf>) · [Word](<docs/Rom Cleanup Workbench - Tutoriel.docx>)) · guide de l'utilisateur ([PDF](<docs/Rom Cleanup Workbench - Guide utilisateur.pdf>) · [Word](<docs/Rom Cleanup Workbench - Guide utilisateur.docx>)) · [Aide-mémoire](docs/cheat-sheet.fr.pdf) · [référence](docs/reference.md) avec toutes les règles, les touches et les paramètres (en anglais)
 
 ## Installation
 
-Les paquets prêts à l'emploi se trouvent dans la [dernière version publiée](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), sous **Assets**. Vous n'avez pas besoin de Python. `<Version>` désigne le numéro, par exemple `0.51.2`.
+Les paquets prêts à l'emploi se trouvent dans la [dernière version publiée](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), sous **Assets**. Vous n'avez pas besoin de Python. `<Version>` désigne le numéro, par exemple `0.55`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ Aucun droit d'administrateur n'est nécessaire. Cela marche aussi sans le setup�
 
 ### Linux
 
-L'AppImage est un seul fichier et fonctionne sur les PC x86_64, avec les distributions courantes depuis 2022 environ ([lesquelles exactement](docs/reference.md#installation), en anglais). Elle contient la fenêtre et la version terminal. Placez le fichier dans un dossier où il peut rester, ouvrez-y un terminal et lancez-le, ici pour la version 0.51.2 :
+L'AppImage est un seul fichier et fonctionne sur les PC x86_64, avec les distributions courantes depuis 2022 environ ([lesquelles exactement](docs/reference.md#installation), en anglais). Elle contient la fenêtre et la version terminal. Placez le fichier dans un dossier où il peut rester, ouvrez-y un terminal et lancez-le, ici pour la version 0.55 :
 
 ```bash
-chmod +x RomCleanupWorkbench-0.51.2-x86_64.AppImage
-./RomCleanupWorkbench-0.51.2-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55-x86_64.AppImage
+./RomCleanupWorkbench-0.55-x86_64.AppImage
 ```
 
 Au premier démarrage, le programme demande s'il doit s'ajouter au menu du bureau.
@@ -57,12 +57,12 @@ Sous Windows, exécutez le nouveau setup ; sous Linux, lancez une fois le nouve
 Le meilleur moyen de découvrir le programme est le **tutoriel** : l'entrée `Rom Cleanup Workbench - Tutoriel` du menu Démarrer (sous Linux `--tutorial`) crée des collections d'exercice avec des jeux inventés. Ensuite, avec vos propres jeux :
 
 1. **Ouvrir :** Choisissez le dossier qui contient vos dossiers de plateformes (`nes`, `snes`, `psx` …). À côté, le programme crée un *dépôt de jeux* ; tout ce qu'il écrit va là.
-2. **Inclure d'autres collections :** avec `Collections...`, par exemple la carte d'un appareil.
+2. **Inclure d'autres collections :** avec `Inclure d'autres collections...`, par exemple la carte d'un appareil.
 3. **Analyser :** avec `Analyser ▾` → `Toutes`. La première fois est la plus longue ; ensuite, le programme ne lit que ce qui est nouveau ou modifié.
 4. **Vérifier :** `Enter` ouvre une plateforme et montre ce qui est écarté. `k` garde un jeu, `x` l'écarte.
 5. **Créer la copie de référence :** `F12`. Vos collections restent inchangées.
 6. **Charger images et descriptions :** `g` affiche la copie de référence ; cliquez-y sur `Scraper...`. Ensuite, `F12` ajoute les nouveautés à la copie de référence.
-7. **Exporter :** `Exporter...` sur la même page. Un essai montre d'abord ce qui sera copié et la place nécessaire.
+7. **Exporter :** Sur la troisième page, `Appareils` (`b`), créez un appareil avec `Nouvel appareil`, puis cliquez sur `Mettre à jour`. La préparation de l'export montre d'abord ce qui sera copié et la place nécessaire.
 
 ## Ce que le programme sait faire
 
@@ -89,11 +89,13 @@ Le meilleur moyen de découvrir le programme est le **tutoriel** : l'entrée `R
 - **ScreenScraper.fr :** Il vous faut votre propre compte, gratuit, chez le fournisseur ; saisissez-le sous `Paramètres...` → `ScreenScraper...`. Seules les lacunes sont comblées, vos propres données restent. Vous pouvez arrêter à tout moment, continuer plus tard et tout annuler.
 - **D'autres sources de scraping** ne sont pas prises en charge pour le moment. Pour cela, dirigez votre propre scraper, comme Skraper ou ARRM, vers le dossier `Golden Copy`. Le prochain `F12` reprend ce qu'il y a ajouté.
 
-### Profils pour vos appareils
+### Vos appareils
 
-- Un profil définit ce qui passe de la copie de référence à l'un de vos appareils : par plateforme, genre, année de la console, étoiles ou taille maximale, par exemple *consoles d'avant 2000, genre aventure, 3 étoiles au moins, 32 Go au plus*.
+- Chacun de vos appareils, c'est-à-dire une carte ou une console, a ses propres règles sur ce qu'il reçoit de la copie de référence : par plateforme, genre, année de la console, étoiles ou taille maximale, par exemple *consoles d'avant 2000, genre aventure, 3 étoiles au moins, 32 Go au plus*.
+- La page `Appareils` montre pour chaque appareil s'il est connecté, la place libre et ce qui change au prochain export.
+- Le programme reconnaît une carte à un identifiant dans le dossier `.rcw`, même sous une autre lettre de lecteur. Il n'écrit rien sur la carte d'un autre appareil.
 - Les fichiers BIOS et les sets parents des clones d'arcade suivent d'eux-mêmes.
-- Vous excluez des jeux précis dans la vue du jeu de la copie de référence avec `Exclure de l'export`.
+- `x` dans la copie de référence verrouille un jeu pour tous les appareils ; `x` dans les jeux d'un appareil ne l'écarte que là.
 - L'export n'écrase pas les sauvegardes de jeu présentes sur l'appareil.
 
 ## Systèmes cibles
@@ -116,14 +118,17 @@ Ce que veulent dire `[!]`, `(Rev A)` ou un dossier comme `fbneo` est expliqué d
 | Où | Touche | Effet |
 | :--- | :--- | :--- |
 | partout | `F1` ou `?` | affiche toutes les touches |
-| vue d'ensemble | `Enter` | ouvre la plateforme |
-| vue d'ensemble | `r` / `a` / `d` | analyse une plateforme / toutes / analyse approfondie |
-| vue d'ensemble | `F12` | crée ou met à jour la copie de référence |
-| vue d'ensemble | `g` | affiche la copie de référence |
+| collection | `Enter` | ouvre la plateforme |
+| collection | `r` / `a` / `d` | analyse une plateforme / toutes / analyse approfondie |
+| collection | `F12` | synchronise la copie de référence |
+| collection | `g` | affiche la copie de référence |
+| collection | `/` / `L` | chercher des jeux sur toutes les plateformes / filtres |
 | plateforme | `k` / `x` | garder / écarter |
+| plateforme | `t` | échanger la version : le fichier sélectionné à la place de celui gardé |
 | plateforme | `1` / `2` / `3` | variantes écartées / jeux non repris / tous les jeux |
-| copie de référence | `p` / `+` / `e` | changer de profil / nouveau / modifier |
-| copie de référence | `b` | exporter |
+| copie de référence | `x` / `k` | verrouiller un jeu pour tout export / le déverrouiller |
+| copie de référence | `z` | images ou liste |
+| appareils | `+` / `e` / `b` | nouveau / modifier / mettre à jour |
 
 Toutes les touches, les options de la ligne de commande et les règles se trouvent dans la [référence](docs/reference.md) (en anglais).
 

@@ -196,9 +196,14 @@ def region_codes(file_name: str, config) -> list[str]:
 def missing(info: dict | None, wanted=DEFAULT_WANTED) -> list[str]:
     """Which of the wanted fields and media a game lacks; info: its entry of Collection.game_info. What was
     edited by hand is no gap, also if it was emptied."""
+    from workbench_gamelist import is_box_art
+
     info = info or {}
     edited = info.get("edited") or set()
-    have = set(info.get("media") or {})
+    media = info.get("media") or {}
+    have = set(media)
+    if isinstance(media, dict) and any(map(is_box_art, media.get("image") or ())):
+        have.add("boxart")
     return [name for name in FIELDS if name in wanted and name not in edited and info.get(name) in (None, "")] + [
         name for name in MEDIA if name in wanted and not have & _SERVED_BY[name]]
 
@@ -263,12 +268,16 @@ def _rating(text: str | None) -> float | None:
 def _release_date(dates: list[dict], regions: list[str]) -> str | None:
     """YYYY-MM-DD, as the database has it; a date that only names the year or month begins there. The date of the
     best region, else the earliest."""
+    from workbench_gamelist import plausible_date
+
     found = {}
     for entry in dates:
         match = re.fullmatch(r"(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?", str(entry.get("text") or "").strip())
         if match and match[1] != "0000":
             month, day = (part if part and part != "00" else "01" for part in match.group(2, 3))
-            found.setdefault(entry.get("region"), f"{match[1]}-{month}-{day}")
+            known = plausible_date(f"{match[1]}-{month}-{day}")
+            if known is not None:
+                found.setdefault(entry.get("region"), known)
     return next((found[region] for region in regions if region in found), min(found.values(), default=None))
 
 

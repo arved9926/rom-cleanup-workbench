@@ -32,10 +32,13 @@ description in MUOS/info/catalogue/<system>/<box, preview, manual, text>/<ROM na
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+import workbench_cards
 from workbench_platforms import (
     ANBERNIC_ANDROID, ANBERNIC_LINUX, BACKENDS, BATOCERA, MUOS, ONION, RETROPIE, base_backend, media_root,
     muos_catalogue, target_name,
@@ -45,9 +48,11 @@ from workbench_platforms import (
 ROOT_FOLDERS = {BATOCERA: "roms", ANBERNIC_LINUX: "Roms", ANBERNIC_ANDROID: "ROMs", MUOS: "ROMS", RETROPIE: "roms",
                 ONION: "Roms"}
 TARGETS_FOLDER = "Targets"  # in the game repository, beside Golden Copy
-# In the folder of a profile's export: the files that export wrote, so that the next one removes what the
-# profile no longer takes (and nothing else).
-EXPORT_LIST = ".rcw-export.json"
+# In the folder of a profile's export: whose it is, and the files that export wrote, so that the next one removes
+# what the profile no longer takes (and nothing else).
+EXPORT_LIST = workbench_cards.CARD_FILE
+# So many games of the last export must go, and this share of them, for a question of its own (Merkliste 264).
+MANY_GAMES, MANY_SHARE = 10, 0.25
 # The folder of each target system in Targets (Knulli takes the one of Batocera).
 TARGET_FOLDERS = {BATOCERA: "Batocera", ANBERNIC_LINUX: "Anbernic Linux", ANBERNIC_ANDROID: "Anbernic Android",
                   MUOS: "muOS", RETROPIE: "RetroPie", ONION: "Onion"}
@@ -98,6 +103,7 @@ class ExportPlatform:
     media_current: int = 0  # media the target holds already
     no_png: int = 0  # pictures for Anbernic Linux that are no PNG and cannot be converted here
     wanted: set = field(default_factory=set)  # every medium this export puts in place
+    replaced: set = field(default_factory=set)  # of the copies: those the target has in another state
 
 
 @dataclass
@@ -134,13 +140,46 @@ class ExportPlan:
     unsupported: list = field(default_factory=list)  # [(folder, game)]: an extension the frontend does not start
     leave_out: list = field(default_factory=list)  # information and media the profile does not transfer (164)
     cluster: int = 1  # bytes the target's drive gives out at a time: a file of 1 byte takes that many (175)
+    selection: object = None  # what the profile takes (workbench_profiles.Selection)
+    held: int = 0  # bytes the target has of the profile's files: those of earlier exports, and the same ones
+    change: int = 0  # bytes the target holds more after the export, less than 0: it makes room (Merkliste 285)
     leftovers: list = field(default_factory=list)  # folders with what a killed export was copying (PART_NAME)
+    collection: Path | None = None  # the roms folder it was planned for
+    card: object = None  # whose card is in (workbench_cards.Card, Merkliste 264)
+    named: set = field(default_factory=set)  # pictures and texts that are taken: _first
+    claim: bool | None = None  # the user's word that a card of before the ID is this device's or not
+    ident: str | None = None  # the target ID the export leaves there
+    repository: str = ""
+    going: tuple = (0, 0)  # games of the last export this one removes, of so many
+    going_sizes: dict = field(default_factory=dict)  # {path: bytes} of the deletions
 
     @property
     def files(self) -> int:
         """Everything to write: games, media and gamelists."""
         return (sum(len(platform.copies) + len(platform.media) for platform in self.platforms) + len(self.gamelists)
                 + len(self.texts))
+
+    @property
+    def nothing(self) -> bool:
+        """Nothing to write, to remove or to note: a game that only goes is work too (Merkliste 302)."""
+        return not self.files and not self.deletions and not self.settles_card
+
+    @property
+    def settles_card(self) -> bool:
+        """Whether the export settles whose card it is, also if there is nothing to copy."""
+        return self.card is not None and self.card.state == workbench_cards.UNKNOWN
+
+    @property
+    def removes_many(self) -> bool:
+        gone, held = self.going
+        return gone >= MANY_GAMES and gone >= held * MANY_SHARE
+
+    def removal_question(self) -> str:
+        from translations import tr
+        from workbench_way import count
+
+        return tr("export.many_question", removed=count(self.going[0]), total=count(self.going[1]), profile=self.profile,
+                  target=str(self.target))
 
     @property
     def size(self) -> int:
@@ -196,6 +235,10 @@ class ExportPlan:
                             games=", ".join(shown)))
         if self.deletions:
             lines.append(tr("export.no_longer", count=len(self.deletions)))
+            if self.going[0]:
+                from workbench_way import count
+
+                lines.append(tr("export.games_go", removed=count(self.going[0]), total=count(self.going[1])))
         if self.free is not None:
             lines.append(tr("golden.space", needed=_megabytes(self.size if self.needed is None else self.needed),
                             free=_megabytes(self.free)))
@@ -210,7 +253,9 @@ class ExportPlan:
                 lines.append(tr("export.foreign", folders=folders, target=str(self.target)))
         if self.clear_others:
             lines.append(tr("export.others", missing=_megabytes(self.missing)))
-        lines.append(tr("export.rules"))
+        form = {ANBERNIC_LINUX: "picture", ONION: "picture", ANBERNIC_ANDROID: "esde", MUOS: "muos"}.get(
+            base_backend(self.backend), "gamelist")  # only what this target gets (Merkliste 298)
+        lines.append(tr(f"export.rules.{form}", backend=backend_label(self.backend)) + " " + tr("export.rules"))
         return "\n\n".join(lines)
 
 
@@ -231,6 +276,58 @@ def target_folder(root: Path, backend: str, profile: str | None = None) -> Path 
         return None
     device = repository.folder / TARGETS_FOLDER / TARGET_FOLDERS[backend]
     return (device / profile if profile else device) / ROOT_FOLDERS[backend]
+
+
+def card_of(root: Path, profile) -> "workbench_cards.Card":
+    """Whose card is in where the profile exports to (Merkliste 264). Only reads."""
+    from workbench_devices import located
+
+    profile = located(Path(root), profile)
+    target = Path(profile.games_dir) if profile.games_dir else target_folder(root, profile.backend, profile.name)
+    if target is None:
+        return workbench_cards.Card()
+    esde = Path(profile.esde_dir) if profile.esde_dir else target.parent / media_root(profile.backend)
+    return _look(root, profile, target, esde)
+
+
+def _look(root: Path, profile, target: Path, esde: Path) -> "workbench_cards.Card":
+    from workbench_db import repository_of
+    from workbench_profiles import target_id
+
+    repository = repository_of(Path(root))
+    folders = [target] + ([esde] if profile.backend in (ANBERNIC_ANDROID, MUOS) else [])
+    card = workbench_cards.look(folders, target_id(root, profile), profile.name,
+                                repository.name if repository is not None else "",
+                                repository.folder / TARGETS_FOLDER if repository is not None else None)
+    if card.state == workbench_cards.NEW and profile.games_dir:  # empty, but perhaps only another partition of a card
+        from workbench_devices import beside
+
+        found = beside(target)
+        note = workbench_cards.read_note(found) if found is not None else None
+        if note is not None:
+            card.state, card.note = workbench_cards.OTHER, note
+            card.folders[found], card.idents[found] = workbench_cards.OTHER, note.ident
+    return card
+
+
+def card_refusal(card, profile) -> str:
+    """Why nothing is exported to another device's card. There is no button to take it all the same: such a question
+    is soon answered with yes. Who means it deletes the folder .rcw or formats the card (Merkliste 299)."""
+    from translations import tr
+
+    where = [folder for folder, state in card.folders.items() if state == workbench_cards.OTHER]
+    return tr("export.card_other", owner=card.owner(), profile=profile.name, target=str(where[0]),
+              folders="\n".join(str(workbench_cards.note_file(folder).parent) for folder in where))
+
+
+def card_question(card, profile) -> tuple[str, tuple]:
+    """(text, buttons) before a card is used whose device is not known; the answer is export_plan's claim, None:
+    cancelled."""
+    from translations import tr
+
+    where = str(next(folder for folder, state in card.folders.items() if state == card.state))
+    return (tr("export.card_unknown", profile=profile.name, target=where),
+            (("export.card_yes", True), ("export.card_no", False), ("settings.cancel", None)))
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -348,16 +445,16 @@ def _unchanged(source: Path, target: Path, listings: _Listings) -> bool:
     return first.st_size == second.st_size and abs(first.st_mtime - second.st_mtime) <= 2
 
 
-def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], list[str]]:
+def golden_platforms(root: Path, config, rows=None) -> tuple[list[tuple[str, str | None]], list[str]]:
     """The platform folders of the golden copy with their systems, and the platform folders of the collection
-    whose golden copy is missing or out of date."""
+    whose golden copy is missing or out of date. rows: the overview's, if they are known already."""
     from workbench_db import NO_GAMES_STATES, golden_target, overview, plain_name
     from workbench_golden import GOLDEN_MISSING, GOLDEN_OUTDATED
     from workbench_platforms import system_of
 
     platforms: dict[str, str | None] = {}
     outdated = []
-    for row in overview(root, config):
+    for row in overview(root, config) if rows is None else rows:
         if row.merged_into or row.parent or row.state in NO_GAMES_STATES:
             continue
         if row.golden in (GOLDEN_MISSING, GOLDEN_OUTDATED):
@@ -372,13 +469,17 @@ def golden_platforms(root: Path, config) -> tuple[list[tuple[str, str | None]], 
 
 
 def export_plan(root: Path, backend: str, config, progress=None, profile=None, fresh: bool = False,
-                offer: bool = True) -> ExportPlan:
+                offer: bool = True, rows=None, count_foreign: bool = True,
+                claim: bool | None = None) -> ExportPlan:
     """Plans the export of the golden copy of the roms folder root for backend; reads, changes nothing.
     profile (workbench_profiles.Profile): only what it takes, into its folders (Targets/<its device>/<its name>
     unless it names others, Merkliste 35); the files an earlier export of it wrote and it no longer takes are
     planned for removal, games no export of it wrote are counted as foreign, and the gamelists are mixed into
     those the target has, unless fresh (after its folders were emptied). offer: with too little room, folders
-    that could be emptied are offered; not again after that was done. progress(text, done, total) shows
+    that could be emptied are offered; not again after that was done. rows: the overview's, if known; without
+    count_foreign the target's own games are not counted (the page Devices, which only compares). claim: whether
+    a card of before the target ID is this device's (card_question). Of another device's card nothing counts as its
+    own: no game there is removed, they are foreign. progress(text, done, total) shows
     one bar over all the passes."""
     from translations import tr
     from workbench_db import _same_content
@@ -391,6 +492,10 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
                                          stages.step(4) if profile is not None else None)
 
     root = Path(root)
+    if profile is not None:
+        from workbench_devices import located
+
+        profile = located(root, profile)
     golden = golden_folder(root)
     chosen = selection = None
     infos: dict[str, list] = {}  # platform folder -> the entries of its gamelist.xml, read once (Merkliste 119)
@@ -416,14 +521,27 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     plan.leave_out = profile.leave_out if profile is not None else []
     plan.fresh = fresh
     if selection is not None:
+        plan.selection = selection
         plan.parents = len(selection.parents())
         plan.orphans = selection.orphans
     plan.esde = (Path(profile.esde_dir) if profile is not None and profile.esde_dir
                  else plan.target.parent / media_root(backend))
     if profile is not None:
-        plan.own = set(_exported_before(plan.target))
-        if backend in (ANBERNIC_ANDROID, MUOS):
-            plan.own |= set(_exported_before(plan.esde))
+        from workbench_db import repository_of
+
+        plan.collection, plan.claim = root, claim
+        repository = repository_of(root)
+        plan.repository = repository.name if repository is not None else ""
+        plan.card = _look(root, profile, plan.target, plan.esde)
+        plan.ident = profile.target_id
+        if plan.card.state == workbench_cards.OTHER:
+            plan.problem = card_refusal(plan.card, profile)
+            return plan
+        for folder, state in plan.card.folders.items():
+            if not (state == workbench_cards.UNKNOWN and claim is False):
+                plan.own |= set(_exported_before(folder))
+                plan.ident = plan.ident or plan.card.idents[folder]  # the device lost it: the card gives it back
+        plan.ident = plan.ident or workbench_cards.new_ident()
         if target == default:  # an export before Merkliste 35 kept one list beside ROMs and ES-DE
             plan.own |= set(_exported_before(plan.target.parent))
     if backend not in BACKENDS:
@@ -435,7 +553,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     # The folders of their own of lists (Merkliste 147): Anbernic's Linux and Onion show a platform's games in one
     # list, with the pictures beside it; there these games go into the platform folder.
     lists = _list_folders(root)
-    platforms, plan.outdated = golden_platforms(root, config)
+    platforms, plan.outdated = golden_platforms(root, config, rows)
     platforms = [(name, system) for name, system in platforms if (golden / name).is_dir()]
     if not platforms:
         plan.problem = tr("export.no_golden", golden=str(golden))
@@ -521,6 +639,8 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
                 platform.current += 1
                 continue
             platform.copies.append((relative, destination))
+            if listings.is_file(target / name / destination):
+                platform.replaced.add(relative)
             stat = listings.stat(source_dir / relative)
             platform.size += stat.st_size if stat is not None else 0
         plan.platforms.append(platform)
@@ -530,7 +650,9 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         plan.deletions = sorted(path for path in plan.own if path not in wanted
                                 and not _emulator_path(plan.target, path))
         _plan_old_gamelists(plan)
-        if not fresh:
+        plan.going = (len(games_among(plan, plan.deletions)), len(games_among(plan, plan.own)))
+        plan.held = sum(stat.st_size for path in plan.own | wanted if (stat := listings.stat(path)) is not None)
+        if not fresh and count_foreign:
             plan.foreign = _foreign(plan, target_step)
     plan.free = _free_space(target)
     _check_space(plan, listings, offer and profile is not None, target_step)
@@ -566,7 +688,8 @@ def _check_space(plan: ExportPlan, listings: _Listings, offer: bool = False, pro
     besides += sum(on_disk(len(text.encode("utf-8")), cluster) + freed(path)
                    - freed(path.with_name(path.name + ".bak")) for path, text in plan.gamelists)
     if plan.profile is not None:
-        besides += sum(max(0, on_disk(len(data), cluster) - freed(folder / EXPORT_LIST))
+        besides += sum(max(0, on_disk(len(data), cluster) - freed(folder / EXPORT_LIST)
+                           + (0 if listings.is_file(folder / EXPORT_LIST) else cluster))
                        for folder, data in _export_lists(plan))
     besides += _names_size(everything - set(plan.deletions), listings, cluster)
     used += besides
@@ -581,6 +704,8 @@ def _check_space(plan: ExportPlan, listings: _Listings, offer: bool = False, pro
             copied += size
             plan.needed = max(plan.needed, used)
             written.add(os.path.normcase(target))
+    plan.change = used
+    plan.going_sizes = {path: size_of(path) for path in plan.deletions}
     if plan.free is None or plan.needed <= plan.free:
         return
     needed, free = _megabytes(plan.needed), _megabytes(plan.free)
@@ -677,14 +802,20 @@ def _space_report(plan: ExportPlan) -> str:
     return "\n\n" + "\n\n".join(lines)
 
 
-def _used_space(folder: Path) -> int | None:
+def _usage(folder: Path):
+    """Total, used and free bytes of the folder's drive; None if it does not say."""
     for candidate in (folder, *folder.parents):
         if candidate.exists():
             try:
-                return shutil.disk_usage(candidate).used
+                return shutil.disk_usage(candidate)
             except OSError:
                 return None
     return None
+
+
+def _used_space(folder: Path) -> int | None:
+    usage = _usage(folder)
+    return usage.used if usage is not None else None
 
 
 def on_disk(size: int, cluster: int) -> int:
@@ -724,6 +855,11 @@ def _names_size(paths, listings: _Listings, cluster: int) -> int:
     for path in paths:
         if not listings.is_file(path):
             folders[path.parent] = folders.get(path.parent, 0) + 32 * (3 + len(path.name) // 13)
+    for folder in list(folders):  # the new folders above it hold no file, but take room as well
+        for above in folder.parents:
+            if above in folders or above.is_dir():
+                break
+            folders[above] = 32
     return sum(on_disk(size, cluster) for size in folders.values())
 
 
@@ -873,10 +1009,13 @@ def _foreign(plan: ExportPlan, progress=None) -> list:
     return found
 
 
-def clear_folders(plan: ExportPlan, others=()) -> list[str]:
+def clear_folders(plan: ExportPlan, others=(), progress=None, now: ExportNow | None = None) -> list[str]:
     """Empties the platform folders of the target the export writes into, if they hold foreign games (\"Empty the
     folders\", after two questions), and those of plan.others named in others: everything in them goes, save
-    games too. Nothing outside them is touched. The errors."""
+    games too. Nothing outside them is touched. The errors. progress(text, done, total) counts what lies directly
+    in each folder."""
+    from translations import tr
+
     errors = []
     offered = {name for name, _size in plan.others}
     for name in sorted(({platform.target for platform in plan.platforms} if plan.foreign else set())
@@ -884,7 +1023,13 @@ def clear_folders(plan: ExportPlan, others=()) -> list[str]:
         folder = plan.target / name
         if not folder.is_dir() or not _inside(folder, plan.target):
             continue
-        for child in folder.iterdir():
+        children = list(folder.iterdir())
+        for number, child in enumerate(children, 1):
+            text = tr("export.emptying", platform=name, done=number, total=len(children))
+            if now is not None:
+                now.step, now.current = "empty", text
+            if progress:
+                progress(text, number, len(children))
             try:
                 if child.is_dir() and not child.is_symlink():
                     shutil.rmtree(child)
@@ -895,16 +1040,25 @@ def clear_folders(plan: ExportPlan, others=()) -> list[str]:
     return errors
 
 
-def clear_and_export(plan: ExportPlan, root: Path, config, profile, progress=None, others=()):
+def clear_and_export(plan: ExportPlan, root: Path, config, profile, progress=None, others=(),
+                     now: ExportNow | None = None):
     """\"Empty the folders\": empties the platform folders plan writes into (if they hold foreign games) and the
     chosen others, plans the export anew and runs it, with fresh gamelists where its own folders were emptied.
     (the new plan, its outcome)."""
-    errors = clear_folders(plan, others)
-    fresh = export_plan(root, plan.backend, config, progress, profile=profile, fresh=bool(plan.foreign), offer=False)
-    outcome = run_export(fresh, progress)
+    now = now or ExportNow()
+    if _card_changed(plan):
+        outcome = _other_card(plan, ExportOutcome())
+        now.finish(outcome)
+        return plan, outcome
+    errors = clear_folders(plan, others, progress, now)
+    now.step, now.current = "check", ""
+    fresh = export_plan(root, plan.backend, config, progress, profile=profile, fresh=bool(plan.foreign), offer=False,
+                        claim=plan.claim)
+    outcome = run_export(fresh, progress, now)
     if fresh.problem is not None:  # nothing was copied: say so, the folders are empty now (Merkliste 128)
         outcome.errors.append(fresh.problem)
     outcome.errors[:0] = errors
+    now.finish(outcome)
     return fresh, outcome
 
 
@@ -959,13 +1113,26 @@ def _emulator_path(target: Path, path: Path) -> bool:
 
 def _exported_before(folder: Path) -> list[Path]:
     """The files an earlier export of a profile wrote into its folder (EXPORT_LIST)."""
-    import json
+    note = workbench_cards.read_note(folder)
+    return [folder / name for name in note.files if ".." not in Path(name).parts] if note is not None else []
 
-    try:
-        names = json.loads((folder / EXPORT_LIST).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return [folder / name for name in names if isinstance(name, str) and ".." not in Path(name).parts]
+
+def games_among(plan: ExportPlan, paths) -> set:
+    """The games of these files of the target: without media and lists, a game of several files once."""
+    from workbench_gamelist import category_of
+
+    games = set()
+    for path in paths:
+        if not _inside(path, plan.target):
+            continue
+        relative = PurePosixPath(Path(os.path.relpath(path, plan.target)).as_posix())
+        inner = relative.parts[1:]
+        if not inner or _left_out("/".join(inner)) or len(inner) > 1 and (
+                category_of(inner[0]) or inner[0].casefold() in _MEDIA_FOLDERS):
+            continue
+        games.add((relative.parent, re.sub(r"\s*\((track|disc|disk|cd)\s*\d+[^)]*\)", "", relative.stem,
+                                           flags=re.IGNORECASE).casefold()))
+    return games
 
 
 def _list_folders(root: Path) -> dict[str, set]:
@@ -1202,6 +1369,16 @@ def muos_media(media: dict) -> list:
     return chosen
 
 
+def _first(plan: ExportPlan, target: Path) -> bool:
+    """muOS and Anbernic know a picture or text only by the name of the game without its ending: of Game.sfc and
+    Game.smc the first one's is taken. Else each export would replace the one by the other (Merkliste 301)."""
+    key = str(target).casefold()
+    if key in plan.named:
+        return False
+    plan.named.add(key)
+    return True
+
+
 def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, item: dict,
                 converting: bool, listings: _Listings) -> None:
     """muOS: MUOS/info/catalogue/<system's catalogue>/box|preview/<ROM name>.png, manual/<ROM name>.txt (only
@@ -1214,6 +1391,9 @@ def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dic
     stem = PurePosixPath(rom).stem
     for kind, path in muos_media(media):
         source = _source_of(plan.root, platform.folder, path)
+        if (kind == "manual" or source.suffix.casefold() == ".png" or converting) and not _first(
+                plan, base / kind / stem):
+            continue
         if kind == "manual":
             _add_medium(platform, source, base / kind / (stem + source.suffix.casefold()), {}, listings)
         elif source.suffix.casefold() == ".png":
@@ -1225,6 +1405,8 @@ def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dic
     description = str(item.get("description") or "").strip()
     if description:
         path = base / "text" / (stem + ".txt")
+        if not _first(plan, path):
+            return
         plan.wanted.add(path)
         try:
             if path.read_bytes() == description.encode("utf-8"):  # with its line ends (Merkliste 177)
@@ -1243,6 +1425,8 @@ def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, medi
         return
     source = _source_of(plan.root, platform.folder, path)
     target = plan.target / platform.target / "Imgs" / (PurePosixPath(rom).stem + ".png")
+    if (source.suffix.casefold() == ".png" or converting) and not _first(plan, target):
+        return
     if source.suffix.casefold() == ".png":
         _add_medium(platform, source, target, {}, listings)
     elif converting:
@@ -1295,28 +1479,64 @@ class ExportOutcome:
         return text
 
 
+@dataclass
+class ExportNow:
+    """How far an export is (Merkliste 287): the thread that works writes it, the page Devices reads it."""
+
+    name: str = ""  # the device
+    step: str = "check"  # check, empty, delete, copy; then done, or part: something is missing
+    to_delete: int = 0  # files and bytes an earlier export left and this one takes away
+    delete_size: int = 0
+    deleted: int = 0
+    deleted_size: int = 0
+    to_copy: int = 0  # files and bytes to be written
+    copy_size: int = 0
+    copied: int = 0
+    copied_size: int = 0
+    held: int | None = None  # bytes of the device's own files before; None: the export did not begin yet
+    change: int = 0
+    free: int | None = None
+    current: str = ""  # the platform at work
+    left: str = ""  # the time the step still takes, if that can be told
+    errors: int = 0
+    finished: float | None = None
+
+    def begin(self, plan: ExportPlan) -> None:
+        self.to_delete, self.delete_size = len(plan.deletions), sum(plan.going_sizes.get(path, 0) for path in plan.deletions)
+        self.to_copy, self.copy_size = plan.files, plan.size
+        self.held, self.change, self.free = plan.held, plan.change, plan.free
+        self.step, self.current = "delete" if self.to_delete else "copy", ""
+
+    def finish(self, outcome: ExportOutcome) -> None:
+        self.errors, self.left, self.current = len(outcome.errors), "", ""
+        self.step = "part" if outcome.errors or outcome.missing or outcome.missing_gamelists else "done"
+        self.finished = time.time()
+
+
 def _export_lists(plan: ExportPlan) -> list:
     """[(folder, content)]: the lists of what an export places, for the next one: one in each of its folders."""
-    import json
-
     wanted = plan.wanted | {path for platform in plan.platforms for path in platform.wanted}
     folders = [plan.target] + ([plan.esde] if plan.backend in (ANBERNIC_ANDROID, MUOS) else [])
-    return [(folder, json.dumps(sorted(Path(os.path.relpath(path, folder)).as_posix() for path in wanted
-                                       if _inside(path, folder)), indent=1).encode("utf-8")) for folder in folders]
+    return [(folder, workbench_cards.note_data(plan.ident, plan.profile, plan.repository, (
+        Path(os.path.relpath(path, folder)).as_posix() for path in wanted if _inside(path, folder))))
+        for folder in folders]
 
 
 def _write_lists(plan: ExportPlan, outcome: ExportOutcome) -> None:
     from workbench_golden import put_in_place
+    from workbench_profiles import keep_target_id
 
+    keep_target_id(plan.collection, plan.profile, plan.ident)
     folders = []
     for folder, data in _export_lists(plan):
         folders.append(folder)
         try:
-            folder.mkdir(parents=True, exist_ok=True)
+            (folder / EXPORT_LIST).parent.mkdir(parents=True, exist_ok=True)
             put_in_place(folder / EXPORT_LIST, lambda part, data=data: part.write_bytes(data))
+            (folder / workbench_cards.OLD_LIST).unlink(missing_ok=True)
         except (OSError, ValueError) as error:
             outcome.errors.append(f"{folder / EXPORT_LIST}: {error}")
-    old = plan.target.parent / EXPORT_LIST  # the one list of an export before Merkliste 35
+    old = plan.target.parent / workbench_cards.OLD_LIST  # the one list of an export before Merkliste 35
     if old.is_file() and plan.target.parent not in folders and plan.esde.parent == plan.target.parent:
         try:
             old.unlink()
@@ -1339,50 +1559,101 @@ def _target_lost(target: Path) -> bool:
     return True
 
 
-def run_export(plan: ExportPlan, progress=None) -> ExportOutcome:
+def run_export(plan: ExportPlan, progress=None, now: ExportNow | None = None) -> ExportOutcome:
     """Copies the planned files, always as real copies. The golden copy is only read. A file that cannot be
     copied is named and the others go on; if the target itself is gone, the export stops (Merkliste 204).
-    progress(text, done, total) counts the files."""
-    outcome = ExportOutcome()
+    progress(text, done, total) counts the files; now is kept up to date for the page Devices."""
+    outcome, now = ExportOutcome(), now or ExportNow()
     if plan.problem is not None:
         return outcome
-    _copy_export(plan, outcome, progress)
+    if _card_changed(plan):
+        _other_card(plan, outcome)
+        now.finish(outcome)
+        return outcome
+    now.begin(plan)
+    _copy_export(plan, outcome, progress, now)
     files = sum(len(platform.copies) + len(platform.media) for platform in plan.platforms) + len(plan.texts)
     outcome.missing = max(files - outcome.copied - outcome.converted, 0)
     outcome.missing_gamelists = len(plan.gamelists) - outcome.gamelists
+    now.finish(outcome)
     return outcome
 
 
-def _copy_export(plan: ExportPlan, outcome: ExportOutcome, progress) -> None:
-    """The work of run_export; ends early, with outcome.lost, when the target is gone."""
+def _card_changed(plan: ExportPlan) -> bool:
+    """Whether another card is in than at the dry run, which can be minutes ago (Merkliste 264)."""
+    if plan.card is None:
+        return False
+    return any((note.ident if (note := workbench_cards.read_note(folder)) is not None else None) != ident
+               for folder, ident in plan.card.idents.items())
+
+
+def _other_card(plan: ExportPlan, outcome: ExportOutcome) -> ExportOutcome:
     from translations import tr
 
-    for path in plan.deletions:  # what an earlier export of the profile wrote and it no longer takes
+    outcome.errors.append(tr("export.card_changed", target=str(plan.target)))
+    outcome.missing = sum(len(platform.copies) + len(platform.media) for platform in plan.platforms) + len(plan.texts)
+    outcome.missing_gamelists = len(plan.gamelists)
+    return outcome
+
+
+def _folder_below(target: Path, path: Path) -> str:
+    """The platform folder a file of the target lies in, or nothing."""
+    try:
+        parts = path.relative_to(target).parts
+    except ValueError:  # ES-DE's folder, muOS's catalogue
+        return path.parent.name
+    return parts[0] if len(parts) > 1 else ""
+
+
+def _copy_export(plan: ExportPlan, outcome: ExportOutcome, progress, now: ExportNow) -> None:
+    """The work of run_export; ends early, with outcome.lost, when the target is gone."""
+    from translations import tr
+    from workbench_golden import TimeLeft, copy_whole, drop_part, put_in_place
+
+    total, gone = plan.files, len(plan.deletions)
+
+    def state(removed: int, copied: int, platform: str = "") -> str:
+        """"150 of 300 files deleted · gba: 3 of 500 transferred" (Merkliste 286)"""
+        parts = [tr("export.deleted", done=removed, total=gone)] if gone else []
+        if total:
+            parts.append((f"{platform}: " if platform else "") + tr("export.transferred", done=copied, total=total))
+        return " · ".join(parts)
+
+    def written(size: int) -> None:
+        now.copied, now.copied_size = now.copied + 1, now.copied_size + size
+
+    left = TimeLeft(0, files=gone)
+    for number, path in enumerate(plan.deletions, 1):  # what an earlier export of it wrote and it no longer takes
+        now.current = _folder_below(plan.target, path)
+        if progress:
+            progress(state(number, 0), number, gone)
         try:
             if path.is_file():
                 if path.name.casefold() == "gamelist.xml":
                     shutil.copy2(path, path.with_name(path.name + ".bak"))
                 path.unlink()
             outcome.removed += 1
+            now.deleted, now.deleted_size = now.deleted + 1, now.deleted_size + plan.going_sizes.get(path, 0)
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
-    from workbench_golden import TimeLeft, copy_whole, drop_part, put_in_place
-
+        left.add(0, files=1)
+        now.left, now.errors = left.span(), len(outcome.errors)
     for folder in plan.leftovers:
         drop_part(folder)
     if plan.profile is not None:
         _write_lists(plan, outcome)  # before the files: an export cut short still knows its own (Merkliste 175)
-    total, done = plan.files, 0
+    done = 0
     left = TimeLeft(plan.size, files=sum(len(platform.copies) + len(platform.media) for platform in plan.platforms))
+    now.step, now.current, now.left = "copy", "", ""
     made: set[Path] = set()  # folders that are there: asked once, not per file (an SD card answers slowly)
     for platform in plan.platforms:
         source_dir, target_dir = plan.root / platform.folder, plan.target / platform.target
         jobs = [(source_dir / relative, target_dir / destination, False) for relative, destination in platform.copies]
         for source, target, convert in jobs + platform.media:
             done += 1
+            now.current, now.left, now.errors = platform.folder, left.span(), len(outcome.errors)
             if progress:
-                progress(tr("export.copying", platform=platform.folder, done=done, total=total) + left.text(),
-                         done, total)
+                progress(state(gone, done, platform.folder) + left.text(), done, total)
             try:
                 if target.parent not in made:
                     if made and not os.path.isdir(plan.target):  # an unmounted share: never made anew on this disk
@@ -1397,11 +1668,15 @@ def _copy_export(plan: ExportPlan, outcome: ExportOutcome, progress) -> None:
                     with Image.open(source) as picture:
                         put_in_place(target, lambda part, picture=picture: picture.save(part, "PNG"))
                     outcome.converted += 1
-                    left.add(source.stat().st_size, files=1)  # as planned: the size of the source
+                    size = source.stat().st_size  # as planned: the size of the source
+                    left.add(size, files=1)
+                    written(size)
                     continue
                 copy_whole(source, target)
                 outcome.copied += 1
-                left.add(target.stat().st_size, files=1)
+                size = target.stat().st_size
+                left.add(size, files=1)
+                written(size)
             except Exception as error:  # OSError, or a picture Pillow cannot read
                 outcome.errors.append(f"{platform.folder}: {source.name}: {error}")
                 if isinstance(error, OSError) and _target_lost(plan.target):
@@ -1409,10 +1684,13 @@ def _copy_export(plan: ExportPlan, outcome: ExportOutcome, progress) -> None:
                     return
     for path, text in plan.texts:  # muOS's descriptions
         done += 1
+        if progress:
+            progress(state(gone, done, path.parent.parent.name), done, total)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             put_in_place(path, lambda part, text=text: part.write_bytes(text.encode("utf-8")))  # LF everywhere (177)
             outcome.copied += 1
+            written(0)
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
             if _target_lost(plan.target):
@@ -1421,7 +1699,7 @@ def _copy_export(plan: ExportPlan, outcome: ExportOutcome, progress) -> None:
     for path, text in plan.gamelists:
         done += 1
         if progress:
-            progress(tr("export.copying", platform=path.parent.name, done=done, total=total), done, total)
+            progress(state(gone, done, path.parent.name), done, total)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             if path.is_file():  # the one before: kept beside it, only the last (Merkliste 35)
@@ -1430,6 +1708,7 @@ def _copy_export(plan: ExportPlan, outcome: ExportOutcome, progress) -> None:
             temporary.write_bytes(text.encode("utf-8"))
             os.replace(temporary, path)
             outcome.gamelists += 1
+            written(0)
         except OSError as error:
             outcome.errors.append(f"{path}: {error}")
             if _target_lost(plan.target):
