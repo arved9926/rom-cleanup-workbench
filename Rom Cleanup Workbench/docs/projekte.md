@@ -1,6 +1,6 @@
 # Mögliche Projekte
 
-Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Zusagen und keine Termine (Ausnahme: P1 ist für 0.60 angekündigt): Wann ein Projekt drankommt, wird laufend entschieden, und die Nummer sagt nichts über die Reihenfolge. Gebaut wird erst, wenn ein Projekt ausdrücklich beschlossen ist und ein eigenes Konzept hat. Bugs und kleine Punkte stehen in der [Merkliste](merkliste.md), ebenso das schon für 0.60 Angekündigte (Container-Image und ARM-Paket, Nr. 189).
+Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Zusagen und keine Termine (Ausnahme: P1 ist für 0.60 angekündigt): Wann ein Projekt drankommt, wird laufend entschieden, und die Nummer sagt nichts über die Reihenfolge. Gebaut wird erst, wenn ein Projekt ausdrücklich beschlossen ist und ein eigenes Konzept hat. Für 0.60 schon angekündigt sind außerdem ein Container-Image und ein ARM-Paket.
 
 | Nr. | Eingetragen | Projekt | Stand |
 | --- | --- | --- | --- |

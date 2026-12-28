@@ -14,6 +14,9 @@ __pycache__/
 *.pptx
 /Rom Cleanup Workbench/docs/screencast/
 
+# The list of points to do is a private working paper.
+/Rom Cleanup Workbench/docs/merkliste.md
+
 # Per-user state: the chosen view and the confirmed save files with their paths on this computer.
 rom_cleanup_workbench_settings.json
 
