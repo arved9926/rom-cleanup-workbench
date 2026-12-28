@@ -109,6 +109,8 @@ The best way to get to know the program is the **tutorial**: the start menu entr
 
 Daijišhō and the RGLauncher take the folders of Anbernic Android too. The details are in the [research on the target systems](docs/target-systems-research.md) and in the [table of file extensions](docs/extensions-table.md).
 
+What `[!]`, `(Rev A)` or a folder such as `fbneo` mean is explained in [What the names of ROMs and folders mean](docs/rom-names.md).
+
 ## Important keys
 
 | Where | Key | Effect |

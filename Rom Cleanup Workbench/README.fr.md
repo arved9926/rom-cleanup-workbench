@@ -109,6 +109,8 @@ Le meilleur moyen de découvrir le programme est le **tutoriel** : l'entrée `R
 
 Daijišhō et RGLauncher acceptent aussi les dossiers d'Anbernic Android. Les détails se trouvent dans l'[étude des systèmes cibles](docs/target-systems-research.md) et dans le [tableau des extensions](docs/extensions-table.md) (en anglais).
 
+Ce que veulent dire `[!]`, `(Rev A)` ou un dossier comme `fbneo` est expliqué dans [Ce que signifient les noms de ROM et de dossiers](docs/rom-names.fr.md).
+
 ## Touches importantes
 
 | Où | Touche | Effet |

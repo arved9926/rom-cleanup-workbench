@@ -109,6 +109,8 @@ Il modo migliore per conoscere il programma è il **tutorial**: la voce `Rom Cle
 
 Anche Daijišhō e RGLauncher accettano le cartelle di Anbernic Android. I dettagli si trovano nella [ricerca sui sistemi di destinazione](docs/target-systems-research.md) e nella [tabella delle estensioni](docs/extensions-table.md) (in inglese).
 
+Che cosa significano `[!]`, `(Rev A)` o una cartella come `fbneo` è spiegato in [Cosa significano i nomi di ROM e cartelle](docs/rom-names.it.md).
+
 ## Tasti importanti
 
 | Dove | Tasto | Effetto |

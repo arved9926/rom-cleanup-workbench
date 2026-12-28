@@ -109,6 +109,8 @@ Am besten lernst du das Programm mit dem **Tutorial** kennen: Der Startmenü-Ein
 
 Die Ordner von Anbernic Android nehmen auch Daijišhō und der RGLauncher. Einzelheiten stehen in der [Zielsysteme-Recherche](docs/zielsysteme-recherche.md) und in der [Endungen-Tabelle](docs/endungen-tabelle.md).
 
+Was `[!]`, `(Rev A)` oder ein Ordner wie `fbneo` bedeuten, erklärt [Was die Namen von ROMs und Ordnern bedeuten](docs/rom-names.de.md).
+
 ## Wichtige Tasten
 
 | Wo | Taste | Wirkung |

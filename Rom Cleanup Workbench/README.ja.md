@@ -109,6 +109,8 @@ Windows では新しいセットアップを実行し、Linux では新しいフ
 
 Anbernic Android のフォルダーは Daijišhō と RGLauncher でも使えます。詳しくは[ターゲットシステムの調査](docs/target-systems-research.md)と[拡張子の表](docs/extensions-table.md) (英語) にあります。
 
+`[!]` や `(Rev A)`、`fbneo` のようなフォルダーの意味は、[ROMとフォルダーの名前の意味](docs/rom-names.ja.md)で説明しています。
+
 ## 主なキー
 
 | 場所 | キー | 働き |

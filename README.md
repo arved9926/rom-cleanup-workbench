@@ -62,6 +62,7 @@ Is yours missing? Suggest it under [Ideas](https://github.com/arved9926/rom-clea
 ## Good to know
 
 - The program contains no games and downloads none.
+- What do `[!]`, `(Rev A)` or a folder such as `fbneo` mean? A list explains the names of ROMs and folders: [English](<Rom Cleanup Workbench/docs/rom-names.md>) · [Deutsch](<Rom Cleanup Workbench/docs/rom-names.de.md>) · [Italiano](<Rom Cleanup Workbench/docs/rom-names.it.md>) · [Español](<Rom Cleanup Workbench/docs/rom-names.es.md>) · [Français](<Rom Cleanup Workbench/docs/rom-names.fr.md>) · [日本語](<Rom Cleanup Workbench/docs/rom-names.ja.md>)
 - For ScreenScraper.fr you need a free account of your own there. Other sources are not supported at present; for those, point a scraper of your own at the golden copy.
 - It chooses by your rules and does not check sets against DAT files yet, as RomVault or clrmamepro do. That is on the roadmap for the next major release, 0.60.
 - It was programmed with [Claude Code](https://claude.com/claude-code).

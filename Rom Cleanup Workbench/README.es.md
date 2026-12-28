@@ -109,6 +109,8 @@ La mejor forma de conocer el programa es el **tutorial**: la entrada `Rom Cleanu
 
 Daijišhō y RGLauncher también aceptan las carpetas de Anbernic Android. Los detalles están en el [estudio de los sistemas de destino](docs/target-systems-research.md) y en la [tabla de extensiones](docs/extensions-table.md) (en inglés).
 
+Qué significan `[!]`, `(Rev A)` o una carpeta como `fbneo` se explica en [Qué significan los nombres de ROM y carpetas](docs/rom-names.es.md).
+
 ## Teclas importantes
 
 | Dónde | Tecla | Efecto |
