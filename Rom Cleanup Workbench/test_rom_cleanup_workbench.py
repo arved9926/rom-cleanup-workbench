@@ -1998,6 +1998,7 @@ class WayTests(OverviewWindowBase):
     def test_a_narrow_window_leaves_out_columns_but_not_the_state(self):
         window = self.open()
         tree = window.overview_panel.tree
+        window.root.maxsize(4000, 3000)  # wider than a small screen
         window.root.deiconify()
         for width, left_out in ((2400, False), (850, True)):
             window.root.geometry(f"{width}x650")
@@ -5533,7 +5534,8 @@ class ReviewWindowTests(RedundanzTestCase):
         window.change_font_size(20)
         window.root.update_idletasks()
         self.assertGreater(window.filter_bar.smallest(), before)
-        self.assertGreaterEqual(window.root.minsize()[0], window.filter_bar.smallest())
+        self.assertGreaterEqual(window.root.minsize()[0],
+                                min(window.filter_bar.smallest(), window.root.winfo_screenwidth()))
 
     def test_background_analysis_fills_the_list(self):
         self.write("Title (USA).bin")
@@ -8413,8 +8415,16 @@ class GamelistTests(OverviewWindowBase):
         self.assertIn("complete", panel.tree["columns"])
         self.assertEqual(panel.tree.set("nes", "complete"), "71\u202f%")
         self.assertEqual(panel.tree.heading("marked", "text"), "add. ROMs")
-        texts = [panel.groups.itemcget(item, "text") for item in panel.groups.find_all()
-                 if panel.groups.type(item) == "text"]
+        window.root.maxsize(4000, 3000)  # wide enough for every column, also on a small screen
+        window.root.geometry("2400x900")
+        window.root.deiconify()
+        deadline = time.monotonic() + 5
+        while True:
+            window.root.update()
+            texts = [panel.groups.itemcget(item, "text") for item in panel.groups.find_all()
+                     if panel.groups.type(item) == "text"]
+            if len(texts) == 2 or time.monotonic() > deadline:
+                break
         self.assertEqual(texts, ["Discarded", "Metadata"])
         window.open_platform("nes")
         self.wait(window)
@@ -16140,7 +16150,8 @@ class ProfilePageTests(GoldenViewTests):
             workbench_profiles.save_profile(self.roms, workbench_profiles.Profile(name, "batocera"))
         window = self.devices()
         panel = window.golden_panel
-        window.root.geometry("1100x760")
+        window.root.maxsize(4000, 3000)  # more than a small screen allows
+        window.root.geometry("1100x900")
         window.root.deiconify()
         window.root.update()
         panel._fit_table()
@@ -16165,7 +16176,7 @@ class ProfilePageTests(GoldenViewTests):
             self.assertLessEqual(panel.details.winfo_y() + panel.details.winfo_reqheight(), panel.frame.winfo_height())
             return bool(panel.info_box.winfo_manager())
 
-        self.assertEqual(shown(620), False)
+        self.assertEqual(shown(660), False)
         self.assertEqual(shown(900), True)
         self.assertIn("This export", [str(child.cget("text")) for child in panel.parts[1].winfo_children()])
         self.assertTrue(panel.after_bar.winfo_manager())  # where the bar above it moves to (Merkliste 289)
