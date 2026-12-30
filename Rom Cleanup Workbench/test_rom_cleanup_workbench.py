@@ -23930,7 +23930,7 @@ class DatReadTests(DatBase):
     def test_a_cut_off_file_keeps_the_old_list(self):
         self.take(self.file(self.make_dat("Old")))
         new = self.make_dat(*(f"New {number}" for number in range(9000)), version="20261225-000000")
-        for text in (new[:-20], new[:len(new) // 2], self.make_dat(version="20261225-000000")):  # the last one is empty
+        for text in (new[:-20], new[:len(new) // 2]):
             with self.assertRaisesRegex(self.dat.DatError, "incomplete"):
                 self.take(self.file(text))
             self.assertEqual(self.rows("SELECT name FROM dat_games"), [("Old",)])
@@ -24037,6 +24037,17 @@ class DatStoreTests(DatBase):
                 is_set=mock.Mock(side_effect=[False, True])))
         self.assertEqual((outcome.stopped, outcome.taken), (True, []))
         self.assertEqual(self.rows("SELECT dat_games.name FROM dat_games ORDER BY name"), [("Game",), ("Old",)])
+
+    def test_a_list_without_entries_is_passed_over(self):
+        """Two of the Atari Jaguar's lists in No-Intro's pack hold no game; RCW called them incomplete."""
+        self.take(self.file(self.make_dat("Old")))
+        outcome = self.take(self.pack(self.make_dat(version="20261225-000000"),
+                                      self.make_dat("Game", name="Nintendo - Game Boy", number=46)))
+        self.assertEqual((outcome.taken, outcome.broken), (["Nintendo - Game Boy"], []))
+        self.assertNotIn("incomplete", outcome.message())
+        self.assertEqual(self.rows("SELECT dat_games.name FROM dat_games ORDER BY name"), [("Game",), ("Old",)])
+        with self.assertRaisesRegex(self.dat.DatError, "holds no games"):
+            self.take(self.file(self.make_dat()))
 
     def test_removing_a_list_takes_its_entries_along(self):
         self.take(self.file(self.make_dat("Game")))

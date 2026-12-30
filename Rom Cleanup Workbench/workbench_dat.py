@@ -107,6 +107,10 @@ class DatError(Exception):
     """A list that cannot be taken over; the text is for the user, already in the program's language."""
 
 
+class DatEmpty(DatError):
+    """A complete list without a single entry: No-Intro's pack holds some for formats nothing is known of yet."""
+
+
 class _Stop(Exception):
     """The user stopped the import."""
 
@@ -317,7 +321,7 @@ def read_dat(handle: BinaryIO, name: str) -> tuple[DatHeader, Iterator[DatGame]]
             yield from reader.games
             reader.games.clear()
         if not reader.entries:
-            raise DatError(tr("dat.broken", name=name))
+            raise DatEmpty(tr("dat.empty", name=name))
 
     first = handle.read(_CHUNK_SIZE)
     if re.match(rb"(?:\xef\xbb\xbf)?\s*(?:clrmamepro|emulator|game)\s*\(", first, re.IGNORECASE):
@@ -663,6 +667,9 @@ def import_lists(root: Path, path: Path, progress=None, stop=None, older: bool =
             except _Stop:
                 outcome.stopped = True
                 break
+            except DatEmpty:  # nothing to take over and nothing to tell; an earlier list of the name stays
+                if single:
+                    raise
             except DatError as error:
                 if single:
                     raise

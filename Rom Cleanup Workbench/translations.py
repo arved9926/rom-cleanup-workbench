@@ -1329,6 +1329,7 @@ _EN = {
     "export.check_first": "Check now",
     "export.unchecked": "Export without check",
     "export.checking_games": "The games of the device are being checked against the lists. The export goes on afterwards.",
+    "dat.empty": "{name} holds no games.",
 }
 
 _DE = {
@@ -2636,6 +2637,7 @@ _DE = {
     "export.check_first": "Jetzt prüfen",
     "export.unchecked": "Ohne Prüfung exportieren",
     "export.checking_games": "Die Spiele des Geräts werden mit den Listen verglichen. Danach geht es mit dem Export weiter.",
+    "dat.empty": "{name} enthält keine Spiele.",
 }
 
 _IT = {
@@ -3943,6 +3945,7 @@ _IT = {
     "export.check_first": "Controlla ora",
     "export.unchecked": "Esporta senza controllo",
     "export.checking_games": "I giochi del dispositivo vengono confrontati con le liste. Poi l'esportazione continua.",
+    "dat.empty": "{name} non contiene giochi.",
 }
 
 _ES = {
@@ -5248,6 +5251,7 @@ _ES = {
     "export.check_first": "Comprobar ahora",
     "export.unchecked": "Exportar sin comprobar",
     "export.checking_games": "Se comparan los juegos del dispositivo con las listas. Después continúa la exportación.",
+    "dat.empty": "{name} no contiene juegos.",
 }
 
 _FR = {
@@ -6555,6 +6559,7 @@ _FR = {
     "export.check_first": "Vérifier maintenant",
     "export.unchecked": "Exporter sans vérifier",
     "export.checking_games": "Les jeux de l'appareil sont comparés aux listes. L'exportation continue ensuite.",
+    "dat.empty": "{name} ne contient aucun jeu.",
 }
 
 _JA = {
@@ -7860,6 +7865,7 @@ _JA = {
     "export.check_first": "今すぐ照合",
     "export.unchecked": "照合せずにエクスポート",
     "export.checking_games": "デバイスのゲームをリストと照合しています。その後エクスポートを続けます。",
+    "dat.empty": "{name} にはゲームが含まれていません。",
 }
 
 LANGUAGES = {"en": _EN, "de": _DE, "it": _IT, "es": _ES, "fr": _FR, "ja": _JA}
