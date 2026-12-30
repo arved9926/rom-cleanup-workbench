@@ -2190,7 +2190,8 @@ def originals_of(folder: Path) -> Path | None:
 # 10: files in folders of letters hand over their media and information in the golden copy (2026-12-16).
 # 12: a faulty copy [b] loses to every other one, and in a tie the verified copy [!] wins (2026-12-28).
 # 13: (World) and (W) count as Japan, USA and Europe, (NP) as Japan (2026-12-28).
-RULES_VERSION = 13
+# 14: a small ROM beside a ZIP with a ROM of its type is no save file (2026-12-30).
+RULES_VERSION = 14
 
 
 def _packed_end() -> str:

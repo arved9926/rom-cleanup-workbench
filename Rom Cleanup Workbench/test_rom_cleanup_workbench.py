@@ -16153,6 +16153,20 @@ class OnlyOutdatedTests(CollectionDatabaseBase):
         self.assertTrue((self.golden / "gb" / "New (USA).gb").is_file())
         self.assertEqual(self.both()[1:], ([], []))
 
+    def test_an_update_with_another_rule_is_seen_by_itself(self):
+        """0.55.2 decides on a small ROM beside a ZIP; a golden copy built before must become out of date by itself."""
+        import workbench_db
+
+        self.write_zip("gb", "Asteroids (USA, Europe).zip", {"Asteroids (USA, Europe).gb": b"a" * 32000})
+        self.write("gb", "Asteroids.gb", b"b" * 1000)
+        with mock.patch.object(workbench_db, "RULES_VERSION", 13), mock.patch.object(rf, "_content_type", lambda _entry: None):
+            self.build()
+        self.assertTrue((self.golden / "gb" / "Asteroids.gb").exists())
+        self.write("snes", "New (USA).snes", b"new")  # with something else out of date F12 plans only what is
+        seen, _jobs, gone = self.both()
+        self.assertIn("gb", seen)
+        self.assertIn("gb/Asteroids.gb", {str(path).replace("\\", "/") for path in gone})
+
     def test_an_empty_folder_of_the_same_system_does_not_count(self):
         """User test 2026-12-30: with included collections, F12 looked at every platform that had an empty folder of
         its system in one of them, though only three were out of date."""
