@@ -1273,8 +1273,9 @@ class OverviewScreen(PlatformFilter, Page):
                 and row.folder in shown]
         return sort_rows(rows, self.sort_column, self.sort_descending)
 
-    _SORTABLE = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")
-    _GROUPS = (("overview.delete", ("marked", "removed")), ("overview.metadata", ("complete", "orphaned")))
+    _SORTABLE = ("platform", "files", "games", "marked", "removed", "complete", "verified")
+    _GROUPS = (("overview.delete", ("marked", "removed")), ("overview.metadata", ("complete",)),
+               ("overview.nointro", ("verified",)))
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         """A click on a column heading sorts by it; a second click turns the order round."""
@@ -1292,7 +1293,7 @@ class OverviewScreen(PlatformFilter, Page):
         self._fill()
 
     def _show_sort_arrow(self) -> None:
-        """The two heading lines: Delete and Metadata in the middle above their two columns, then the
+        """The two heading lines: Delete, Metadata and No-Intro in the middle above their columns, then the
         column names, those of numbers right-aligned like the numbers below them."""
         from workbench_db import column_text
 
@@ -1304,9 +1305,10 @@ class OverviewScreen(PlatformFilter, Page):
         widths = self._column_widths(self.visible())
         line = "-" if ascii_only else "─"
         tops = {}
-        for key, (first, second) in self._GROUPS:
+        for key, (first, *second) in self._GROUPS:
             # The table has no padding of its own (see compose): the line runs on across both columns.
-            tops[first], tops[second] = _group_heading(tr(key), widths[first] + 2, widths[second] + 2, line)
+            parts = _group_heading(tr(key), widths[first] + 2, widths[second[0]] + 2 if second else 0, line)
+            tops.update(zip((first, *second), parts))
         for column, label in labels.items():
             column_object = table.columns[column]  # a ColumnKey equals its text
             width = widths[column] + 2
@@ -1317,7 +1319,7 @@ class OverviewScreen(PlatformFilter, Page):
             column_object.content_width = max(column_object.content_width, width)
         table.refresh()
 
-    _COLUMNS = ("platform", "files", "games", "marked", "removed", "complete", "orphaned", "last_scan", "state",
+    _COLUMNS = ("platform", "files", "games", "marked", "removed", "complete", "verified", "last_scan", "state",
                 "golden")
 
     def _column_widths(self, rows) -> dict[str, int]:
@@ -1520,7 +1522,7 @@ class OverviewScreen(PlatformFilter, Page):
         box = self.query_one("#overview-hide", Checkbox)
         box.value = not box.value
 
-    _NUMBERS = ("files", "games", "marked", "removed", "complete", "orphaned")
+    _NUMBERS = ("files", "games", "marked", "removed", "complete", "verified")
 
     @staticmethod
     def _row_texts(row, ascii_mode: bool = False) -> list[str]:
@@ -1943,8 +1945,8 @@ def _percent(value) -> str:
 
 
 def _number(column: str, value) -> str:
-    """A cell of the overview: Metadata complete in percent, the others as a count."""
-    return _percent(value) if column == "complete" else _count(value)
+    """A cell of the overview: Metadata complete and the verified games in percent, the others as a count."""
+    return _percent(value) if column in ("complete", "verified") else _count(value)
 
 
 def overview_totals(rows, columns) -> list:
@@ -3807,7 +3809,6 @@ class DatScreen(Page):
 
     def fill(self) -> None:
         import workbench_dat
-        from workbench_db import shown_key
 
         table = self.query_one("#golden-table", DataTable)
         chosen = _cursor_key(table)
@@ -3819,7 +3820,7 @@ class DatScreen(Page):
             style = "" if row.lists else "#888888"
             cells = [_padded(text, justify="right") if column in workbench_dat.NUMBERS else _padded(text, style=style)
                      for column, text in zip(workbench_dat.COLUMNS, workbench_dat.cells(row, _count))]
-            table.add_row(_padded(shown_key(row.folder), style=style), *cells, key=row.folder)
+            table.add_row(_padded(row.name, style=style), *cells, key=row.folder)
         if chosen in self.rows:
             table.move_cursor(row=table.get_row_index(chosen))
 

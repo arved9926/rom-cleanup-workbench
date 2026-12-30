@@ -4041,7 +4041,7 @@ class LanguageTests(RedundanzTestCase):
             return sum(2 if east_asian_width(letter) in "WF" else 1 for letter in text)
 
         self.addCleanup(translations.set_language, "en")
-        sorts = ("files", "games", "marked", "removed", "complete", "orphaned")
+        sorts = ("files", "games", "marked", "removed", "complete", "verified")
         others = ("state", "golden", *(f"state.{state}" for state in (
             "current", "changed", "not_scanned", "no_games", "omitted")), *(f"golden.{state}" for state in (
                 "missing", "current", "outdated", "scraped")))
@@ -8342,9 +8342,9 @@ class GamelistTests(OverviewWindowBase):
         self.assertEqual((rows["snes"].info, rows["snes"].gamelist_problems), (0, None))
         # Metadata: complete weighs what a game has (its best file counts): 10 of 14 points are 71 %.
         self.assertEqual((rows["nes"].games, rows["nes"].info_points, rows["nes"].complete), (1, 10, 71))
-        self.assertEqual((rows["snes"].complete, rows["snes"].orphaned), (0, None))
-        self.assertEqual(workbench_db.overview_totals(list(rows.values()), ("games", "complete", "orphaned")),
-                         [2, 35, len(record["problems"])])  # 10 of 2 x 14 points
+        self.assertEqual((rows["snes"].complete, rows["snes"].verified), (0, None))
+        self.assertEqual(workbench_db.overview_totals(list(rows.values()), ("games", "complete", "verified")),
+                         [2, 35, None])  # 10 of 2 x 14 points
         self.assertIn("2 taken over", workbench_db.gamelist_summary(self.roms / "nes"))
 
     def test_complete_follows_information_added_by_hand_without_a_scan(self):
@@ -8382,8 +8382,8 @@ class GamelistTests(OverviewWindowBase):
         path = self.roms.parent / "settings.json"
         workbench_state.save_overview_sort(path, "info", True)
         self.assertEqual(workbench_state.load_overview_sort(path), ("complete", True))
-        workbench_state.save_overview_sort(path, "gamelist_problems", False)
-        self.assertEqual(workbench_state.load_overview_sort(path), ("orphaned", False))
+        workbench_state.save_overview_sort(path, "orphaned", True)  # a column until 0.55
+        self.assertEqual(workbench_state.load_overview_sort(path), ("platform", False))
 
     def test_it_is_read_again_only_when_it_changed(self):
         import workbench_db
@@ -8487,7 +8487,7 @@ class GamelistTests(OverviewWindowBase):
                      if panel.groups.type(item) == "text"]
             if len(texts) == 2 or time.monotonic() > deadline:
                 break
-        self.assertEqual(texts, ["Discarded", "Metadata"])
+        self.assertEqual(texts, ["Discarded", "Metadata", "No-Intro"])
         window.open_platform("nes")
         self.wait(window)
         self.assertIn("2 taken over", window.gamelist_info.get())
@@ -24342,6 +24342,19 @@ class DatCheckTests(DatCheckBase):
         plan = self.dat.check_plan(self.roms)
         self.assertEqual((plan.unreachable, {task.folder for task in plan.tasks}), (["Other: NES"], {"nes"}))
 
+    def test_the_page_names_the_platform_alone(self):
+        """User 2026-12-30: without the collection, unless two platforms would be alike."""
+        rows = {row.folder: row for row in self.dat.platform_counts(self.roms)}
+        self.assertEqual(rows["nes"].name, "nes")
+        for collection in ("One", "Two"):
+            with contextlib.closing(self.open()) as database:
+                database._db.execute("INSERT INTO platforms (folder, last_scan) SELECT ?, last_scan FROM platforms "
+                                     "WHERE folder = 'nes'", (f"+{collection}|CPS",))
+                database._db.commit()
+                with mock.patch.object(type(database), "file_stamps", return_value={"a.zip": (5, 1)}):
+                    names = [row.name for row in self.dat.platform_counts(self.roms) if "|" in row.folder]
+            self.assertEqual(names, ["CPS"] if collection == "One" else ["One: CPS", "Two: CPS"])
+
     def test_a_donor_is_not_checked(self):
         other = self.elsewhere() / "donor"
         (other / "nes").mkdir(parents=True)
@@ -24370,6 +24383,24 @@ class DatCheckTests(DatCheckBase):
         self.check()
         [row] = self.dat.platform_counts(self.roms)
         self.assertEqual((row.verified, row.results.get("known_name", 0), row.not_listed, row.open), (4, 0, 1, 0))
+
+    def test_the_overview_shows_how_many_games_are_verified(self):
+        """User 2026-12-30: in place of the orphaned entries of the gamelist.xml."""
+        import workbench_db
+
+        def shown():
+            rows = workbench_db.overview(self.roms, self.config)
+            return {row.folder: (row.verified_games, row.verified) for row in rows}, \
+                workbench_db.overview_totals(rows, ("verified",))
+
+        self.assertEqual(shown(), ({folder: (None, None) for folder in shown()[0]}, [None]))
+        self.check()
+        rows, [total] = shown()
+        counts = {row.folder: row for row in self.dat.platform_counts(self.roms)}["nes"]
+        good, every = rows["nes"][0]
+        self.assertEqual((good, every), (counts.verified, 5))  # five games of one file each
+        self.assertEqual((rows["nes"][1], total), (good * 100 // every, good * 100 // every))
+        self.assertGreater(good, 0)
 
     def test_checksums_are_shared_with_screenscraper(self):
         import workbench_screenscraper

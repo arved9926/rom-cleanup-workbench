@@ -201,8 +201,8 @@ def known_repository_of(path: Path, roms: Path):
                  if _same_key(repository.originals) == _same_key(roms)), None)
 
 
-SORT_COLUMNS = ("platform", "files", "games", "marked", "removed", "complete", "orphaned")
-_OLD_SORT_COLUMNS = {"info": "complete", "gamelist_problems": "orphaned"}  # the names until 0.22
+SORT_COLUMNS = ("platform", "files", "games", "marked", "removed", "complete", "verified")
+_OLD_SORT_COLUMNS = {"info": "complete"}  # the name until 0.22
 
 
 def load_overview_sort(path: Path) -> tuple[str, bool]:

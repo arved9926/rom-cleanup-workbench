@@ -1628,6 +1628,14 @@ class Collection:
             "WHERE found_games.summary_key = platforms.summary_key AND substr(found_games.games, -3) = ?",
             (_packed_end(),)))
 
+    def games_found(self, folder: str) -> str | None:
+        """found_games of one platform."""
+        row = self._db.execute(
+            "SELECT found_games.games FROM found_games JOIN platforms ON platforms.id = platform_id WHERE folder = ? "
+            "AND found_games.summary_key = platforms.summary_key AND substr(found_games.games, -3) = ?",
+            (folder, _packed_end())).fetchone()
+        return row[0] if row else None
+
     def knows_games(self, folder: str, key: str) -> bool:
         return self._db.execute(
             "SELECT 1 FROM found_games JOIN platforms ON platforms.id = platform_id WHERE folder = ? "
@@ -2952,6 +2960,7 @@ class OverviewRow:
     unassignable: bool = False  # a subfolder of a folder of no system whose files fit no platform (Merkliste 91)
     own_files: int | None = None  # with folders going into it: the files of its own folder alone (Merkliste 107)
     own_state: str | None = None  # with folders going into it: the state of its own folder alone
+    verified_games: tuple[int, int] | None = None  # (verified by No-Intro's lists, all); None: nothing checked
 
     @property
     def holds_games(self) -> bool:
@@ -2982,9 +2991,9 @@ class OverviewRow:
         return percent(self.info_points, None if self.games is None else self.games * METADATA_TOTAL)
 
     @property
-    def orphaned(self) -> int | None:
-        """Metadata orphaned: what the last gamelist.xml import did not take over."""
-        return self.gamelist_problems
+    def verified(self) -> int | None:
+        """The games of which a file that stays is in No-Intro's list, in percent; None: nothing checked."""
+        return percent(*self.verified_games) if self.verified_games else None
 
 
 def percent(part: int | None, whole: int | None) -> int | None:
@@ -2995,13 +3004,17 @@ def percent(part: int | None, whole: int | None) -> int | None:
 
 
 def overview_totals(rows, columns) -> list:
-    """The overview's total line: sums, and for complete the share of all games with information."""
+    """The overview's total line: sums; for complete the share of all games with information, for verified that of
+    the platforms with a check."""
     totals = []
     for column in columns:
         if column == "complete":
             counted = [row for row in rows if row.info_points is not None and row.games]
             totals.append(percent(sum(row.info_points for row in counted),
                                   sum(row.games for row in counted) * METADATA_TOTAL))
+        elif column == "verified":
+            counted = [row.verified_games for row in rows if getattr(row, "verified_games", None)]
+            totals.append(percent(sum(good for good, _all in counted), sum(every for _good, every in counted)))
         else:
             totals.append(sum(getattr(row, column) or 0 for row in rows))
     return totals
@@ -3372,7 +3385,7 @@ def integrate_subfolder(root: Path, key: str, progress=None) -> str | None:
 
 COLUMN_CHARACTERS = 10  # what a column of the overview has room for; only the last scan needs more
 # A heading that sorts is one shorter: the arrow stands behind it.
-_SHORT = frozenset({"marked", "orphaned", "complete", "golden", "golden.outdated", "state.not_scanned", "state.no_games",
+_SHORT = frozenset({"marked", "complete", "golden", "golden.outdated", "state.not_scanned", "state.no_games",
                     "state.omitted"})
 
 
@@ -3466,6 +3479,10 @@ def _overview_row(collection: "Collection", directory: Path, config: Config, sta
     row.golden = golden_state(collection, row, config)
     if row.golden == "current" and _waits_for_donor(collection, row):
         row.golden = "outdated"
+    if row.games and not row.merged_into:
+        from workbench_dat import verified_games
+
+        row.verified_games = verified_games(collection, [row.folder, *row.sources])
     return row
 
 

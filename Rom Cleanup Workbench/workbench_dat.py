@@ -943,6 +943,8 @@ class PlatformCounts:
     results: dict[str, int] = field(default_factory=dict)
     open: int = 0  # not checked yet
 
+    name: str = ""  # as the page shows it: the platform alone, its collection only where two would be alike
+
     @property
     def verified(self) -> int:
         return self.results.get(GOOD, 0) + self.results.get(RENAMED, 0)
@@ -950,6 +952,23 @@ class PlatformCounts:
     @property
     def not_listed(self) -> int:
         return self.results.get(UNKNOWN, 0) + self.results.get(BAD, 0)
+
+
+def verified_games(collection, folders: list[str]) -> tuple[int, int] | None:
+    """(games of which a file that stays is verified, all games of which a file stays) of a platform, for the
+    collection's page; None if nothing of it was checked. folders: it first, then those that go into it."""
+    if not has_lists(collection):
+        return None
+    store, systems = DatStore(collection), _systems(collection)
+    results = {folder: found for folder in folders if (found := store.results(folder, systems.get(folder)))}
+    text = collection.games_found(folders[0]) if results else None
+    if text is None:
+        return None
+    places, games, *_form = json.loads(text)
+    stay = [files[:kept] for _title, files, kept, *_facts in games if kept]
+    good = sum(any((verdict := results.get(places[place], {}).get(name)) is not None
+                   and verdict.result in (GOOD, RENAMED) for place, name in files) for files in stay)
+    return (good, len(stay)) if stay else None
 
 
 # The page, for the window and the terminal --------------------------------------------------------------
@@ -1006,11 +1025,11 @@ def import_work(root: Path, path: Path, stop, older: bool = False):
 def check_work(plan: CheckPlan, stop, load_config):
     """work(report) for the background: checks the plan's files, then looks at what that changes in the choice."""
     def work(report) -> CheckOutcome:
-        from workbench_db import shown_key
+        from workbench_db import plain_name
         from workbench_golden import megabytes
 
         outcome = run_check(plan, lambda folder, done, total, left: report(
-            tr("dat.checking", platform=shown_key(folder), done=megabytes(done), total=megabytes(total)) + left,
+            tr("dat.checking", platform=plain_name(folder), done=megabytes(done), total=megabytes(total)) + left,
             done, total), stop)
         if not outcome.stopped and is_rule_on(plan.root):
             found = preview_work(plan.root, load_config, stop, {task.folder for task in plan.tasks})(report)
@@ -1228,21 +1247,21 @@ def preview(root: Path, config, progress=None, stop=None, only=None) -> list[Pla
 def preview_work(root: Path, load_config, stop, only=None):
     """work(report) for the background: the preview. load_config: gives the settings the rules go by."""
     def work(report) -> list[PlatformChanges]:
-        from workbench_db import shown_key
+        from workbench_db import plain_name
 
         return preview(root, load_config(), lambda folder, done, total: report(
-            tr("dat.preview_reading", platform=shown_key(folder)), done, total), stop, only)
+            tr("dat.preview_reading", platform=plain_name(folder)), done, total), stop, only)
     return work
 
 
 def preview_rows(found: list[PlatformChanges]) -> list[tuple[str, str, str, str]]:
     """(platform, game, what goes, what stays) for the page in the window and the terminal."""
-    from workbench_db import shown_key
+    from workbench_db import plain_name
 
     def names(paths: list[Path]) -> str:
         return ", ".join(path.name for path in paths)
 
-    return [(shown_key(item.folder), change.title, names(change.goes), names(change.stays))
+    return [(plain_name(item.folder), change.title, names(change.goes), names(change.stays))
             for item in found for change in item.changes]
 
 
@@ -1280,7 +1299,7 @@ def verdict_text(verdict: Verdict) -> str:
 
 def platform_counts(root: Path) -> list[PlatformCounts]:
     """The scanned platforms for the page, those with a list first; folders that go into another one counted with it."""
-    from workbench_db import Collection
+    from workbench_db import Collection, plain_name, shown_key
 
     found: dict[str, PlatformCounts] = {}
     with Collection(root) as collection:
@@ -1311,7 +1330,11 @@ def platform_counts(root: Path) -> list[PlatformCounts]:
                     row.results[results[name].result] = row.results.get(results[name].result, 0) + 1
                 else:
                     row.open += 1
-    return sorted(found.values(), key=lambda row: (not row.lists, row.folder.casefold()))
+    names = [plain_name(folder).casefold() for folder in found]
+    for row in found.values():
+        name = plain_name(row.folder)
+        row.name = name if names.count(name.casefold()) == 1 else shown_key(row.folder)
+    return sorted(found.values(), key=lambda row: (not row.lists, plain_name(row.folder).casefold(), row.folder))
 
 
 # The check -------------------------------------------------------------------------------------------
@@ -1360,14 +1383,12 @@ class CheckPlan:
 def check_question(plan: CheckPlan, row: PlatformCounts | None, before: str = "") -> tuple[str, list]:
     """(what is asked, the choices) before a check: "all", "one" (the chosen platform's open files) or "again" (the
     chosen platform from the start, once nothing of it is open). No choices: there is nothing to do."""
-    from workbench_db import shown_key
-
     lines, buttons = [before], []
     if plan.tasks:
         buttons.append(("dat.check_start", "all"))
     if row is not None and row.lists:
         one = plan.only(row.folders)
-        name = shown_key(row.folder)
+        name = row.name
         if one.tasks and len(one.tasks) < len(plan.tasks):
             buttons.append((tr("dat.check_only", platform=name), "one"))
         elif row.results and not row.open and not one.tasks:

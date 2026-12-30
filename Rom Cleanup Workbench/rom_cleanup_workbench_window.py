@@ -408,7 +408,7 @@ class DatPanel:
         self.rows = {row.folder: row for row in rows}
         self.tree.delete(*self.tree.get_children())
         for row in rows:
-            self.tree.insert("", "end", row.folder, text=_shown_key(row.folder), values=self._cells(row),
+            self.tree.insert("", "end", row.folder, text=row.name, values=self._cells(row),
                              tags=() if row.lists else ("without",))
         self.fit_columns()
         first = chosen.folder if chosen is not None and chosen.folder in self.rows else next(iter(self.rows), None)
@@ -427,7 +427,7 @@ class DatPanel:
         mark = self.window.check_mark()
         self.tree.heading("verified", image=mark)
         cells = [self._cells(row) for row in self.rows.values()]
-        names = [tr("dat.column.platform"), *map(_shown_key, self.rows)]
+        names = [tr("dat.column.platform"), *(row.name for row in self.rows.values())]
         self.tree.column("#0", width=max(map(font.measure, names)) + 48, stretch=False)
         for index, column in enumerate(self.dat.COLUMNS):
             width = max(font.measure(text) for text in [tr(f"dat.column.{column}"), *(line[index] for line in cells)])
@@ -4003,10 +4003,11 @@ class _MoreButton(ttk.Button):
 class OverviewPanel:
     """The collection: one row per platform folder, in place of the file list. The start page."""
 
-    _NUMERIC = ("files", "games", "marked", "removed", "complete", "orphaned")
+    _NUMERIC = ("files", "games", "marked", "removed", "complete", "verified")
     _COLUMNS = (*_NUMERIC, "last_scan", "state", "golden")
     # A line above the headings names what two columns share.
-    _GROUPS = (("overview.delete", ("marked", "removed")), ("overview.metadata", ("complete", "orphaned")))
+    _GROUPS = (("overview.delete", ("marked", "removed")), ("overview.metadata", ("complete",)),
+               ("overview.nointro", ("verified",)))
 
     def __init__(self, window: "ReviewWindow", rows):
         from workbench_db import column_text
@@ -4353,9 +4354,10 @@ class OverviewPanel:
         names = [step * (3 if below else 2) + font.measure(label or self._label(row)) + _CELL_PADDING
                  for row in rows for below, label in name_labels(row, self.window.collection_root)]
         texts["files"].append(_count(999999))
-        for column in ("games", "marked", "removed", "orphaned"):
+        for column in ("games", "marked", "removed"):
             texts[column].append(_count(99999))
-        texts["complete"].append(_percent(100))
+        for column in ("complete", "verified"):
+            texts[column].append(_percent(100))
         texts["last_scan"].append("2026-11-24 13:15")
         texts["state"] += [column_text(f"state.{state}")
                            for state in ("current", CHANGED, NOT_SCANNED, *NO_GAMES_STATES)]
@@ -4373,11 +4375,11 @@ class OverviewPanel:
         self._names_at_least = max(widths["#0"], names[(len(names) - 1) * 9 // 10])
         widths["#0"] = max(widths["#0"], names[-1])
         heading = tkfont.nametofont("TkHeadingFont")
-        for key, (first, second) in self._GROUPS:  # the shared heading fits above its two columns
-            missing = heading.measure(tr(key)) + gap - widths[first] - widths[second]
+        for key, columns in self._GROUPS:  # the heading above fits over its columns
+            missing = heading.measure(tr(key)) + gap - sum(widths[column] for column in columns)
             if missing > 0:
-                widths[first] += missing // 2
-                widths[second] += missing - missing // 2
+                for column in columns:
+                    widths[column] += -(-missing // len(columns))
         for column, width in widths.items():
             self.tree.column(column, width=width, stretch=column == "#0",
                              minwidth=self._names_at_least if column == "#0" else width)
@@ -4387,7 +4389,7 @@ class OverviewPanel:
 
     # What a narrow window leaves out once the names have no room to spare, the first one first; the state of a platform and of its golden copy always
     # stay in sight (Merkliste 235).
-    _SPARE = ("last_scan", "orphaned", "complete", "removed", "marked")
+    _SPARE = ("last_scan", "complete", "verified", "removed", "marked")
 
     def _choose_columns(self) -> None:
         room = self.tree.winfo_width()
@@ -4406,7 +4408,7 @@ class OverviewPanel:
                 self.tree.after_idle(self._draw_groups)
 
     def _draw_groups(self) -> None:
-        """The line above the headings: Delete above its two columns, Metadata above its two."""
+        """The line above the headings: Delete above its two columns, Metadata and No-Intro above theirs."""
         if not self.groups.winfo_exists():
             return
         canvas = self.groups
@@ -4670,8 +4672,8 @@ def _percent(value) -> str:
 
 
 def _number(column: str, value) -> str:
-    """A cell of the overview: Metadata complete in percent, the others as a count."""
-    return _percent(value) if column == "complete" else _count(value)
+    """A cell of the overview: Metadata complete and the verified games in percent, the others as a count."""
+    return _percent(value) if column in ("complete", "verified") else _count(value)
 
 
 def _when(moment: str | None) -> str:
