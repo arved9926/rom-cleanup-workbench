@@ -59,6 +59,8 @@ jobs:
       run: {shell: bash}
     steps:
       - name: Tools of Ubuntu 22.04
+        timeout-minutes: 10
+        env: {DEBIAN_FRONTEND: noninteractive}  # else tzdata asks for the time zone and waits for ever
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git wget file binutils \

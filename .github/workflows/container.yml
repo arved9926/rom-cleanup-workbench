@@ -9,6 +9,7 @@ name: Container image
 on:
   push:
     branches: [container-test]
+    paths-ignore: [".github/workflows/appimage.yml", "**/build_linux.sh", "**/smoke_appimage.sh", "**/docs/**"]
   workflow_dispatch:
 
 permissions: {}
