@@ -12,19 +12,25 @@
 # You should have received a copy of the GNU General Public License along with this program.
 # If not, see <https://www.gnu.org/licenses/>.
 
-"""Lists of known games, DAT files (P1 in docs/projekte.md): reading No-Intro's lists and keeping them.
+"""Lists of known games, DAT files (P1 in docs/projekte.md): reading No-Intro's lists and checking files with them.
 
-Without an interface, and nothing in the program calls it yet: checking the collection against the lists and the
-page for it come in later steps. The program brings no list along and fetches none; the user downloads No-Intro's
-pack and chooses the file.
+Without an interface. The program brings no list along and fetches none; the user downloads No-Intro's pack and
+chooses the file. A list is read piece by piece, never as a whole, and one that is cut off or broken leaves the one
+before it as it is.
 
-A list is read piece by piece, never as a whole, and one that is cut off or broken leaves the one before it as it is.
+A check only says what the lists know about a file's content; it changes no decision about what stays. The
+collection is only read. What was read once is kept, and a further check reads new and changed files only.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import time
+import unicodedata
 import zipfile
+import zlib
+from array import array
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -422,6 +428,32 @@ class DatStore:
         status TEXT,
         "merge" TEXT
     );
+    -- The checksums of the collection's own files. member: the file in a ZIP file, '' for a plain one; form: as_is,
+    -- bare (without what a copier or emulator put in front) or big_endian; size and mtime_ns: of the file on the
+    -- disk, others there make the row worthless; sha1 and sha256 are NULL where only the ZIP file's directory was read.
+    CREATE TABLE IF NOT EXISTS dat_sums (
+        folder TEXT NOT NULL,
+        rom TEXT NOT NULL,
+        member TEXT NOT NULL,
+        form TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime_ns INTEGER NOT NULL,
+        form_size INTEGER NOT NULL,
+        crc TEXT NOT NULL,
+        sha1 TEXT,
+        sha256 TEXT,
+        PRIMARY KEY (folder, rom, member, form)
+    ) WITHOUT ROWID;
+    -- What the lists say about a file (RESULTS); detail: JSON, see Verdict.
+    CREATE TABLE IF NOT EXISTS dat_results (
+        folder TEXT NOT NULL,
+        rom TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime_ns INTEGER NOT NULL,
+        result TEXT NOT NULL,
+        detail TEXT,
+        PRIMARY KEY (folder, rom)
+    ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS dat_roms_crc ON dat_roms (crc, size);
     CREATE INDEX IF NOT EXISTS dat_roms_game ON dat_roms (game_id);
     CREATE INDEX IF NOT EXISTS dat_games_title ON dat_games (list_id, title_key);
@@ -456,7 +488,7 @@ class DatStore:
                 "INSERT INTO dat_lists (publisher, number, name, version, kind, system, imported) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (header.publisher, header.number, header.name, header.version, header.kind, header.system,
-                 datetime.now().isoformat(timespec="seconds"))).lastrowid
+                 datetime.now().isoformat(timespec="microseconds"))).lastrowid
             game_id = self._db.execute("SELECT COALESCE(MAX(id), 0) FROM dat_games").fetchone()[0]
             count, batch = 0, []
             for game in games:
@@ -470,6 +502,107 @@ class DatStore:
                         raise _Stop
             self._write(list_id, game_id, batch)
             return count
+
+    # The check ---------------------------------------------------------------------------------------
+
+    def lists_of(self, system: str) -> list[DatHeader]:
+        return [header for _list_id, header in self.lists() if header.system == system]
+
+    def _state(self, system: str) -> str:
+        """The lists of a system and when each came in: results hold only while this stays the same."""
+        return "\n".join(f"{name}\t{version}\t{imported}" for name, version, imported in self._db.execute(
+            "SELECT name, version, imported FROM dat_lists WHERE system = ? ORDER BY name", (system,)))
+
+    def entries(self, crc: str, size: int) -> list[tuple]:
+        """(name, list, system, status, sha1, sha256) of the entries with this checksum and size."""
+        return self._db.execute(
+            "SELECT g.name, l.name, l.system, r.status, r.sha1, r.sha256 FROM dat_roms r "
+            "JOIN dat_games g ON g.id = r.game_id JOIN dat_lists l ON l.id = g.list_id "
+            "WHERE r.crc = ? AND r.size = ?", (crc, size)).fetchall()
+
+    def titles(self, system: str, key: str) -> list[tuple[str, int]]:
+        """(name, size) of the files in the system's lists whose title is the same."""
+        return self._db.execute(
+            "SELECT g.name, r.size FROM dat_lists l JOIN dat_games g ON g.list_id = l.id "
+            "JOIN dat_roms r ON r.game_id = g.id WHERE l.system = ? AND g.title_key = ?", (system, key)).fetchall()
+
+    def files(self, folder: str) -> list[tuple]:
+        """(name, size, time, error of the ZIP file) of a folder's files at the last scan."""
+        return self._db.execute(
+            "SELECT f.name, f.size, f.mtime_ns, f.zip_error_kind FROM files f JOIN platforms p ON p.id = f.platform_id "
+            "WHERE p.folder = ? AND f.size IS NOT NULL AND f.mtime_ns IS NOT NULL", (folder,)).fetchall()
+
+    def results(self, folder: str, system: str | None) -> dict[str, Verdict]:
+        """The results that still hold: for the lists and the files as they are now."""
+        if system is None or not (state := self._state(system)):
+            return {}
+        row = self._db.execute("SELECT stamp FROM stamps WHERE name = ?", (_state_key(folder),)).fetchone()
+        if row is None or row[0] != state:
+            return {}
+        return {rom: Verdict.of(result, detail) for rom, result, detail in self._db.execute(
+            "SELECT r.rom, r.result, r.detail FROM platforms p JOIN files f ON f.platform_id = p.id "
+            "JOIN dat_results r ON r.folder = p.folder AND r.rom = f.name AND r.size = f.size "
+            "AND r.mtime_ns = f.mtime_ns WHERE p.folder = ?", (folder,))}
+
+    def known_sums(self, folder: str) -> dict[str, dict[str, list[Sum]]]:
+        """file -> file in the ZIP file ('' for a plain one) -> its checksums, for the files as they are now."""
+        found: dict[str, dict[str, list[Sum]]] = {}
+        for rom, member, *values in self._db.execute(
+                "SELECT s.rom, s.member, s.form, s.form_size, s.crc, s.sha1, s.sha256 FROM platforms p "
+                "JOIN files f ON f.platform_id = p.id JOIN dat_sums s ON s.folder = p.folder AND s.rom = f.name "
+                "AND s.size = f.size AND s.mtime_ns = f.mtime_ns WHERE p.folder = ? ORDER BY s.form = 'as_is' DESC",
+                (folder,)):
+            found.setdefault(rom, {}).setdefault(member, []).append(Sum(*values))
+        return found
+
+    def forget_sums(self, folders=None) -> None:
+        with self._db:
+            if folders is None:
+                self._db.execute("DELETE FROM dat_sums")
+            else:
+                self._db.executemany("DELETE FROM dat_sums WHERE folder = ?", [(folder,) for folder in folders])
+
+    def begin(self, folder: str, system: str) -> None:
+        """Before a folder is checked: results of other lists and those of files that are gone are dropped."""
+        state = self._state(system)
+        with self._db:
+            row = self._db.execute("SELECT stamp FROM stamps WHERE name = ?", (_state_key(folder),)).fetchone()
+            if row is None or row[0] != state:
+                self._db.execute("DELETE FROM dat_results WHERE folder = ?", (folder,))
+                self._db.execute("INSERT OR REPLACE INTO stamps (name, stamp) VALUES (?, ?)",
+                                 (_state_key(folder), state))
+            for table in ("dat_results", "dat_sums"):
+                self._db.execute(f"DELETE FROM {table} WHERE folder = ? AND rom NOT IN (SELECT f.name FROM files f "
+                                 "JOIN platforms p ON p.id = f.platform_id WHERE p.folder = ?)", (folder, folder))
+
+    def _has_scraper_tables(self) -> bool:
+        return self._db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+                                "AND name IN ('scraper_checksums', 'scraper_files')").fetchone()[0] == 2
+
+    def scraper_sum(self, task: "Task") -> Sum | None:
+        """The checksums of a plain file ScreenScraper was asked about, so that it need not be read again."""
+        if not self._has_scraper_tables():
+            return None
+        row = self._db.execute(
+            "SELECT c.size, c.crc, c.sha1, c.sha256 FROM scraper_checksums c WHERE c.sha256 IN ("
+            "SELECT sha256 FROM scraper_files WHERE folder = ? AND rom = ? AND size = ? AND mtime_ns = ? "
+            "UNION SELECT f.sha256 FROM files f JOIN platforms p ON p.id = f.platform_id "
+            "WHERE p.folder = ? AND f.name = ? AND f.size = ? AND f.mtime_ns = ?)",
+            (task.folder, task.rom, task.size, task.mtime_ns) * 2).fetchone()
+        return Sum(AS_IS, *row) if row and row[0] == task.size else None
+
+    def save_check(self, sums: list[tuple], results: list[tuple], shared: list[tuple]) -> None:
+        """shared: what ScreenScraper can use, kept only where its tables are there already."""
+        with self._db:
+            self._db.executemany("INSERT OR REPLACE INTO dat_sums (folder, rom, member, form, size, mtime_ns, "
+                                 "form_size, crc, sha1, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sums)
+            self._db.executemany("INSERT OR REPLACE INTO dat_results (folder, rom, size, mtime_ns, result, detail) "
+                                 "VALUES (?, ?, ?, ?, ?, ?)", results)
+            if shared and self._has_scraper_tables():
+                self._db.executemany("INSERT OR IGNORE INTO scraper_checksums (sha256, crc, md5, sha1, size) "
+                                     "VALUES (?, ?, ?, ?, ?)", [row[:5] for row in shared])
+                self._db.executemany("INSERT OR REPLACE INTO scraper_files (sha256, size, folder, rom, mtime_ns) "
+                                     "VALUES (?, ?, ?, ?, ?)", [(row[0], *row[4:]) for row in shared])
 
     def _write(self, list_id: int, last_id: int, games: list[DatGame]) -> None:
         numbered = list(enumerate(games, last_id + 1))
@@ -535,3 +668,577 @@ def import_lists(root: Path, path: Path, progress=None, stop=None, older: bool =
             if progress is not None:
                 progress(done, total, name)
     return outcome
+
+
+# Forms and checksums ---------------------------------------------------------------------------------
+
+AS_IS, BARE, BIG_ENDIAN = "as_is", "bare", "big_endian"
+_HEAD = 512  # bytes; enough to tell every form
+# Copiers put 512 bytes in front of the games of these systems: a size of so many KB and 512 bytes.
+_COPIER_SYSTEMS = frozenset({"snes", "satellaview", "sufami", "pcengine", "supergrafx", "mastersystem", "gamegear",
+                             "sg1000"})
+_SWAPPED = {b"\x37\x80\x40\x12": 2, b"\x40\x12\x37\x80": 4}  # how a Nintendo 64 file begins -> bytes turned round
+
+
+@dataclass(frozen=True)
+class Form:
+    """One way to read a file's content: skip so many bytes in front, or turn round every group of so many."""
+
+    name: str
+    skip: int = 0
+    turn: int = 0
+
+
+@dataclass(frozen=True)
+class Sum:
+    """The checksums of one form of a file; sha1 and sha256 None: not read, known from a ZIP file's directory only."""
+
+    form: str
+    size: int
+    crc: str
+    sha1: str | None = None
+    sha256: str | None = None
+
+
+def forms(head: bytes, size: int, system: str) -> list[Form]:
+    """The forms a file's content may have in a list, from its beginning and size; its suffix does not count."""
+    found = [Form(AS_IS)]
+    if head.startswith((b"NES\x1a", b"FDS\x1a")):
+        found.append(Form(BARE, skip=16))
+    elif head[1:10] == b"ATARI7800":
+        found.append(Form(BARE, skip=128))
+    elif head.startswith(b"LYNX"):
+        found.append(Form(BARE, skip=64))
+    elif system in _COPIER_SYSTEMS and size > _HEAD and size % 1024 == _HEAD:
+        found.append(Form(BARE, skip=_HEAD))
+    elif system == "n64" and head[:4] in _SWAPPED:
+        found.append(Form(BIG_ENDIAN, turn=_SWAPPED[head[:4]]))
+    return found
+
+
+class _Sums:
+    """Takes a file's content in blocks and gives the checksums of one form."""
+
+    def __init__(self, form: Form, md5: bool = False):
+        self.form, self.size, self.crc = form, 0, 0
+        self._skip, self._rest = form.skip, b""
+        self.sha1, self.sha256 = hashlib.sha1(usedforsecurity=False), hashlib.sha256()
+        self.md5 = hashlib.md5(usedforsecurity=False) if md5 else None
+
+    def add(self, block: bytes) -> None:
+        if self._skip:
+            cut = min(self._skip, len(block))
+            self._skip -= cut
+            block = block[cut:]
+        if self.form.turn:
+            block = self._rest + block
+            whole = len(block) - len(block) % 4
+            block, self._rest = block[:whole], block[whole:]
+            words = array("H" if self.form.turn == 2 else "I", block)
+            words.byteswap()
+            block = words.tobytes()
+        self._take(block)
+
+    def _take(self, block: bytes) -> None:
+        self.size += len(block)
+        self.crc = zlib.crc32(block, self.crc)
+        for digest in (self.sha1, self.sha256, self.md5):
+            if digest is not None:
+                digest.update(block)
+
+    def result(self) -> Sum:
+        self._take(self._rest)
+        self._rest = b""
+        return Sum(self.form.name, self.size, f"{self.crc:08x}", self.sha1.hexdigest(), self.sha256.hexdigest())
+
+
+assert array("H").itemsize == 2 and array("I").itemsize == 4
+
+
+def read_sums(handle: BinaryIO, size: int, system: str, step=None) -> tuple[list[Sum], str]:
+    """The checksums of every form of a content, read once, and the md5 of it as it is. step(bytes) after each block;
+    it may raise."""
+    block = handle.read(_CHUNK_SIZE)
+    takers = [_Sums(form, md5=form.name == AS_IS) for form in forms(block[:_HEAD], size, system)]
+    while block:
+        for taker in takers:
+            taker.add(block)
+        if step is not None:
+            step(len(block))
+        block = handle.read(_CHUNK_SIZE)
+    return [taker.result() for taker in takers], takers[0].md5.hexdigest()
+
+
+def zip_sums(path: Path) -> list[tuple[str, int, str]]:
+    """Name, size and CRC32 of each file in a ZIP file, from its directory: nothing is unpacked."""
+    with zipfile.ZipFile(path) as archive:
+        return [(info.filename, info.file_size, f"{info.CRC:08x}") for info in archive.infolist() if not info.is_dir()]
+
+
+# What the lists say ----------------------------------------------------------------------------------
+
+GOOD, RENAMED, KNOWN_NAME, UNKNOWN, BAD, UNCHECKED = RESULTS = (
+    "good", "renamed", "known_name", "unknown", "bad", "unchecked")
+# Why a file could not be checked.
+ARCHIVE, UNREADABLE, TRIMMED, FORMAT = REASONS = ("archive", "unreadable", "trimmed", "format")
+_ARCHIVES = frozenset({".7z", ".rar", ".gz", ".lzh", ".lha", ".xz", ".bz2", ".tar"})
+# Forms of their own whose content the lists do not hold, and files that only name others.
+_OTHER_FORMATS = frozenset({".smd", ".unf", ".unif", ".dsk", ".cas", ".tap", ".chd", ".cue", ".m3u", ".ccd",
+                            ".sub", ".gdi"})
+_BAD_NAME_RE = re.compile(r"\[b\d*\]", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The result for one file. name: of the entry in the list; part: (how many are in the list, of how many) for a
+    ZIP file with several games."""
+
+    result: str
+    name: str | None = None
+    list_name: str | None = None
+    form: str | None = None
+    reason: str | None = None
+    part: tuple[int, int] | None = None
+
+    def detail(self) -> str | None:
+        values = {"name": self.name, "list": self.list_name, "form": self.form, "reason": self.reason,
+                  "part": self.part}
+        values = {key: value for key, value in values.items() if value is not None}
+        return json.dumps(values, ensure_ascii=False) if values else None
+
+    @classmethod
+    def of(cls, result: str, detail: str | None) -> "Verdict":
+        values = json.loads(detail) if detail else {}
+        part = values.get("part")
+        return cls(result, values.get("name"), values.get("list"), values.get("form"), values.get("reason"),
+                   tuple(part) if part else None)
+
+
+def _same_name(first: str, second: str) -> bool:
+    return unicodedata.normalize("NFC", first).casefold() == unicodedata.normalize("NFC", second).casefold()
+
+
+def _stem(name: str) -> str:
+    name = PurePosixPath(name).name
+    suffix = PurePosixPath(name).suffix
+    # "Dr. Mario (USA)" in a ZIP file without a suffix: what follows the point is no suffix
+    return name[:-len(suffix)] if suffix and " " not in suffix else name
+
+
+def hit_of(store: "DatStore", system: str, sums: list[Sum], stem: str) -> Verdict | None:
+    """The entry with this content: of the system's lists by CRC32 and size, of any other list only where SHA-1 or
+    SHA-256 says the same. A good entry comes before a faulty one, then the own system's, then the one of the same
+    name."""
+    best = None
+    for found in sums:
+        for name, list_name, of_system, status, sha1, sha256 in store.entries(found.crc, found.size):
+            pairs = [(own, theirs) for own, theirs in ((found.sha1, sha1), (found.sha256, sha256)) if own and theirs]
+            if any(own != theirs for own, theirs in pairs) or (of_system != system and not pairs):
+                continue
+            bad = status == "baddump" or bool(_BAD_NAME_RE.search(name))
+            same = _same_name(name, stem)
+            rank = (bad, of_system != system, not same)
+            if best is None or rank < best[0]:
+                best = rank, Verdict(BAD if bad else GOOD if same else RENAMED, name, list_name, found.form)
+    return best[1] if best else None
+
+
+def match(store: "DatStore", system: str, sums: list[Sum], file_name: str) -> Verdict:
+    """What the lists say about a content, without reading any file. file_name: the file's own or the ZIP file's."""
+    hit = hit_of(store, system, sums, _stem(file_name))
+    if hit is not None:
+        return hit
+    if PurePosixPath(file_name).suffix.casefold() in _OTHER_FORMATS:
+        return Verdict(UNCHECKED, reason=FORMAT)
+    known = store.titles(system, title_key(_stem(file_name)))
+    if not known:
+        return Verdict(UNKNOWN)
+    if system == "gba" and all(found.size < max(size for _name, size in known) for found in sums):
+        return Verdict(UNCHECKED, reason=TRIMMED)
+    return Verdict(KNOWN_NAME)
+
+
+_WEAKEST = (BAD, UNKNOWN, KNOWN_NAME, UNCHECKED)
+
+
+def together(verdicts: list[Verdict]) -> Verdict:
+    """One result for a ZIP file with several games: in the list only if all of them are."""
+    if len(verdicts) == 1:
+        return verdicts[0]
+    hits = [verdict for verdict in verdicts if verdict.result in (GOOD, RENAMED)]
+    if len(hits) == len(verdicts):
+        return Verdict(GOOD if all(verdict.result == GOOD for verdict in hits) else RENAMED, hits[0].name,
+                       hits[0].list_name, hits[0].form, part=(len(hits), len(verdicts)))
+    worst = min((verdict for verdict in verdicts if verdict not in hits),
+                key=lambda verdict: _WEAKEST.index(verdict.result))
+    return replace(worst, part=(len(hits), len(verdicts)))
+
+
+# Which list a folder is checked with -----------------------------------------------------------------
+
+# Folders for hacks and other editions hold games of the same system; the platform catalog keeps them apart.
+_VARIANTS = {"nesh": "nes", "snesh": "snes", "snes-hacks": "snes", "snesmsu1": "snes", "gbh": "gb", "gbch": "gbc",
+             "gbah": "gba", "sgb": "gb", "genh": "megadrive", "megadrive-japan": "megadrive",
+             "megadrivemsu": "megadrive", "msumd": "megadrive", "markiii": "mastersystem", "gamegearh": "gamegear"}
+
+
+def _systems(collection) -> dict[str, str]:
+    """Every scanned folder with games of a known system -> that system: as assigned by hand, else by its name; a
+    collection subfolder without a system of its own takes that of its platform."""
+    from workbench_db import families, family_for, split_key
+    from workbench_distribute import split_distributed
+    from workbench_platforms import system_of
+
+    rows = collection._db.execute("SELECT folder, system, merge_into FROM platforms "
+                                  "WHERE last_scan IS NOT NULL AND no_games = 0").fetchall()
+    assigned = {folder: system for folder, system, _target in rows}
+    targets = {folder: target for folder, _system, target in rows}
+    family = families(folder for folder in assigned if "/" not in split_key(folder)[1])
+
+    def by_name(folder: str) -> str | None:
+        distributed = split_distributed(split_key(folder)[1])
+        if distributed is not None:
+            return system_of(distributed[1])
+        names = split_key(folder)[1].split("/")
+        kin = family_for(family, folder)
+        return next((system for name in reversed(names) if (system := system_of(name, kin))), None)
+
+    systems = {}
+    for folder in assigned:
+        target = targets[folder]
+        system = assigned[folder] or by_name(folder) or (target and (assigned.get(target) or by_name(target)))
+        if system:
+            systems[folder] = _VARIANTS.get(system, system)
+    return systems
+
+
+def _state_key(folder: str) -> str:
+    return "dat_state|" + folder
+
+
+@dataclass
+class PlatformCounts:
+    """A platform on the page: its lists and how many of its files have which result."""
+
+    folder: str
+    lists: list[str] = field(default_factory=list)  # their names
+    version: str | None = None  # the newest one's day as "20261220"
+    results: dict[str, int] = field(default_factory=dict)
+    open: int = 0  # not checked yet
+
+    @property
+    def verified(self) -> int:
+        return self.results.get(GOOD, 0) + self.results.get(RENAMED, 0)
+
+    @property
+    def not_listed(self) -> int:
+        return self.results.get(UNKNOWN, 0) + self.results.get(BAD, 0)
+
+
+def _counts(name: str, size: int | None) -> bool:
+    """Whether a file of a platform folder is checked at all: no texts, saves and helper files."""
+    from workbench_db import is_document
+    from workbench_gamelist import is_launcher, is_no_game_file, is_side_file
+
+    return not (size is None or is_document(name) or is_side_file(name) or is_no_game_file(name, size)
+                or is_launcher(name))
+
+
+def results_of(collection, folder: str) -> dict[str, Verdict]:
+    """file -> what the lists said, for the files as they were at the last scan. Results of lists that were replaced
+    or removed since do not count any more."""
+    if not has_lists(collection):
+        return {}
+    system = _systems(collection).get(folder)
+    return DatStore(collection).results(folder, system) if system else {}
+
+
+def platform_counts(root: Path) -> list[PlatformCounts]:
+    """The scanned platforms for the page, folders that go into another one counted with it."""
+    from workbench_db import Collection
+
+    found: dict[str, PlatformCounts] = {}
+    with Collection(root) as collection:
+        store = DatStore(collection) if has_lists(collection) else None
+        systems = _systems(collection)
+        scanned = [folder for (folder,) in collection._db.execute(
+            "SELECT folder FROM platforms WHERE last_scan IS NOT NULL AND no_games = 0 ORDER BY folder")]
+        for folder in scanned:
+            files = [name for name, (size, _mtime) in collection.file_stamps(folder).items() if _counts(name, size)]
+            if not files:
+                continue
+            target = collection.merge_target(folder) or folder
+            row = found.setdefault(target, PlatformCounts(target))
+            system = systems.get(folder)
+            lists = store.lists_of(system) if store and system else []
+            if not lists:
+                continue
+            for header in lists:
+                if header.name not in row.lists:
+                    row.lists.append(header.name)
+                day = _version_key(header.version)
+                if day is not None:
+                    row.version = max(row.version or "", "%04d%02d%02d" % day[:3])
+            results = store.results(folder, system)
+            for name in files:
+                if name in results:
+                    row.results[results[name].result] = row.results.get(results[name].result, 0) + 1
+                else:
+                    row.open += 1
+    return sorted(found.values(), key=lambda row: (not row.lists, row.folder.casefold()))
+
+
+# The check -------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Task:
+    folder: str
+    system: str
+    rom: str
+    size: int
+    mtime_ns: int
+    zip_error: str | None = None
+
+
+@dataclass
+class CheckPlan:
+    """What a check has to do. bytes: read at most; ZIP files are mostly known by their directory."""
+
+    root: Path
+    tasks: list[Task] = field(default_factory=list)
+    bytes: int = 0
+    unreachable: list[str] = field(default_factory=list)  # folders not there now (a network drive that is off)
+
+    def message(self) -> str:
+        from workbench_golden import megabytes
+
+        lines = [tr("dat.nothing_to_check")]
+        if self.tasks:
+            lines = [tr("dat.question_one" if len(self.tasks) == 1 else "dat.question",
+                        files=f"{len(self.tasks):,}".replace(",", " "), size=megabytes(self.bytes))]
+        if self.unreachable:
+            lines.append(tr("dat.unreachable", names=", ".join(self.unreachable)))
+        return "\n".join(lines)
+
+
+@dataclass
+class CheckOutcome:
+    results: dict[str, int] = field(default_factory=dict)
+    changed: int = 0  # files that are no longer as the last scan saw them
+    few: list[str] = field(default_factory=list)  # platforms almost nothing of which is in the list
+    stopped: bool = False
+
+    def message(self) -> str:
+        count = self.results.get
+        lines = [tr("dat.stopped")] if self.stopped else []
+        lines.append(tr("dat.checked", good=count(GOOD, 0) + count(RENAMED, 0), known=count(KNOWN_NAME, 0),
+                        unknown=count(UNKNOWN, 0), unchecked=count(UNCHECKED, 0)))
+        if count(BAD, 0):
+            lines.append(tr("dat.checked_bad", count=count(BAD, 0)))
+        if self.changed:
+            lines.append(tr("dat.changed_since", count=self.changed))
+        lines += [tr("dat.few_matches", platform=folder) for folder in self.few]
+        return "\n".join(lines)
+
+
+def check_plan(root: Path, folders=None, again: bool = False) -> CheckPlan:
+    """The files without a result, from the last scan: nothing is read. folders: only these; again: all files anew,
+    also those whose checksums are known."""
+    from workbench_db import Collection, folder_path, shown_key
+
+    plan = CheckPlan(Path(root))
+    with Collection(root) as collection:
+        if not has_lists(collection):
+            return plan
+        store = DatStore(collection)
+        if again:
+            store.forget_sums(folders)
+        for folder, system in sorted(_systems(collection).items(), key=lambda item: item[0].casefold()):
+            if folders is not None and folder not in folders or not store.lists_of(system):
+                continue
+            results = {} if again else store.results(folder, system)
+            tasks = [Task(folder, system, name, size, mtime, error) for name, size, mtime, error in store.files(folder)
+                     if name not in results and _counts(name, size)]
+            if not tasks:
+                continue
+            if not folder_path(plan.root, folder).is_dir():
+                plan.unreachable.append(shown_key(folder))
+                continue
+            known = store.known_sums(folder)
+            plan.tasks += sorted(tasks, key=lambda task: task.rom.casefold())
+            plan.bytes += sum(task.size for task in tasks
+                              if not _is_read(known.get(task.rom)) and not _no_reading(task))
+    return plan
+
+
+def _is_read(sums: dict[str, list[Sum]] | None) -> bool:
+    """Whether a file was read as a whole, so that no form of it is missing."""
+    return bool(sums) and all(any(found.form == AS_IS and found.sha1 for found in forms) for forms in sums.values())
+
+
+def _no_reading(task: Task) -> bool:
+    return bool(task.zip_error) or PurePosixPath(task.rom).suffix.casefold() in _ARCHIVES
+
+
+def run_check(plan: CheckPlan, progress=None, stop=None) -> CheckOutcome:
+    """Looks the plan's files up in the lists. progress(folder, done, total, left) in bytes, left: the time still
+    needed, or ""; stop: an event, asked after each block read. What is done by then stays."""
+    from workbench_db import Collection
+
+    with Collection(plan.root) as collection:
+        run = _Check(plan, collection, progress, stop)
+        try:
+            run.work()
+        except _Stop:
+            run.outcome.stopped = True
+        finally:
+            run.flush()
+        run.look_for_few()
+    return run.outcome
+
+
+class _Check:
+    SAVE_AFTER, SAVE_SECONDS = 200, 2.0
+    SHOW_SECONDS = 0.1
+
+    def __init__(self, plan: CheckPlan, collection, progress, stop):
+        from workbench_golden import TimeLeft
+
+        self.plan, self.collection, self.progress, self.stop = plan, collection, progress, stop
+        self.store = DatStore(collection)
+        self.outcome = CheckOutcome()
+        self.left = TimeLeft(plan.bytes)
+        self.done = 0
+        self.sums: list[tuple] = []
+        self.results: list[tuple] = []
+        self.shared: list[tuple] = []  # checksums ScreenScraper can use too
+        self.saved = self.shown = time.monotonic()
+
+    def work(self) -> None:
+        folder, known = None, {}
+        for task in self.plan.tasks:
+            if task.folder != folder:
+                self.flush()
+                folder = task.folder
+                self.store.begin(folder, task.system)
+                known = self.store.known_sums(folder)
+                self.show(folder, always=True)
+            self.step(folder, 0)
+            before = self.done
+            verdict = self.check(task, known.get(task.rom) or {})
+            if verdict is None:
+                self.outcome.changed += 1
+            else:
+                self.outcome.results[verdict.result] = self.outcome.results.get(verdict.result, 0) + 1
+                self.results.append((task.folder, task.rom, task.size, task.mtime_ns, verdict.result, verdict.detail()))
+            if not (_is_read(known.get(task.rom)) or _no_reading(task)):
+                self.step(folder, task.size - (self.done - before))  # what the ZIP file's directory saved
+            if len(self.results) >= self.SAVE_AFTER or time.monotonic() - self.saved >= self.SAVE_SECONDS:
+                self.flush()
+
+    def step(self, folder: str, size: int) -> None:
+        if self.stop is not None and self.stop.is_set():
+            raise _Stop
+        self.done += size
+        self.left.add(size)
+        self.show(folder)
+
+    def show(self, folder: str, always: bool = False) -> None:
+        if self.progress is not None and (always or time.monotonic() - self.shown >= self.SHOW_SECONDS):
+            self.shown = time.monotonic()
+            self.progress(folder, self.done, self.plan.bytes, self.left.text())
+
+    def flush(self) -> None:
+        self.store.save_check(self.sums, self.results, self.shared)
+        self.sums, self.results, self.shared = [], [], []
+        self.saved = time.monotonic()
+
+    def check(self, task: Task, known: dict[str, list[Sum]]) -> Verdict | None:
+        """The result for a file; None if it is not the one the scan saw."""
+        from workbench_db import folder_path
+
+        if PurePosixPath(task.rom).suffix.casefold() in _ARCHIVES or task.zip_error == "zip_encrypted":
+            return Verdict(UNCHECKED, reason=ARCHIVE)
+        if task.zip_error:
+            return Verdict(UNCHECKED, reason=UNREADABLE)
+        path = Path(folder_path(self.plan.root, task.folder)) / task.rom
+        try:
+            stat = path.stat()
+            # two seconds: the listing the scan took a time from may be coarser than the file's own
+            if stat.st_size != task.size or abs(stat.st_mtime_ns - task.mtime_ns) > 2_000_000_000:
+                return None
+            if path.suffix.casefold() == ".zip":
+                return self.check_zip(task, path, known)
+            if not _is_read(known) and (kept := self.store.scraper_sum(task)):
+                known = {"": [kept]}  # ScreenScraper read it before; only the file as it is
+                hit = hit_of(self.store, task.system, known[""], _stem(task.rom))
+                if hit is not None:
+                    self.keep(task, "", known[""])
+                    return hit
+                known = {}
+            if not _is_read(known):
+                with open(path, "rb") as handle:
+                    known = {"": self.read(task, "", handle, task.size)}
+            return match(self.store, task.system, known[""], task.rom)
+        except (*_ZIP_DEFECT_ERRORS, *_ZIP_READ_ERRORS):
+            return Verdict(UNCHECKED, reason=UNREADABLE)
+
+    def check_zip(self, task: Task, path: Path, known: dict[str, list[Sum]]) -> Verdict:
+        members = [item for item in zip_sums(path) if _counts(item[0], item[1])]
+        if not members:
+            return Verdict(UNKNOWN)
+        verdicts = []
+        with zipfile.ZipFile(path) as archive:
+            for name, size, crc in members:
+                title = task.rom if len(members) == 1 else name
+                if PurePosixPath(name).suffix.casefold() in _ARCHIVES:
+                    verdicts.append(Verdict(UNCHECKED, reason=ARCHIVE))
+                    continue
+                sums = known.get(name) or [Sum(AS_IS, size, crc)]
+                hit = hit_of(self.store, task.system, sums, _stem(title))
+                if hit is None and not _is_read({name: sums}):
+                    with archive.open(name) as handle:
+                        others = len(forms(handle.read(_HEAD), size, task.system)) > 1
+                    # the content as it is stands in no list of the system: read on only where that can help
+                    if others or self.store.entries(crc, size):
+                        with archive.open(name) as handle:
+                            sums = self.read(task, name, handle, size)
+                if name not in known and not _is_read({name: sums}):
+                    self.keep(task, name, sums)
+                verdict = hit or match(self.store, task.system, sums, title)
+                if verdict.result == UNKNOWN and PurePosixPath(name).suffix.casefold() in _OTHER_FORMATS:
+                    verdict = Verdict(UNCHECKED, reason=FORMAT)
+                verdicts.append(verdict)
+        return together(verdicts)
+
+    def read(self, task: Task, member: str, handle: BinaryIO, size: int) -> list[Sum]:
+        plain = not member
+        left = task.size  # a ZIP file counts with its own size, however much comes out of it
+
+        def step(count: int) -> None:
+            nonlocal left
+            count = min(count, left) if plain else 0
+            left -= count
+            self.step(task.folder, count)
+
+        sums, md5 = read_sums(handle, size, task.system, step)
+        self.keep(task, member, sums)
+        if plain:
+            own = sums[0]
+            self.shared.append((own.sha256, own.crc, md5, own.sha1, own.size, task.folder, task.rom, task.mtime_ns))
+        return sums
+
+    def keep(self, task: Task, member: str, sums: list[Sum]) -> None:
+        self.sums += [(task.folder, task.rom, member, found.form, task.size, task.mtime_ns, found.size, found.crc,
+                       found.sha1, found.sha256) for found in sums]
+
+    def look_for_few(self) -> None:
+        """Platforms with many files of which almost none is in the list: it may be the wrong list."""
+        from workbench_db import shown_key
+
+        systems = _systems(self.collection)
+        for folder in dict.fromkeys(task.folder for task in self.plan.tasks):
+            results = [verdict.result for verdict in self.store.results(folder, systems.get(folder)).values()]
+            judged = [result for result in results if result != UNCHECKED]
+            if len(judged) >= 50 and sum(result in (GOOD, RENAMED, BAD) for result in judged) * 20 < len(judged):
+                self.outcome.few.append(shown_key(folder))

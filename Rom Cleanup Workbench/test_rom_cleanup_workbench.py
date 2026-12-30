@@ -24070,3 +24070,337 @@ class DatStoreTests(DatBase):
     def test_the_finished_programs_have_the_module(self):
         for name in ("RomCleanupWorkbench.spec", "rom-cleanup-workbench-linux.spec"):
             self.assertIn('"workbench_dat"', (Path(rf.__file__).parent / "installer" / name).read_text(encoding="utf-8"))
+
+
+class DatCheckBase(DatBase):
+    """Files of the collection against lists written to fit them."""
+
+    def entry(self, name, *contents, status="verified"):
+        """The XML of an entry with these contents."""
+        import zlib
+
+        roms = "".join(f'<rom name="{name} {number}" size="{len(content)}" crc="{zlib.crc32(content):08X}" '
+                       f'sha1="{hashlib.sha1(content).hexdigest()}" status="{status}"/>'
+                       for number, content in enumerate(contents))
+        return f'<game name="{name}">{roms}</game>'
+
+    def lists(self, *entries, **values):
+        self.take(self.file(self.make_dat(*entries, **values)))
+
+    def scan(self):
+        import workbench_db
+
+        workbench_db.scan_all(self.roms)
+
+    def check(self, **values):
+        return self.dat.run_check(self.dat.check_plan(self.roms), **values)
+
+    def results(self, folder="nes"):
+        with contextlib.closing(self.open()) as collection:
+            return {name: verdict.result for name, verdict in self.dat.results_of(collection, folder).items()}
+
+    def verdict(self, name, folder="nes"):
+        with contextlib.closing(self.open()) as collection:
+            return self.dat.results_of(collection, folder)[name]
+
+
+class DatFormTests(DatCheckBase):
+
+    BODY = bytes(range(256)) * 16
+
+    def test_each_header_is_left_out(self):
+        for system, header in (("nes", b"NES\x1a".ljust(16, b"\1")), ("fds", b"FDS\x1a".ljust(16, b"\1")),
+                               ("atari7800", b"\1ATARI7800".ljust(128, b"\1")), ("lynx", b"LYNX".ljust(64, b"\1")),
+                               ("snes", bytes(512)), ("pcengine", bytes(512)), ("mastersystem", bytes(512))):
+            content = header + self.BODY
+            sums, md5 = self.dat.read_sums(io.BytesIO(content), len(content), system)
+            self.assertEqual([(found.form, found.size, found.sha1) for found in sums],
+                             [("as_is", len(content), hashlib.sha1(content).hexdigest()),
+                              ("bare", len(self.BODY), hashlib.sha1(self.BODY).hexdigest())], system)
+            self.assertEqual(md5, hashlib.md5(content).hexdigest())
+        for system in ("snes", "gb"):  # nothing in front, or a system without copier headers
+            size = len(self.BODY) + (512 if system == "gb" else 0)
+            self.assertEqual([form.name for form in self.dat.forms(self.BODY[:512], size, system)], ["as_is"])
+
+    def test_three_byte_orders_of_the_n64(self):
+        original = bytes((0x80, 0x37, 0x12, 0x40)) + self.BODY
+        pairs = b"".join(original[at:at + 2][::-1] for at in range(0, len(original), 2))
+        fours = b"".join(original[at:at + 4][::-1] for at in range(0, len(original), 4))
+        for content, form in ((original, "as_is"), (pairs, "big_endian"), (fours, "big_endian")):
+            for block in (3, 4096, 1 << 20):  # whatever the size of the blocks read
+                with mock.patch.object(self.dat, "_CHUNK_SIZE", max(block, 4)):
+                    sums = self.dat.read_sums(io.BytesIO(content), len(content), "n64")[0]
+                self.assertEqual((sums[-1].form, sums[-1].sha1), (form, hashlib.sha1(original).hexdigest()))
+
+    def test_the_extension_does_not_decide(self):
+        (self.roms / "n64").mkdir()
+        original = bytes((0x80, 0x37, 0x12, 0x40)) + self.BODY
+        self.write("n64", "Game.z64", b"".join(original[at:at + 2][::-1] for at in range(0, len(original), 2)))
+        self.lists(self.entry("Game", original), name="Nintendo - Nintendo 64 (BigEndian)", number=24)
+        self.scan()
+        self.check()
+        self.assertEqual(self.results("n64"), {"Game.z64": "good"})
+        self.assertEqual(self.verdict("Game.z64", "n64").form, "big_endian")
+
+    def test_the_same_in_a_zip(self):
+        self.write_zip("nes", "Game.zip", {"Game.nes": b"NES\x1a".ljust(16, b"\1") + self.BODY, "read me.txt": b"text"})
+        self.lists(self.entry("Game", self.BODY))
+        self.scan()
+        self.check()
+        self.assertEqual((self.results(), self.verdict("Game.zip").form), ({"Game.zip": "good"}, "bare"))
+
+
+class DatMatchTests(DatCheckBase):
+
+    def test_every_result(self):
+        for name, content in (("Good (USA).nes", b"good"), ("Other Name.nes", b"renamed"), ("Hack (USA).nes", b"changed"),
+                              ("Mine.nes", b"mine"), ("Bad.nes", b"bad"), ("Bad by name.nes", b"bad too"),
+                              ("Pack.7z", b"archive"), ("Game.unf", b"other form"), ("Good (USA).srm", b"a save"),
+                              ("Empty.nes", b"")):
+            self.write("nes", name, content)
+        self.lists(self.entry("Good (USA)", b"good"), self.entry("Real Name (Japan)", b"renamed"),
+                   self.entry("Hack (Europe)", b"the original"), self.entry("Bad", b"bad", status="baddump"),
+                   self.entry("Listed [b]", b"bad too"))
+        self.scan()
+        outcome = self.check()
+        self.assertEqual(self.results(), {
+            "Good (USA).nes": "good", "Other Name.nes": "renamed", "Hack (USA).nes": "known_name", "Mine.nes": "unknown",
+            "Bad.nes": "bad", "Bad by name.nes": "bad", "Pack.7z": "unchecked", "Game.unf": "unchecked"})
+        self.assertEqual(self.verdict("Other Name.nes").name, "Real Name (Japan)")
+        self.assertEqual((self.verdict("Pack.7z").reason, self.verdict("Game.unf").reason), ("archive", "format"))
+        self.assertEqual(outcome.results, {"good": 1, "renamed": 1, "known_name": 1, "unknown": 1, "bad": 2, "unchecked": 2})
+        self.assertIn("2 verified, 1 with a known name", outcome.message())
+        self.assertIn("faulty: 2", outcome.message())
+
+    def test_another_platform_needs_a_second_checksum(self):
+        self.write("nes", "Stray.nes", b"a game boy game")
+        self.write_zip("nes", "Packed.zip", {"Packed.gb": b"another one"})
+        self.lists(self.entry("Something", b"else"))
+        entries = self.entry("Stray", b"a game boy game") + self.entry("Packed", b"another one")
+        self.lists(entries, name="Nintendo - Game Boy", number=46)
+        self.scan()
+        self.check()
+        self.assertEqual(self.results(), {"Stray.nes": "good", "Packed.zip": "good"})
+        # without the second checksum in the list it does not count
+        self.lists(re.sub(r' sha1="\w+"', "", entries), name="Nintendo - Game Boy", number=46, version="20261230-000000")
+        self.dat.run_check(self.dat.check_plan(self.roms, again=True))
+        self.assertEqual(self.results(), {"Stray.nes": "unknown", "Packed.zip": "unknown"})
+
+    def test_a_wrong_second_checksum_is_no_hit(self):
+        self.write("nes", "Game.nes", b"data")
+        self.lists(re.sub(r'sha1="\w+"', f'sha1="{"b" * 40}"', self.entry("Game", b"data")))
+        self.scan()
+        self.check()
+        self.assertEqual(self.results(), {"Game.nes": "known_name"})
+
+    def test_a_good_entry_beats_a_faulty_one(self):
+        self.write("nes", "Game.nes", b"data")
+        self.lists(self.entry("Game", b"data", status="baddump"), self.entry("Game (Rev 1)", b"data"))
+        self.scan()
+        self.check()
+        self.assertEqual((self.results(), self.verdict("Game.nes").name), ({"Game.nes": "renamed"}, "Game (Rev 1)"))
+
+    def test_a_zip_with_several_games(self):
+        self.write_zip("nes", "All.zip", {"One.nes": b"one", "Two.nes": b"two", "info.txt": b"text"})
+        self.write_zip("nes", "Some.zip", {"One.nes": b"one", "Two.nes": b"two", "Mine.nes": b"mine"})
+        self.write_zip("nes", "Faulty.zip", {"One.nes": b"one", "Bad.nes": b"bad", "Mine.nes": b"mine"})
+        self.write_zip("nes", "Texts.zip", {"info.txt": b"text"})
+        self.lists(self.entry("One", b"one"), self.entry("Two", b"two"), self.entry("Bad", b"bad", status="baddump"))
+        self.scan()
+        self.check()
+        self.assertEqual(self.results(), {"All.zip": "good", "Some.zip": "unknown", "Faulty.zip": "bad", "Texts.zip": "unknown"})
+        self.assertEqual((self.verdict("All.zip").part, self.verdict("Some.zip").part), ((2, 2), (2, 3)))
+
+    def test_a_zip_of_one_game_goes_by_its_own_name(self):
+        self.write_zip("nes", "Dr. Mario (USA).zip", {"x.nes": b"one"})
+        self.lists(self.entry("Dr. Mario (USA)", b"one"))
+        self.scan()
+        self.check()
+        self.assertEqual(self.results(), {"Dr. Mario (USA).zip": "good"})
+
+    def test_a_small_gba_file_is_not_called_unknown(self):
+        (self.roms / "gba").mkdir()
+        self.write("gba", "Game (USA).gba", b"cut")
+        self.write("gba", "Big (USA).gba", b"larger than there")
+        self.lists(self.entry("Game (USA)", b"cut" + b"\xff" * 9), self.entry("Big (USA)", b"small"),
+                   name="Nintendo - Game Boy Advance", number=23)
+        self.scan()
+        self.check()
+        self.assertEqual(self.results("gba"), {"Game (USA).gba": "unchecked", "Big (USA).gba": "known_name"})
+        self.assertEqual(self.verdict("Game (USA).gba", "gba").reason, "trimmed")
+
+
+class DatCheckTests(DatCheckBase):
+
+    def setUp(self):
+        super().setUp()
+        for number in range(5):
+            self.write("nes", f"Game {number}.nes", b"x" * (number + 1))
+        self.lists(*(self.entry(f"Game {number}", b"x" * (number + 1)) for number in range(4)))
+        self.scan()
+
+    def elsewhere(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
+    def reads(self):
+        """Counts the contents read."""
+        return mock.patch.object(self.dat, "read_sums", side_effect=self.dat.read_sums)
+
+    def test_the_second_run_reads_nothing(self):
+        plan = self.dat.check_plan(self.roms)
+        self.assertEqual((len(plan.tasks), plan.bytes), (5, 15))
+        self.assertIn("5 files are not checked yet", plan.message())
+        self.check()
+        plan = self.dat.check_plan(self.roms)
+        self.assertEqual((plan.tasks, plan.bytes, plan.message()), ([], 0, "All files are checked already."))
+        # a newer list: everything is looked up again, and nothing read again
+        self.lists(self.entry("Game 4", b"x" * 5), version="20261230-000000")
+        self.assertEqual(self.results(), {})
+        plan = self.dat.check_plan(self.roms)
+        self.assertEqual((len(plan.tasks), plan.bytes), (5, 0))
+        with self.reads() as read:
+            self.dat.run_check(plan)
+        self.assertEqual((read.call_count, self.results()["Game 4.nes"], self.results()["Game 1.nes"]), (0, "good", "unknown"))
+
+    def test_a_changed_file_is_read_again(self):
+        self.check()
+        self.write("nes", "Game 1.nes", b"something new")
+        self.assertEqual(self.results()["Game 1.nes"], "good")  # as the last scan saw it
+        self.scan()
+        self.assertNotIn("Game 1.nes", self.results())
+        self.assertEqual([task.rom for task in self.dat.check_plan(self.roms).tasks], ["Game 1.nes"])
+        self.check()
+        self.assertEqual(self.results()["Game 1.nes"], "known_name")
+
+    def test_a_file_changed_since_the_scan_gets_no_result(self):
+        self.write("nes", "Game 1.nes", b"something new")
+        (self.roms / "nes" / "Game 2.nes").unlink()
+        outcome = self.check()
+        self.assertNotIn("Game 1.nes", self.results())
+        self.assertEqual((outcome.changed, self.verdict("Game 2.nes").reason), (1, "unreadable"))
+        self.assertIn("Changed since the last scan and left out: 1", outcome.message())
+
+    def test_stopping_goes_on_where_it_was(self):
+        stop = threading.Event()
+        with mock.patch.object(self.dat._Check, "SHOW_SECONDS", 0):
+            outcome = self.check(stop=stop, progress=lambda _folder, done, _total, _left: done >= 3 and stop.set())
+        self.assertTrue(outcome.stopped)
+        self.assertIn("Stopped", outcome.message())
+        self.assertEqual(sorted(self.results()), ["Game 0.nes", "Game 1.nes"])
+        self.assertEqual(len(self.dat.check_plan(self.roms).tasks), 3)
+        self.assertFalse(self.check().stopped)
+        self.assertEqual(len(self.results()), 5)
+
+    def test_the_progress_ends_at_its_total(self):
+        self.write_zip("snes", "Packed.zip", {"Packed.sfc": bytes(5000)})
+        self.lists(self.entry("Other", b"else"), name="Nintendo - Super Nintendo Entertainment System", number=49)
+        self.scan()
+        seen = []
+        with mock.patch.object(self.dat._Check, "SHOW_SECONDS", 0):
+            self.check(progress=lambda *values: seen.append(values[:3]))
+        self.assertEqual(seen[-1][1], seen[-1][2])
+        self.assertEqual([done for _folder, done, _total in seen], sorted(done for _folder, done, _total in seen))
+
+    def test_an_included_collection_is_checked(self):
+        other = self.elsewhere() / "other"
+        (other / "NES").mkdir(parents=True)
+        (other / "NES" / "Game 3.nes").write_bytes(b"xxxx")
+        with contextlib.closing(self.open()) as collection:
+            collection.add_source("Other", other)
+        self.scan()
+        self.check()
+        self.assertEqual(self.results("+Other|NES"), {"Game 3.nes": "good"})
+        rows = {row.folder: row for row in self.dat.platform_counts(self.roms)}
+        self.assertEqual(sum(row.verified for row in rows.values()), 5)
+        # a drive that is off: its files wait
+        self.lists(self.entry("New", b"new"), version="20261230-000000")
+        other.rename(other.with_name("gone"))
+        plan = self.dat.check_plan(self.roms)
+        self.assertEqual((plan.unreachable, {task.folder for task in plan.tasks}), (["Other: NES"], {"nes"}))
+
+    def test_a_donor_is_not_checked(self):
+        other = self.elsewhere() / "donor"
+        (other / "nes").mkdir(parents=True)
+        (other / "nes" / "Game 3.nes").write_bytes(b"xxxx")
+        with contextlib.closing(self.open()) as collection:
+            collection.add_source("Donor", other, "metadata")
+        self.scan()
+        self.assertEqual({task.folder for task in self.dat.check_plan(self.roms).tasks}, {"nes"})
+
+    def test_folders_find_their_system(self):
+        for folder in ("FC", "nesh", "mystery", "psx"):
+            (self.roms / folder).mkdir()
+            self.write(folder, "Game 1.nes", b"xx")
+        with contextlib.closing(self.open()) as collection:
+            collection.assign_system("mystery", "nes")
+        self.scan()
+        self.check()
+        self.assertEqual([self.results(folder) for folder in ("FC", "nesh", "mystery", "psx")],
+                         [{"Game 1.nes": "good"}] * 3 + [{}])
+        rows = {row.folder: row for row in self.dat.platform_counts(self.roms)}
+        self.assertEqual((rows["psx"].lists, rows["psx"].open, rows["nesh"].version), ([], 0, "20261220"))
+
+    def test_the_platforms_count_their_results(self):
+        [row] = self.dat.platform_counts(self.roms)
+        self.assertEqual((row.folder, row.lists, row.verified, row.open), ("nes", [self.NES], 0, 5))
+        self.check()
+        [row] = self.dat.platform_counts(self.roms)
+        self.assertEqual((row.verified, row.results.get("known_name", 0), row.not_listed, row.open), (4, 0, 1, 0))
+
+    def test_checksums_are_shared_with_screenscraper(self):
+        import workbench_screenscraper
+
+        with contextlib.closing(self.open()) as collection:
+            workbench_screenscraper.AnswerStore(collection)
+        self.check()
+        with contextlib.closing(self.open()) as collection:
+            store = workbench_screenscraper.AnswerStore(collection)
+            path = self.roms / "nes" / "Game 1.nes"
+            own = workbench_screenscraper.checksums_of(path)
+            stat = path.stat()
+            self.assertEqual(store.file_checksum("nes", "Game 1.nes", stat.st_size, stat.st_mtime_ns), own.sha256)
+            self.assertEqual(store.checksums(own.sha256), own)
+        # and the other way round: what ScreenScraper read is not read again where the list has it
+        plan = self.dat.check_plan(self.roms, again=True)
+        with self.reads() as read:
+            self.dat.run_check(plan)
+        self.assertEqual((read.call_count, len(self.results())), (1, 5))  # Game 4 is in no list: read for its forms
+
+    def test_a_damaged_zip_is_named(self):
+        self.write("nes", "Broken.zip", b"no zip")
+        self.scan()
+        self.check()
+        self.assertEqual((self.results()["Broken.zip"], self.verdict("Broken.zip").reason), ("unchecked", "unreadable"))
+
+    def test_almost_no_matches_are_told(self):
+        for number in range(60):
+            self.write("snes", f"Mine {number}.sfc", b"mine %d" % number)
+        self.lists(self.entry("Other", b"else"), name="Nintendo - Super Nintendo Entertainment System", number=49)
+        self.scan()
+        outcome = self.check()
+        self.assertEqual(outcome.few, ["snes"])
+        self.assertIn("Almost nothing on snes", outcome.message())
+
+    def test_nothing_without_lists(self):
+        with contextlib.closing(self.open()) as collection:
+            store = self.dat.DatStore(collection)
+            for list_id, _header in store.lists():
+                store.remove(list_id)
+        self.assertEqual(self.dat.check_plan(self.roms).tasks, [])
+        self.assertEqual((self.results(), [row.lists for row in self.dat.platform_counts(self.roms)]), ({}, [[]]))
+
+    def test_the_golden_copy_stays_current(self):
+        import workbench_db
+        import workbench_golden
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.check()
+        self.assertEqual({row.golden for row in workbench_db.overview(self.roms, self.config) if row.folder == "nes"},
+                         {"current"})
+
+    def test_the_collection_stays_unchanged(self):
+        before = CollectionSnapshot(self.roms)
+        self.check()
+        assert_collection_unchanged(self, before)

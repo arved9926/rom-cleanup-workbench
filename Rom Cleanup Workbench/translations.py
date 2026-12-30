@@ -1233,6 +1233,15 @@ _EN = {
     "dat.broken": "{name} is incomplete. The previous list stays.",
     "dat.too_large": "{name} is too large for a list and is not read.",
     "dat.unreadable": "{name} cannot be read: {error}",
+    "dat.question": "{files} files are not checked yet; up to {size} will be read. Your collection is not changed.",
+    "dat.question_one": "{files} file is not checked yet; up to {size} will be read. Your collection is not changed.",
+    "dat.nothing_to_check": "All files are checked already.",
+    "dat.unreachable": "Not reachable now and left out: {names}",
+    "dat.checked": "{good} verified, {known} with a known name and other content, {unknown} not in the list, {unchecked} could not be checked.",
+    "dat.checked_bad": "Known as faulty: {count}",
+    "dat.changed_since": "Changed since the last scan and left out: {count}. Scan again, then check.",
+    "dat.stopped": "Stopped. The next check goes on from there.",
+    "dat.few_matches": "Almost nothing on {platform} matches the list. It may be the wrong list.",
 }
 
 _DE = {
@@ -2444,6 +2453,15 @@ _DE = {
     "dat.broken": "{name} ist unvollständig. Die bisherige Liste bleibt.",
     "dat.too_large": "{name} ist zu groß für eine Liste und wird nicht gelesen.",
     "dat.unreadable": "{name} lässt sich nicht lesen: {error}",
+    "dat.question": "{files} Dateien sind noch nicht geprüft, höchstens {size} werden dafür gelesen. Deine Sammlung wird nicht verändert.",
+    "dat.question_one": "{files} Datei ist noch nicht geprüft, höchstens {size} werden dafür gelesen. Deine Sammlung wird nicht verändert.",
+    "dat.nothing_to_check": "Alle Dateien sind schon geprüft.",
+    "dat.unreachable": "Jetzt nicht erreichbar und ausgelassen: {names}",
+    "dat.checked": "{good} geprüft, {known} mit bekanntem Namen und anderem Inhalt, {unknown} nicht in der Liste, {unchecked} nicht prüfbar.",
+    "dat.checked_bad": "Als fehlerhaft bekannt: {count}",
+    "dat.changed_since": "Seit dem letzten Scan geändert und ausgelassen: {count}. Bitte neu scannen, dann prüfen.",
+    "dat.stopped": "Angehalten. Beim nächsten Mal geht es dort weiter.",
+    "dat.few_matches": "Auf {platform} passt fast nichts zur Liste. Vielleicht gehört die Liste nicht dazu.",
 }
 
 _IT = {
@@ -3655,6 +3673,15 @@ _IT = {
     "dat.broken": "{name} è incompleto. La lista precedente resta.",
     "dat.too_large": "{name} è troppo grande per una lista e non viene letto.",
     "dat.unreadable": "{name} non può essere letto: {error}",
+    "dat.question": "{files} file non sono ancora controllati; vengono letti al massimo {size}. La tua collezione non viene modificata.",
+    "dat.question_one": "{files} file non è ancora controllato; vengono letti al massimo {size}. La tua collezione non viene modificata.",
+    "dat.nothing_to_check": "Tutti i file sono già controllati.",
+    "dat.unreachable": "Ora non raggiungibili e tralasciate: {names}",
+    "dat.checked": "{good} verificati, {known} con nome noto e contenuto diverso, {unknown} non nella lista, {unchecked} non controllabili.",
+    "dat.checked_bad": "Noti come difettosi: {count}",
+    "dat.changed_since": "Modificati dall'ultima scansione e tralasciati: {count}. Ripeti la scansione, poi controlla.",
+    "dat.stopped": "Interrotto. Il prossimo controllo riprende da qui.",
+    "dat.few_matches": "Quasi nulla in {platform} corrisponde alla lista. Forse è la lista sbagliata.",
 }
 
 _ES = {
@@ -4864,6 +4891,15 @@ _ES = {
     "dat.broken": "{name} está incompleto. Se mantiene la lista anterior.",
     "dat.too_large": "{name} es demasiado grande para una lista y no se lee.",
     "dat.unreadable": "{name} no se puede leer: {error}",
+    "dat.question": "{files} archivos aún no se han comprobado; se leerán como máximo {size}. Tu colección no se modifica.",
+    "dat.question_one": "{files} archivo aún no se ha comprobado; se leerán como máximo {size}. Tu colección no se modifica.",
+    "dat.nothing_to_check": "Todos los archivos ya están comprobados.",
+    "dat.unreachable": "No accesibles ahora y omitidas: {names}",
+    "dat.checked": "{good} verificados, {known} con nombre conocido y otro contenido, {unknown} no están en la lista, {unchecked} no se pueden comprobar.",
+    "dat.checked_bad": "Conocidos como defectuosos: {count}",
+    "dat.changed_since": "Modificados desde el último escaneo y omitidos: {count}. Vuelve a escanear y luego comprueba.",
+    "dat.stopped": "Detenido. La próxima comprobación continúa desde ahí.",
+    "dat.few_matches": "Casi nada en {platform} coincide con la lista. Quizá sea la lista equivocada.",
 }
 
 _FR = {
@@ -6075,6 +6111,15 @@ _FR = {
     "dat.broken": "{name} est incomplet. La liste précédente reste en place.",
     "dat.too_large": "{name} est trop volumineux pour une liste et n'est pas lu.",
     "dat.unreadable": "{name} est illisible : {error}",
+    "dat.question": "{files} fichiers ne sont pas encore vérifiés ; {size} au maximum seront lus. Ta collection n'est pas modifiée.",
+    "dat.question_one": "{files} fichier n'est pas encore vérifié ; {size} au maximum seront lus. Ta collection n'est pas modifiée.",
+    "dat.nothing_to_check": "Tous les fichiers sont déjà vérifiés.",
+    "dat.unreachable": "Inaccessibles pour le moment et laissées de côté : {names}",
+    "dat.checked": "{good} vérifiés, {known} avec un nom connu et un autre contenu, {unknown} absents de la liste, {unchecked} non vérifiables.",
+    "dat.checked_bad": "Connus comme défectueux : {count}",
+    "dat.changed_since": "Modifiés depuis la dernière analyse et laissés de côté : {count}. Relance l'analyse, puis la vérification.",
+    "dat.stopped": "Arrêté. La prochaine vérification reprendra ici.",
+    "dat.few_matches": "Presque rien dans {platform} ne correspond à la liste. Ce n'est peut-être pas la bonne.",
 }
 
 _JA = {
@@ -7284,6 +7329,15 @@ _JA = {
     "dat.broken": "{name} は不完全です。以前のリストをそのまま使います。",
     "dat.too_large": "{name} はリストとしては大きすぎるため、読み込みません。",
     "dat.unreadable": "{name} を読み込めません：{error}",
+    "dat.question": "{files} 個のファイルが未照合です。最大 {size} を読み込みます。コレクションは変更されません。",
+    "dat.question_one": "{files} 個のファイルが未照合です。最大 {size} を読み込みます。コレクションは変更されません。",
+    "dat.nothing_to_check": "すべてのファイルが照合済みです。",
+    "dat.unreachable": "現在アクセスできないため除外：{names}",
+    "dat.checked": "照合済み {good}、名前は一致・内容は相違 {known}、リストになし {unknown}、照合不可 {unchecked}。",
+    "dat.checked_bad": "不良として登録済み：{count}",
+    "dat.changed_since": "前回のスキャン後に変更されたため除外：{count}。再スキャンしてから照合してください。",
+    "dat.stopped": "停止しました。次回はここから続けます。",
+    "dat.few_matches": "{platform} はリストとほとんど一致しません。リストが違う可能性があります。",
 }
 
 LANGUAGES = {"en": _EN, "de": _DE, "it": _IT, "es": _ES, "fr": _FR, "ja": _JA}
