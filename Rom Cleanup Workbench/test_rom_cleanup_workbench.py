@@ -12092,11 +12092,18 @@ class TutorialStartWindowTests(OverviewWindowBase):
         practice = home.resolve() / "RCW-Tutorial"
         self.assertEqual(workbench_state.load_practice(window.settings_path), practice)
         self.assertEqual(window.config_file.path, practice / "tutorial_config.json")
-        self.assertEqual(Path(window.folder_panel.path.get()), practice)
-        self.assertIn("my_roms", window.status.get())
-        names = [window.folder_panel.tree.item(child, "text")
-                 for child in window.folder_panel.tree.get_children(window.folder_panel._key(practice))]
+        page = window.folder_panel
+        self.assertTrue(any("my_roms" in str(child.cget("text")) for child in page.inner.winfo_children()
+                            if child.winfo_class() == "TLabel"))  # what to choose first
+        page.choose("roms")
+        self.assertEqual(Path(page.choosing.path.get()), practice)
+        names = [page.choosing.tree.item(child, "text")
+                 for child in page.choosing.tree.get_children(page.choosing._key(practice))]
         self.assertEqual(names, ["handheld_roms", "my_roms", "old_roms", "scrape_roms"])
+        page.choosing.path.set(str(practice / "my_roms"))
+        page.choosing.choose()
+        page.create()
+        self.assertEqual(window.collection_root, practice / "my_roms")
 
     def test_another_folder_and_cancel(self):
         home = self.roms.parent / "home"
@@ -13497,13 +13504,15 @@ class GameRepositoryWindowTests(OverviewWindowBase):
     def test_a_roms_folder_without_repository_gets_one_next_to_it(self):
         window = self.make_window(self.roms)
         before = CollectionSnapshot(self.plain)
-        with mock.patch.object(window, "ask", side_effect=["create", (True, " Retro ")]) as ask:
-            window.open_folder(self.plain)
-        question, name = ask.call_args_list
-        self.assertIn("has no game repository yet", question.args[2])
-        self.assertIn(str(self.roms.parent / "Game-Repository"), question.args[2])
-        self.assertIn("Name of the game repository", name.args[2])
-        self.assertEqual(name.kwargs["text"], "plain")  # proposed from the roms folder
+        with mock.patch.object(window, "ask", side_effect=AssertionError("asked")):
+            window.open_folder(self.plain)  # one page instead of three questions (Merkliste 328)
+            page = window.folder_panel
+            self.assertEqual({name: value.get() for name, value in page.values.items()},
+                             {"roms": str(self.plain), "place": str(self.roms.parent / "Game-Repository"),
+                              "name": "plain"})  # proposed from the roms folder
+            page.values["name"].set(" Retro ")
+            page.create()
+        self.assertIsNone(window.folder_panel)
         description = json.loads((self.roms.parent / "Game-Repository" / "Database" / "repository.json")
                                  .read_text(encoding="utf-8"))
         self.assertEqual(description["name"], "Retro")
@@ -13512,23 +13521,118 @@ class GameRepositoryWindowTests(OverviewWindowBase):
         self.assertIn("Game repository created", window.status.get())
         assert_collection_unchanged(self, before)
 
-    def test_cancel_creates_nothing_and_elsewhere_lets_choose(self):
+    def test_cancel_creates_nothing_and_another_place_can_be_chosen(self):
         window = self.make_window(self.roms)
-        with mock.patch.object(window, "ask", return_value=None):
-            window.open_folder(self.plain)
+        window.open_folder(self.plain)
+        window.folder_panel.close()
+        self.assertIsNone(window.folder_panel)
         self.assertFalse((self.roms.parent / "Game-Repository").exists())
         self.assertIsNone(window.overview_panel)
-        with mock.patch.object(window, "ask", side_effect=["create", (False, "x")]):
-            window.open_folder(self.plain)  # no name: nothing either
+        window.open_folder(self.plain)
+        page = window.folder_panel
+        page.values["name"].set(" ")
+        page.create()  # no name: nothing either
+        self.assertIs(window.folder_panel, page)
+        self.assertTrue(page.create_button.instate(["disabled"]))
         self.assertFalse((self.roms.parent / "Game-Repository").exists())
-        with mock.patch.object(window, "ask", side_effect=["elsewhere", (True, "Mine")]):
-            window.open_folder(self.plain)
-        self.assertIsNotNone(window.folder_panel)
-        self.assertIn("Choose the folder for the game repository", window.status.get())
+        page.values["name"].set("Mine")
         (self.roms.parent / "mine").mkdir()
-        window.folder_chosen(self.roms.parent / "mine")
+        page.choose("place")
+        self.assertIn("folder for the game repository", page.choosing.title)
+        page.choosing.path.set(str(self.roms.parent / "mine"))
+        page.choosing.choose()
+        self.assertIsNone(page.choosing)
+        self.assertEqual(page.values["name"].get(), "Mine")  # what was typed stays
+        page.create()
         self.assertTrue((self.roms.parent / "mine" / "Database" / "repository.json").is_file())
         self.assertEqual(window.collection_root, self.plain)
+
+    def test_the_first_start_shows_the_page_and_escape_leaves_its_folder_choice_first(self):
+        import rom_cleanup_workbench_window as window_module
+
+        window = self.make_window(None)
+        window.choose_directory()
+        page = window.folder_panel
+        self.assertIsInstance(page, window_module.SetupPanel)
+        self.assertTrue(page.create_button.instate(["disabled"]))
+        page.choose("roms")
+        self.assertEqual(page.choosing.title, "Choose the folder with your ROMs")
+        window._on_escape()
+        self.assertIs(window.folder_panel, page)
+        self.assertIsNone(page.choosing)
+        page.choose("roms")
+        page.choosing.path.set(str(self.plain))
+        page.choosing.choose()
+        self.assertEqual(page.values["place"].get(), str(self.roms.parent / "Game-Repository"))
+        self.assertEqual(page.checked["roms"].state, "good")
+        page.values["place"].set(str(self.plain / "in it"))
+        page.values["name"].set("Mine")  # typed right after the folder: that is looked at all the same
+        self.assertIsNotNone(page._job)
+        window._on_escape()
+        self.assertIsNone(window.folder_panel)
+
+    def test_an_existing_repository_opens_from_the_page(self):
+        window = self.make_window(None)
+        window.show_setup()
+        page = window.folder_panel
+        page.choose_existing()
+        page.choosing.path.set(str(self.plain))
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+            page.choosing.choose()
+        self.assertIn("is not a game repository", info.call_args.args[1])
+        self.assertIsNotNone(page.choosing)  # still there to choose another
+        page.choosing.path.set(str(self.roms.parent))
+        page.choosing.choose()
+        self.assertEqual(window.collection_root, self.roms)
+        self.assertIsNone(window.folder_panel)
+        window.show_setup(self.roms)
+        page = window.folder_panel
+        self.assertEqual(page.checked["roms"].state, "known")
+        page.open_known("roms")
+        self.assertIsNotNone(window.overview_panel)
+        self.assertIsNone(window.folder_panel)
+
+    def test_a_failure_while_creating_keeps_the_page(self):
+        window = self.make_window(None)
+        window.show_setup(self.plain)
+        page = window.folder_panel
+        with mock.patch("workbench_db.create_repository", side_effect=OSError("full")), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showerror") as error:
+            page.create()
+        self.assertEqual(error.call_args.args[1], "full")
+        self.assertIs(window.folder_panel, page)
+        self.assertEqual(page.values["roms"].get(), str(self.plain))
+
+    def test_what_the_page_says_about_the_folders(self):
+        import workbench_setup as setup
+
+        def roms(folder):
+            return setup.check_roms(str(folder)).state
+
+        def place(folder):
+            return setup.check_place(str(folder), self.plain).state
+
+        home = self.roms.parent
+        (home / "empty").mkdir()
+        (home / "photos" / "holiday").mkdir(parents=True)
+        self.assertEqual(setup.check_roms("  ").state, "empty")
+        self.assertEqual(roms(self.plain), "good")
+        self.assertEqual(setup.check_roms(f'"{self.plain}"').folder, self.plain)  # a copied path with quotes
+        self.assertEqual(roms(home / "nothing"), "bad")
+        self.assertEqual(roms(home / "empty"), "bad")
+        self.assertEqual(roms(self.plain / "gb"), "bad")  # a platform folder
+        self.assertIn(str(self.plain), setup.check_roms(str(self.plain / "gb")).text)
+        self.assertEqual(roms(home / "photos"), "note")  # possible, but no folder is named like a platform
+        self.assertEqual(setup.check_roms(str(home)).repository, home)  # itself a game repository
+        self.assertFalse(setup.check_roms(str(home)).possible)
+        self.assertEqual(setup.check_roms(str(self.roms)).repository, home)
+        self.assertEqual(place(home / "new"), "good")
+        self.assertFalse((home / "new").exists())
+        self.assertEqual(place(home / "empty"), "good")
+        self.assertEqual(place(home / "photos"), "note")  # not empty
+        self.assertEqual(place(self.plain / "Repo"), "bad")
+        self.assertEqual(place(home), "bad")  # another collection's
+        self.assertEqual(setup.check_place("relative", None).state, "bad")
 
     def test_an_old_database_is_taken_over_with_a_note(self):
         old = self.plain / ".rom_cleanup_workbench"
@@ -13539,9 +13643,9 @@ class GameRepositoryWindowTests(OverviewWindowBase):
         workbench_db.scan_all(self.roms)
         shutil.copyfile(self.repository.database / "rom_cleanup_workbench.sqlite", old / "rom_cleanup_workbench.sqlite")
         window = self.make_window(self.roms)
-        with mock.patch.object(window, "ask", side_effect=["create", (True, "Plain")]), \
-                mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
+        with mock.patch("rom_cleanup_workbench_window.messagebox.showinfo") as info:
             window.open_folder(self.plain)
+            window.folder_panel.create()
         self.assertIn("was copied into", info.call_args.args[1])
         self.assertIn("may be deleted", info.call_args.args[1])
         self.assertTrue(old.is_dir())
@@ -13842,6 +13946,75 @@ class RepositorySwitchTests(OverviewWindowBase):
         self.assertIn("Esc, then f", window.status.get())
 
 
+class SetupTerminalTests(OverviewTerminalBase):
+    """The first page in the terminal version (Merkliste 328)."""
+
+    def plain(self):
+        folder = self.roms.parent / "plain"
+        (folder / "gb").mkdir(parents=True)
+        (folder / "gb" / "Clear (USA).gb").write_bytes(b"c")
+        return folder
+
+    async def test_the_first_start_shows_the_page_and_creates(self):
+        plain = self.plain()
+        app = self.app(None)
+        async with app.run_test(size=(110, 40)) as pilot:
+            await self.settle(app, pilot)
+            page = app.screen
+            self.assertIsInstance(page, self.tui.SetupScreen)
+            self.assertTrue(page.query_one("#setup-create").disabled)
+            page.choose("roms")
+            await self.settle(app, pilot)
+            self.assertEqual(app.screen.title_text, "Choose the folder with your ROMs")
+            app.screen.dismiss(plain)
+            await self.settle(app, pilot)
+            self.assertIs(app.screen, page)
+            self.assertEqual(page.query_one("#setup-place").value, str(self.roms.parent / "Game-Repository"))
+            self.assertEqual(page.query_one("#setup-name").value, "plain")
+            self.assertEqual(app.focused.id, "setup-name")
+            page.query_one("#setup-name").value = "Retro"
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            self.assertEqual(app.collection_root, plain)
+        data = json.loads((self.roms.parent / "Game-Repository" / "Database" / "repository.json")
+                          .read_text(encoding="utf-8"))
+        self.assertEqual(data["name"], "Retro")
+
+    async def test_an_existing_repository_opens_and_a_wrong_folder_is_told(self):
+        plain = self.plain()
+        app = self.app(None)
+        async with app.run_test(size=(110, 40)) as pilot:
+            await self.settle(app, pilot)
+            page = app.screen
+            page.query_one("#setup-roms").value = str(plain / "gb")
+            page.check()
+            await pilot.pause()
+            self.assertIn(str(plain), str(page.query_one("#setup-note-roms").render()))
+            self.assertTrue(page.query_one("#setup-create").disabled)
+            page.choose_existing()
+            await self.settle(app, pilot)
+            app.screen.dismiss(self.roms.parent)
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            self.assertEqual(app.collection_root, self.roms)
+
+    async def test_a_failure_shows_the_page_again_as_it_was(self):
+        plain = self.plain()
+        app = self.app(None)
+        async with app.run_test(size=(110, 40)) as pilot:
+            await self.settle(app, pilot)
+            with mock.patch("workbench_db.create_repository", side_effect=OSError("full")):
+                app.screen.dismiss(("create", plain, self.roms.parent / "mine", "Mine"))
+                await self.settle(app, pilot)
+                self.assertEqual(app.screen.message, "full")
+                await pilot.press("enter")
+                await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.SetupScreen)
+            self.assertEqual([app.screen.query_one(f"#setup-{name}").value for name in ("roms", "place", "name")],
+                             [str(plain), str(self.roms.parent / "mine"), "Mine"])
+
+
 class GameRepositoryTerminalTests(OverviewTerminalBase):
     """Step 1 in the terminal version: the same question for a roms folder without a game repository."""
 
@@ -13856,12 +14029,11 @@ class GameRepositoryTerminalTests(OverviewTerminalBase):
         app = self.app(plain)
         async with app.run_test(size=(160, 40)) as pilot:
             await self.settle(app, pilot)
-            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
-            app.screen.dismiss("create")
-            await self.settle(app, pilot)
-            self.assertIsInstance(app.screen, self.tui.NameScreen)  # then the name, proposed from the folder
-            self.assertEqual(app.screen.query_one("#question-input").value, "plain")
-            app.screen.dismiss("Retro")
+            self.assertIsInstance(app.screen, self.tui.SetupScreen)  # one page, the folder filled in (328)
+            self.assertEqual(app.screen.query_one("#setup-roms").value, str(plain))
+            self.assertEqual(app.screen.query_one("#setup-name").value, "plain")
+            app.screen.query_one("#setup-name").value = "Retro"
+            app.screen.create()
             await self.settle(app, pilot)
             self.assertEqual(app.collection_root, plain)
             self.assertTrue(app.overview_open())
@@ -22979,9 +23151,12 @@ class TestRoundWindowTests(OverviewWindowBase):
         self.assertEqual([key for key, _value in asked.call_args.args[3]],
                          ["repository.open", "repository.another", "settings.cancel"])
         opened.assert_called_once_with(repository.folder)
-        with mock.patch.object(window, "ask", side_effect=["another", None]) as asked:
+        with mock.patch.object(window, "ask", return_value="another"):
             window.offer_repository(roms)
-        self.assertEqual(asked.call_args.args[3][0][0], "repository.create")
+        page = window.folder_panel
+        self.assertEqual(page.values["roms"].get(), str(roms))
+        self.assertEqual(page.checked["roms"].repository, repository.folder)
+        self.assertTrue(page.ready())  # another one may be created all the same
 
     def test_the_export_without_a_device_opens_the_form_of_the_first(self):  # 217
         self.fill()

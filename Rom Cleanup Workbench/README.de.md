@@ -56,7 +56,7 @@ Unter Windows das neue Setup ausführen, unter Linux die neue Datei einmal start
 
 Am besten lernst du das Programm mit dem **Tutorial** kennen: Der Startmenü-Eintrag `Rom Cleanup Workbench - Tutorial` (unter Linux `--tutorial`) legt Übungssammlungen mit erfundenen Spielen an. Danach mit deinen eigenen Spielen:
 
-1. **Öffnen:** Wähle den Ordner mit deinen Plattform-Ordnern (`nes`, `snes`, `psx` …). Daneben legt das Programm ein *Game-Repository* an; dort landet alles, was es schreibt.
+1. **Öffnen:** Wähle den Ordner mit deinen Plattform-Ordnern (`nes`, `snes`, `psx` …). Auf derselben Seite bestimmst du, wohin das *Game-Repository* kommt; dort landet alles, was das Programm schreibt.
 2. **Weitere Sammlungen einbinden:** mit `Weitere Sammlungen einbinden...`, zum Beispiel die Karte eines Geräts.
 3. **Scannen:** mit `Scannen ▾` → `Alle`. Das erste Mal dauert am längsten, danach liest das Programm nur Neues und Geändertes.
 4. **Prüfen:** Mit `Enter` öffnest du eine Plattform und siehst, was verworfen wird. `k` behält ein Spiel, `x` verwirft es.

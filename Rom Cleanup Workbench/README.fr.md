@@ -56,7 +56,7 @@ Sous Windows, exécutez le nouveau setup ; sous Linux, lancez une fois le nouve
 
 Le meilleur moyen de découvrir le programme est le **tutoriel** : l'entrée `Rom Cleanup Workbench - Tutoriel` du menu Démarrer (sous Linux `--tutorial`) crée des collections d'exercice avec des jeux inventés. Ensuite, avec vos propres jeux :
 
-1. **Ouvrir :** Choisissez le dossier qui contient vos dossiers de plateformes (`nes`, `snes`, `psx` …). À côté, le programme crée un *dépôt de jeux* ; tout ce qu'il écrit va là.
+1. **Ouvrir :** Choisissez le dossier qui contient vos dossiers de plateformes (`nes`, `snes`, `psx` …). Sur la même page, vous décidez où va le *dépôt de jeux* ; tout ce que le programme écrit va là.
 2. **Inclure d'autres collections :** avec `Inclure d'autres collections...`, par exemple la carte d'un appareil.
 3. **Analyser :** avec `Analyser ▾` → `Toutes`. La première fois est la plus longue ; ensuite, le programme ne lit que ce qui est nouveau ou modifié.
 4. **Vérifier :** `Enter` ouvre une plateforme et montre ce qui est écarté. `k` garde un jeu, `x` l'écarte.

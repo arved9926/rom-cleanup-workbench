@@ -30,7 +30,7 @@ a = Analysis(
     # loaded only when needed (import inside a function): named, so that the program has them;
     # Textual and Rich load their widgets and tables by name, so all of their modules come along
     hiddenimports=access_module + [
-        "rom_cleanup_workbench_window", "rom_cleanup_workbench_tui", "workbench_db", "workbench_dat", "workbench_view",
+        "rom_cleanup_workbench_window", "rom_cleanup_workbench_tui", "workbench_db", "workbench_dat", "workbench_setup", "workbench_view",
         "workbench_golden", "workbench_menu", "workbench_export", "workbench_profiles", "workbench_gamelist", "workbench_gameview", "workbench_genres",
         "workbench_platforms", "workbench_enrich", "workbench_distribute", "workbench_extension_table",
         "workbench_extensions", "workbench_keys", "workbench_names", "workbench_names_texts", "workbench_numbers", "workbench_picture", "workbench_ports", "workbench_regions", "workbench_scrape", "workbench_scrape_run", "workbench_screenscraper", "workbench_lock", "workbench_state", "workbench_font", "workbench_way", "workbench_tooltip", "workbench_games_page", "workbench_devices", "workbench_cards", "workbench_version", "workbench_filter", "workbench_search", "translations", "make_tutorial_collection",

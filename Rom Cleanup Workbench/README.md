@@ -56,7 +56,7 @@ On Windows run the new setup, on Linux start the new file once: the menu entry f
 
 The best way to get to know the program is the **tutorial**: the start menu entry `Rom Cleanup Workbench - Tutorial` (on Linux `--tutorial`) creates practice collections with made-up games. Then with your own games:
 
-1. **Open:** Choose the folder with your platform folders (`nes`, `snes`, `psx` …). Beside it the program creates a *game repository*; everything it writes goes there.
+1. **Open:** Choose the folder with your platform folders (`nes`, `snes`, `psx` …). On the same page you decide where the *game repository* goes; it holds everything the program writes.
 2. **Include further collections:** with `Include more collections...`, for example the card of a device.
 3. **Scan:** with `Scan ▾` → `All`. The first time takes longest; after that the program reads only what is new or has changed.
 4. **Check:** `Enter` opens a platform and shows what is discarded. `k` keeps a game, `x` discards it.

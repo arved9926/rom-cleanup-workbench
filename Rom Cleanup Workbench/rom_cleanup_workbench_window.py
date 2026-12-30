@@ -164,7 +164,9 @@ class FolderPanel:
 
     _PLACEHOLDER = "…"
 
-    def __init__(self, window: "ReviewWindow", start: Path | None, on_chosen=None, on_close=None, files=()):
+    def __init__(self, window: "ReviewWindow", start: Path | None, on_chosen=None, on_close=None, files=(),
+                 title: str | None = None, hint: str | None = None):
+        """title and hint say which folder is meant (Merkliste 328)."""
         self.window = window
         self.files = files  # suffixes: a file with one of them is chosen, no folder
         # A form's own choice (Merkliste 112) hands the folder to on_chosen and closes with on_close; without them
@@ -176,7 +178,7 @@ class FolderPanel:
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
         ttk.Button(heading, text=tr("settings.cancel"), command=self.close).pack(side="right")
-        self.title = tr("dat.choose_title" if files else "window.choose_folder")
+        self.title = title or tr("dat.choose_title" if files else "window.choose_folder")
         ttk.Button(heading, text=tr("dat.choose_file" if files else "folder.select"),
                    command=self.choose).pack(side="right", padx=8)
         if not files:
@@ -198,7 +200,8 @@ class FolderPanel:
         self.tree.bind("<<TreeviewSelect>>", lambda _event: self._show_selection())
         self.tree.bind("<Return>", lambda _event: self.choose())
         self.tree.bind("<Double-Button-1>", self._choose_clicked)
-        hint = ttk.Label(frame, text=tr("dat.choose_hint" if files else "folder.hint"))
+        about = hint + "\n" if hint else ""
+        hint = ttk.Label(frame, text=about + tr("dat.choose_hint" if files else "folder.hint"), justify="left")
         hint.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 8))  # above the list, where one begins
         hint.bind("<Configure>", lambda event: hint.configure(wraplength=max(event.width, 1)))
 
@@ -330,9 +333,227 @@ class FolderPanel:
             self.reveal(folder)
             self.tree.focus_set()
 
+    def focus(self) -> None:
+        self.tree.focus_set()
+
     def close(self) -> str:
         if self.on_close is not None:
             self.on_close()
+        else:
+            self.window.close_folder_panel()
+        return "break"
+
+
+class SetupPanel:
+    """The first page (Merkliste 328): the collection, the place of its game repository and its name, all on one
+    page and each with an explanation. What it says about the folders comes from workbench_setup."""
+
+    _WAIT = 400  # milliseconds after the last typed letter, before the folder is looked at
+
+    def __init__(self, window: "ReviewWindow", roms: Path | None = None, start: Path | None = None,
+                 note: str = ""):
+        """start: where the choice of the collection begins (the tutorial's folder); note: a line of the tutorial."""
+        import workbench_setup
+
+        self.window, self.setup = window, workbench_setup
+        self.start = start
+        self.choosing = None  # the folder choice in place of this page
+        self._job = None
+        self._proposed = ("", "")  # the place and the name filled in; what the user typed stays
+        self._proposed_for = None  # the collection they belong to
+        self.checked = {"roms": workbench_setup.Checked(workbench_setup.EMPTY),
+                        "place": workbench_setup.Checked(workbench_setup.EMPTY)}
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        heading = ttk.Frame(frame)
+        heading.pack(fill="x", pady=(0, 8))
+        ttk.Button(heading, text=tr("settings.cancel"), command=self.close).pack(side="right")
+        self.existing_button = ttk.Button(heading, text=tr("setup.existing"), command=self.choose_existing)
+        self.existing_button.pack(side="right", padx=8)
+        ttk.Label(heading, text=tr("setup.title"), font=window.bold_font).pack(side="left")
+        bottom = ttk.Frame(frame)
+        bottom.pack(side="bottom", fill="x", pady=(8, 0))
+        self.create_button = ttk.Button(bottom, text=tr("setup.create"), command=self.create)
+        self.create_button.pack(side="left", anchor="n")
+        self.next = ttk.Label(bottom, justify="left", foreground=_LOCKED_TEXT)
+        self.next.pack(side="left", fill="x", expand=True, padx=(16, 0))
+        self._wrap(self.next)
+        area = _ScrollArea(frame)
+        area.pack(fill="both", expand=True)
+        inner = self.inner = area.inner
+        inner.columnconfigure(0, weight=1)
+        self._row = 0
+        self._text(tr("setup.intro"), pady=(0, 16))
+        if note:
+            self._text(note, pady=(0, 16), foreground=_CHANGED_TEXT)
+        self.values, self.entries, self.notes, self.open_buttons = {}, {}, {}, {}
+        for name in ("roms", "place", "name"):
+            self._field(name)
+        area.watch()
+        if roms is not None:
+            self.values["roms"].set(str(roms))
+        self.check()
+
+    def _wrap(self, label) -> None:
+        label.bind("<Configure>", lambda event: label.configure(wraplength=max(event.width, 200)))
+
+    def _text(self, text: str, pady=(0, 0), **options):
+        label = ttk.Label(self.inner, text=text, justify="left", **options)
+        label.grid(row=self._row, column=0, columnspan=2, sticky="ew", pady=pady)
+        self._wrap(label)
+        self._row += 1
+        return label
+
+    def _field(self, name: str) -> None:
+        self._text(tr(f"setup.{name}"), font=self.window.bold_font)
+        self._text(tr(f"setup.{name}_about"), pady=(2, 6), foreground=_LOCKED_TEXT)
+        value = self.values[name] = tk.StringVar(self.frame)
+        entry = self.entries[name] = ttk.Entry(self.inner, textvariable=value)
+        # Without the window's bindtag: an x typed here is a letter, not a key of the list.
+        entry.bindtags((str(entry), entry.winfo_class(), "all"))
+        entry.bind("<Escape>", lambda _event: self.close())
+        entry.bind("<Return>", lambda _event: self.create())
+        entry.bind("<KP_Enter>", lambda _event: self.create())
+        self.window.bind_zoom(entry)
+        entry.grid(row=self._row, column=0, sticky="ew")
+        if name != "name":
+            ttk.Button(self.inner, text=tr("setup.choose"), command=lambda: self.choose(name)).grid(
+                row=self._row, column=1, padx=(8, 0))
+            self._row += 1
+            note = self.notes[name] = self._text("", pady=(4, 0))
+            button = self.open_buttons[name] = ttk.Button(self.inner, text=tr("setup.open_this"),
+                                                          command=lambda: self.open_known(name))
+            button.grid(row=self._row, column=0, sticky="w", pady=(4, 0))
+            button.grid_remove()
+            note.grid_configure(pady=(4, 0))
+        self._row += 1
+        self._text("", pady=(0, 0))  # a line of air
+        value.trace_add("write", lambda *_event: self._typed(name))
+
+    def _typed(self, name: str) -> None:
+        """The folders are looked at a moment after the last letter: they may lie on a slow drive."""
+        if name == "name":
+            self._refresh()
+            return
+        if self._job is not None:
+            self.frame.after_cancel(self._job)
+        self._job = self.frame.after(self._WAIT, self.check)
+
+    def _folder(self, name: str) -> str:
+        return self.values[name].get().strip().strip('"').strip()
+
+    def check(self) -> None:
+        """Looks at both folders; a usable collection fills in the place and the name, unless they were typed."""
+        if self._job is not None:
+            self.frame.after_cancel(self._job)
+        self._job = None
+        roms = self.checked["roms"] = self.setup.check_roms(self._folder("roms"), self.window.settings_path)
+        if roms.possible:
+            place, name = self.setup.proposal(roms.folder)
+            if roms.folder != self._proposed_for:  # only for another collection: an emptied field stays empty
+                for field, text, before in (("place", str(place), self._proposed[0]),
+                                            ("name", name, self._proposed[1])):
+                    if self.values[field].get().strip() in ("", before):
+                        self.values[field].set(text)
+                self._proposed, self._proposed_for = (str(place), name), roms.folder
+            if self._job is not None:  # set by the fields just filled in
+                self.frame.after_cancel(self._job)
+                self._job = None
+        self.checked["place"] = self.setup.check_place(self._folder("place"), roms.folder if roms.possible else None)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        colors = {self.setup.GOOD: _KEEP_TEXT, self.setup.NOTE: _CHANGED_TEXT, self.setup.KNOWN: _CHANGED_TEXT,
+                  self.setup.BAD: _MARKED_TEXT}
+        for name, note in self.notes.items():
+            checked = self.checked[name]
+            note.configure(text=checked.text, foreground=colors.get(checked.state, _LINE_COLOR))
+            button = self.open_buttons[name]
+            button.grid() if checked.repository is not None else button.grid_remove()
+        ready = self.ready()
+        self.create_button.state(["!disabled"] if ready else ["disabled"])
+        self.next.configure(text=tr("setup.after" if ready else "setup.missing"))
+
+    def ready(self) -> bool:
+        return all(checked.possible for checked in self.checked.values()) and bool(self.values["name"].get().strip())
+
+    def focus(self) -> None:
+        if self.choosing is not None:
+            self.choosing.focus()
+            return
+        name = next((name for name in ("roms", "place") if not self.checked[name].possible), "name")
+        self.entries[name].focus_set()
+        self.entries[name].icursor("end")
+
+    def _choose(self, start: Path | None, kind: str, chosen) -> None:
+        """The folder choice in place of this page; its title says which folder is meant."""
+        def back() -> None:
+            panel.frame.destroy()
+            self.choosing = None
+            self.frame.pack(fill="both", expand=True)
+            self.window.status.set(tr("setup.status"))
+            self.focus()
+
+        def taken(folder: Path) -> None:
+            if chosen(folder) is not False:
+                back()
+
+        self.frame.pack_forget()
+        panel = self.choosing = FolderPanel(self.window, start, on_chosen=taken, on_close=back,
+                                            title=tr(f"setup.choose_{kind}"), hint=tr(f"setup.{kind}_hint"))
+        panel.frame.pack(fill="both", expand=True)
+        self.window.status.set(tr(f"setup.choose_{kind}"))
+        panel.focus()
+
+    def _start(self, name: str) -> Path | None:
+        """The typed folder or the nearest one of it that exists."""
+        text = self._folder(name)
+        folder = Path(text) if text else None
+        while folder is not None and not folder.is_dir():
+            folder = folder.parent if folder.parent != folder else None
+        return folder
+
+    def choose(self, name: str) -> None:
+        def chosen(folder: Path) -> None:
+            self.values[name].set(str(folder))
+            self.check()
+
+        self._choose(self._start(name) or (self._start("roms") if name == "place" else self.start), name, chosen)
+
+    def choose_existing(self) -> None:
+        def chosen(folder: Path) -> bool:
+            if not self.setup.is_openable(folder):
+                messagebox.showinfo(tr("setup.choose_existing"), tr("setup.no_repository", folder=folder),
+                                    parent=self.window.root)
+                return False
+            self.choosing.frame.destroy()
+            self._open(folder)
+            return False
+
+        self._choose(self._start("place"), "existing", chosen)
+
+    def open_known(self, name: str) -> None:
+        repository = self.checked[name].repository
+        if repository is not None:
+            self._open(repository)
+
+    def _open(self, folder: Path) -> None:
+        self.window.close_folder_panel(overview=False)
+        self.window.open_folder(folder)
+
+    def create(self) -> str:
+        self.check()  # as the folders are now
+        if not self.ready():
+            self.focus()
+            return "break"
+        roms, place, name = self.checked["roms"].folder, self.checked["place"].folder, self.values["name"].get()
+        if self.window.create_repository(place, roms, name.strip()):
+            return "break"
+        self.check()  # it did not work: the page stays, with everything typed
+        return "break"
+
+    def close(self) -> str:
+        if self.choosing is not None:
+            self.choosing.close()
         else:
             self.window.close_folder_panel()
         return "break"
@@ -4726,7 +4947,6 @@ class ReviewWindow:
         self._merge_source = None  # j in the overview: the platform to merge, until j on the target
         self._case_hints: set[Path] = set()  # roms folders whose hint on case twins was shown in this run
         self._choosing_source = False  # Collections... > Add: the folder choice picks the collection to include
-        self._choosing_repository = None  # a roms folder without one: the folder choice picks its game repository
         self._wait_note = None  # the yellow line of _overview_key_waits
         self._busy = None  # "reading" or "writing" while merge, enrich or F12 for all work in the background
         self._waiting = False  # _wait_for: a short job runs in a thread, the window only redraws meanwhile
@@ -5003,9 +5223,21 @@ class ReviewWindow:
             self.close_overview()
         elif self._list_locked() or not self._may_discard_changes(tr("window.discard_folder")):
             return
+        if self.config_loader is not None:
+            self.show_setup()
+            return
         panel = self.folder_panel = FolderPanel(self, self.directory or self.practice)
         self._show_panel(panel.frame)
         panel.tree.focus_set()
+
+    def show_setup(self, roms: Path | None = None, note: str = "") -> None:
+        """The page that sets up a game repository, or opens an existing one (Merkliste 328)."""
+        if self.folder_panel is not None:
+            self.close_folder_panel(overview=False)
+        panel = self.folder_panel = SetupPanel(self, roms, self.practice, note)
+        self._show_panel(panel.frame)
+        self.status.set(tr("setup.status"))
+        panel.focus()
 
     def ask_practice_place(self) -> None:
         """The first start of the tutorial: where to put the practice collection (Merkliste 159)."""
@@ -5052,18 +5284,15 @@ class ReviewWindow:
         self.begin_practice()
 
     def begin_practice(self) -> None:
-        """Lesson 1: no game repository yet, so the folder choice opens in the practice folder."""
+        """Lesson 1: no game repository yet, so the first page opens; its choice begins in the practice folder."""
         if self.config_file is not None:
             self.config_file.follow(self.practice)
-        self._show_folder_panel(self.practice)
-        self.status.set(tr("tutorial.begin", folder=self.practice))
+        self.show_setup(note=tr("tutorial.begin", folder=self.practice))
 
     def folder_chosen(self, folder: Path) -> None:
-        source, repository_for = self._choosing_source, self._choosing_repository
+        source = self._choosing_source
         self.close_folder_panel()
-        if repository_for is not None:
-            self.create_repository(folder, repository_for, getattr(self, "_repository_name", None))
-        elif source:
+        if source:
             self.add_source(folder)
         else:
             self.open_folder(folder)
@@ -5126,9 +5355,7 @@ class ReviewWindow:
 
     def offer_repository(self, roms: Path) -> None:
         """A roms folder without a game repository next to it: open the one known elsewhere (Merkliste 214), else
-        create one next to it, choose where, or nothing."""
-        from workbench_db import proposed_name, proposed_repository
-
+        the page that sets one up, with this folder filled in."""
         known = known_repository_of(self.settings_path, roms)
         if known is not None:
             answer = self.ask("question", tr("repository.title"),
@@ -5141,42 +5368,25 @@ class ReviewWindow:
             if answer != "another":
                 self.status.set(tr("window.choose_folder_status"))
                 return
-        proposed = proposed_repository(roms)
-        answer = self.ask("question", tr("repository.title"), tr("repository.question", roms=roms, folder=proposed),
-                          (("repository.create", "create"), ("repository.elsewhere", "elsewhere"),
-                           ("settings.cancel", None)), "create")
-        if answer in ("create", "elsewhere"):
-            ok, name = self.ask("question", tr("repository.title"), tr("repository.name_prompt"),
-                                (("dialog.ok", True), ("settings.cancel", False)), True, text=proposed_name(roms))
-            if not ok or not (name or "").strip():
-                self.status.set(tr("window.choose_folder_status"))
-                return
-            self._repository_name = name.strip()
-        if answer == "create":
-            self.create_repository(proposed, roms, self._repository_name)
-        elif answer == "elsewhere":
-            self._choosing_repository = roms
-            panel = self.folder_panel = FolderPanel(self, roms.parent)
-            self._show_panel(panel.frame)
-            self.status.set(tr("repository.choose", roms=roms))
-            panel.tree.focus_set()
-        else:
-            self.status.set(tr("window.choose_folder_status"))
+        self.show_setup(roms)
 
-    def create_repository(self, folder: Path, roms: Path, name: str | None = None) -> None:
-        """Creates the game repository (a 0.24 database is copied, with a note) and opens its overview."""
+    def create_repository(self, folder: Path, roms: Path, name: str | None = None) -> bool:
+        """Creates the game repository (a 0.24 database is copied, with a note) and opens its overview; False if
+        that failed: the page with what was typed stays."""
         from workbench_db import DATABASE_FOLDER, create_repository
 
         try:
             repository, taken_over = create_repository(folder, roms, name)
         except (OSError, ValueError) as error:
             messagebox.showerror(tr("repository.title"), str(error), parent=self.root)
-            return
+            return False
+        self.close_folder_panel(overview=False)
         if taken_over:
             messagebox.showinfo(tr("repository.title"), tr("repository.taken_over", database=repository.database,
                                                            old=roms / DATABASE_FOLDER), parent=self.root)
         self.open_folder(repository.folder)
         self.status.set(tr("repository.created", folder=repository.folder))
+        return True
 
     # The overview -----------------------------------------------------------------------------
 
@@ -5350,15 +5560,15 @@ class ReviewWindow:
         self.directory = folder_path(self.collection_root, folder)
         self.start_analysis(rescan=rescan, full=full)
 
-    def close_folder_panel(self) -> None:
+    def close_folder_panel(self, overview: bool = True) -> None:
+        """overview: back to it where it was open before; not where another repository opens next."""
         if self.folder_panel is None:
             return
         self.folder_panel.frame.destroy()
         self.folder_panel = None
         self._choosing_source = False
-        self._choosing_repository = None
         self._hide_panel()
-        if self.review is None and self._analysis is None and self.collection_root is not None:
+        if overview and self.review is None and self._analysis is None and self.collection_root is not None:
             self.show_overview()  # Cancel from the overview goes back to it
 
     def _show_panel(self, frame) -> None:
@@ -8771,7 +8981,7 @@ class ReviewWindow:
         if self.dat_panel is not None:
             self.dat_panel.tree.focus_set()
         elif self.folder_panel is not None:
-            self.folder_panel.tree.focus_set()
+            self.folder_panel.focus()
         elif self.settings_panel is not None:
             self.settings_panel.frame.focus_set()
         else:
@@ -8807,7 +9017,7 @@ class ReviewWindow:
         elif self.golden_panel is not None:
             self.close_golden()
         elif self.folder_panel is not None:
-            self.close_folder_panel()
+            self.folder_panel.close()
         elif self.settings_panel is not None:
             self.close_settings()
         elif self.collection_root is not None and self.overview_panel is None:
