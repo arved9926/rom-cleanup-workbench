@@ -77,6 +77,7 @@ Am besten lernst du das Programm mit dem **Tutorial** kennen: Der Startmenü-Ein
 - Es wählt nach Region, Sprache und Versionsnummer. Die Priorität legst du fest, voreingestellt ist USA > Europa > ohne Region > Japan > Beta. Version 2.1 eines Spiels gewinnt gegen Version 1.0.
 - Auf Wunsch verwirft es auch Dateien mit bestimmten Wörtern im Namen, etwa `Hack`, `Chinese` oder `Proto`, und damit manchmal ein ganzes Spiel.
 - Was zusammengehört, bleibt zusammen: mehrere Discs eines Spiels oder `.cue` und `.bin`.
+- Mit den Listen von No-Intro, die du selbst holst, prüft es Modulspiele und zieht bei gleich guten Dateien die geprüfte vor.
 
 ### Golden Copy
 

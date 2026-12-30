@@ -10477,7 +10477,7 @@ class GenreIdTests(unittest.TestCase):
     def test_the_game_view_names_the_genre(self):
         import workbench_view
 
-        entry = mock.Mock()
+        entry = mock.Mock(checked=None)
         entry.path = Path("10yard.zip")
         result = mock.Mock(keep=[entry], marked=[], title="10yard")
         info = {"10yard.zip": {"kind": "game", "name": "10-Yard Fight", "extra": [["genreid", "1538", {}]],
