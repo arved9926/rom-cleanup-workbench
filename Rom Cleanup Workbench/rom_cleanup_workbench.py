@@ -649,8 +649,11 @@ class Entry:
     zip_read: bool = False  # True once the ZIP contents (or its error) are known
     # The precedence of its collection on a tie: 0 the own one, then the included ones in their order (Merkliste 50).
     precedence: int = 0
-    # What the lists of known games say (workbench_dat.Verdict); None: no list, or no game file. Only shown.
+    # What the lists of known games say (workbench_dat.Verdict); None: no list, or no game file. Only shown;
+    # the rules go by listed.
     checked: object = field(default=None, compare=False)
+    # What of it the rules use (decide_parts): "good", "bad" or "other"; None: the lists say nothing about it.
+    listed: str | None = None
 
     def content_size(self) -> int | None:
         """Size of the content: For a ZIP the unpacked size, so that packing counts for nothing.
@@ -704,6 +707,7 @@ class GroupResult:
     keep: list[Entry]
     marked: list[Entry]
     problems: list[str] = field(default_factory=list)
+    by_list: bool = False  # the lists of known games had a say, so without them another file might stay
     # The files as the rules placed them, noted at the first k or x, so that taking it back restores the place.
     ruled: list[Entry] | None = field(default=None, repr=False, compare=False)
 
@@ -841,7 +845,10 @@ _CHANGED_COPY_RE = re.compile(r"\[(?:[hopft]\d*|T[-+])[^\]]*\]")
 
 
 def _is_bad_copy(entry: Entry) -> bool:
-    """[b], [b1]: a faulty copy; it stays only where the game has no other one (Merkliste 268)."""
+    """A faulty copy, as the lists know it or by its name ([b], [b1]); it stays only where the game has no other one
+    (Merkliste 268). Of a verified file the content counts, not the name."""
+    if entry.listed in ("good", "bad"):
+        return entry.listed == "bad"
     return _BAD_COPY_RE.search(entry.path.name) is not None
 
 
@@ -860,7 +867,8 @@ def _sort_key(entry: Entry, config: Config):
         _newest_first(entry.tags),
         # Like a version: The higher number wins, a Beta without a number loses to Beta 1.
         tuple(-part for part in config.keyword_number(entry.tags)) + (1,),
-        # Of two that fit equally well, the verified copy; but no verified pirate copy "[p1][!]" before the original.
+        entry.listed != "good",  # of two that fit equally well, the one No-Intro's lists hold (P1)
+        # Then the one its name calls verified; but no verified pirate copy "[p1][!]" before the original.
         not verified or _CHANGED_COPY_RE.search(entry.path.name) is not None,
         # In a tie the name with a number in front wins ("073 Batman" before "Batman").
         not has_leading_number(entry.game),
@@ -1057,6 +1065,7 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
         return _sort_key(entry, config)
 
     keep: list[Entry] = []
+    by_list = _order_by_list(candidates, config)
     if candidates:
         best = min(candidates, key=sort_key)
         best_version = config.version_key(best.tags)
@@ -1065,7 +1074,7 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
                 keep.append(entry)
             else:
                 if _is_bad_copy(entry) and not _is_bad_copy(best):
-                    entry.notes.append(Note("bad_copy"))
+                    entry.notes.append(Note("listed_bad" if entry.listed == "bad" else "bad_copy"))
                 elif _rank(entry, config) == _rank(best, config):
                     if version_number(entry.tags) < version_number(best.tags):
                         entry.notes.append(Note("older_version"))
@@ -1074,6 +1083,8 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
                         and config.keyword_number(entry.tags) < config.keyword_number(best.tags)
                     ):
                         entry.notes.append(Note("older_beta"))
+                    elif best.listed == "good" and entry.listed != "good":
+                        entry.notes.append(Note("listed_preferred"))
                     elif _is_verified(best) and not _is_verified(entry):
                         entry.notes.append(Note("verified_preferred"))
                     else:
@@ -1085,6 +1096,19 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
                     entry.notes.append(Note("priority", own=config.rank_label(own[index]),
                                             kept=config.rank_label(kept[index])))
                 marked.append(entry)
+
+    # Same version and same tags, one file in the lists and one not: the verified one is enough. Before the number
+    # and the ZIP file, which would otherwise push it out. Never Disc 1 for Disc 2, and never a file the lists say
+    # nothing about (.cue, .ips).
+    def alike(entry: Entry) -> frozenset[str]:
+        return frozenset(tag.casefold() for tag in entry.tags)
+
+    verified = {alike(entry) for entry in keep if entry.listed == "good"}
+    for entry in [e for e in keep if e.listed in ("bad", "other") and alike(e) in verified]:
+        entry.notes.append(Note("listed_bad" if entry.listed == "bad" else "listed_preferred"))
+        keep.remove(entry)
+        marked.append(entry)
+        by_list = True
 
     # Same version, one name with a number in front ("073 Batman"), one without: the number wins.
     numbered = [entry for entry in keep if has_leading_number(entry.game)]
@@ -1163,7 +1187,8 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
         covering = _covering_entries(entry, keep)
         if covering:
             entry.notes.append(Note("identical", names=_names(covering)))
-        elif _has_note(entry.notes, "priority", "older_version", "older_beta", "bad_copy", "verified_preferred"):
+        elif _has_note(entry.notes, "priority", "older_version", "older_beta", "bad_copy", "verified_preferred",
+                       "listed_bad", "listed_preferred"):
             # Another region or an older version: other content is expected, no problem.
             entry.notes.append(Note("content_differs"))
         else:
@@ -1215,7 +1240,16 @@ def analyze_group(entries: list[Entry], config: Config, not_games=()) -> GroupRe
     keep.extend(suspected)
     marked.sort(key=sort_key)
     title = game_title((keep or marked)[0], keep + marked)
-    return GroupResult(title, keep, marked, find_problems(keep, marked))
+    return GroupResult(title, keep, marked, find_problems(keep, marked), by_list)
+
+
+def _order_by_list(candidates: list[Entry], config: Config) -> bool:
+    """Whether the lists of known games put the files of a game in another order than the rules alone."""
+    if len(candidates) < 2 or not any(entry.listed in ("good", "bad") for entry in candidates):
+        return False
+    ordered = sorted(candidates, key=lambda entry: _sort_key(entry, config))
+    without = sorted(candidates, key=lambda entry: _sort_key(replace(entry, listed=None), config))
+    return any(first is not second for first, second in zip(ordered, without))
 
 
 def _is_hidden(path: Path) -> bool:
@@ -1391,7 +1425,8 @@ def decide(directory: Path, facts: list[FileFacts], config: Config) -> list[Grou
 
 def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnumbered=(),
                  titles: dict[str, str] | None = None, not_games=frozenset(),
-                 precedence: dict[Path, int] | None = None, labels: dict[Path, str] | None = None) -> list[GroupResult]:
+                 precedence: dict[Path, int] | None = None, labels: dict[Path, str] | None = None,
+                 listed: dict[Path, dict[str, str]] | None = None) -> list[GroupResult]:
     """Applies the rules to the facts of several folders at once, as one platform: a planned merge
     (famicom into nes) finds the duplicates across the folders. Each entry keeps the path of its folder.
     unnumbered: folders numbered through (a "top 100" collection subfolder): the number in front of a name
@@ -1402,7 +1437,10 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
     not_games: file names a scraper marked as no game ("ZZZ(notgame)"); they are marked to go.
     precedence: folder -> the precedence of its collection on a tie (Entry.precedence); missing: 0.
     labels: folder -> what its file gets where another folder's file has the same name and other content;
-    missing: the folder's name. A folder of an included collection gets the collection's name (Merkliste 50)."""
+    missing: the folder's name. A folder of an included collection gets the collection's name (Merkliste 50).
+    listed: folder -> file -> what No-Intro's lists say (Entry.listed; workbench_dat.listed_of), "open" where it
+    was not checked yet. A game with such a file is decided without the lists, so that a check stopped halfway
+    does not prefer what happened to be read first."""
     groups: dict[str, list[Entry]] = {}
     marked_no_game: list[Entry] = []
     same_title: dict[str, list[tuple[str, bool]]] = {}  # (title, size, numbers) -> (group key, has a region)
@@ -1412,6 +1450,7 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
         for item in facts:
             entry = _entry_from_facts(directory, item, config)
             entry.precedence = (precedence or {}).get(directory, 0)
+            entry.listed = (listed or {}).get(directory, {}).get(item.name)
             if directory in unnumbered:  # only numbers of the list's width: "3-D WorldRunner" keeps its 3
                 width = unnumbered[directory] if isinstance(unnumbered, dict) else None
                 match = _GAME_NUMBER_RE.match(entry.game)
@@ -1446,6 +1485,10 @@ def decide_parts(parts: list[tuple[Path, list[FileFacts]]], config: Config, unnu
         target = _joined_root(joined, key)
         if target != key and key in groups:
             groups.setdefault(target, []).extend(groups.pop(key))
+    for entries in groups.values():
+        if any(entry.listed == "open" for entry in entries):
+            for entry in entries:
+                entry.listed = None
     results = [analyze_group(entries, config, marked_no_game) for entries in groups.values()]
     return sorted(results, key=lambda result: result.title.casefold())
 

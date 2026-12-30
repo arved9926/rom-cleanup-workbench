@@ -27,7 +27,7 @@ import os
 import re
 import sqlite3
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
 
@@ -1582,6 +1582,11 @@ class Collection:
                     digest.update(repr(row).encode("utf-8"))
         for row in key_rows(self, folder):  # the list numbers kept on request (Merkliste 146)
             digest.update(repr(row).encode("utf-8"))
+        from workbench_dat import effect_of
+
+        effect = effect_of(self, folder)
+        if effect:  # only where the lists changed what stays: checking alone outdates no golden copy (P1)
+            digest.update(effect.encode("utf-8"))
         return digest.hexdigest()
 
     def members_golden_key(self, folder: str, config: Config) -> str:
@@ -2283,6 +2288,11 @@ def summary_key(collection: "Collection", folder: str, config: Config) -> str:
     moves = collection.moves(folder)
     if moves:  # k and x change what is discarded (Merkliste 241)
         points += "\n=" + "\n".join(f"{name}\t{moves[name]}" for name in sorted(moves))
+    from workbench_dat import rule_lines
+
+    listed = rule_lines(collection, folder)
+    if listed:  # what No-Intro's lists say about the files, while the rules go by it (P1)
+        points += "\n?" + "\n".join(listed)
     return config_key(config) + hashlib.sha256(points.encode("utf-8")).hexdigest()[:8]
 
 
@@ -2467,8 +2477,87 @@ def open_platform(root: Path, directory: Path, config: Config, progress=None,
 
 
 def _decide_members(collection: "Collection", root: Path, parts: list, config: Config) -> list[GroupResult]:
-    """The rules, the gamelist's knowledge and the remembered k and x over the folders of one platform;
-    saves the checksums and the overview's numbers (on the first folder, the one that receives)."""
+    """decided over the folders of one platform; saves the checksums, what the lists of known games changed and the
+    overview's numbers (on the first folder, the one that receives)."""
+    from workbench_dat import rule_on, save_effect
+    from workbench_search import pack
+
+    folders = [collection.key(directory) for directory, _facts in parts]
+    checked = _checked(collection, parts)
+    results, changes = _decided(collection, parts, config, checked if rule_on(collection) else {})
+    info = members_info(collection, folders)
+    for directory, _facts in parts:  # each folder only its own: a same name in the other folder may differ
+        collection.update_checksums(collection.key(directory), _digests(directory, results))
+    for result in results:  # for the filter and the game view
+        for entry in (*result.keep, *result.marked):
+            entry.checked = checked.get(file_key(entry.path))
+    save_effect(collection, folders, changes)
+
+    def name_of(path) -> tuple | None:
+        for directory, _facts in parts:
+            name = _name_in(directory, path)
+            if name is not None:
+                return collection.key(directory), name
+        return None
+
+    # after k and x, which count too (Merkliste 241)
+    collection.save_summary(folders[0], *summary_of(results, members_points(collection, folders), info),
+                            key=members_summary_key(collection, folders, config),
+                            found=pack([result for result in results if holds_game(result, info)], info, name_of))
+    return results
+
+
+def _digests(directory: Path, results: list[GroupResult]) -> dict[str, str]:
+    """The checksums the decision had to work out for a folder's plain files."""
+    return {name: entry._sha256 for result in results for entry in result.keep + result.marked
+            if not entry.is_zip and entry._sha256 and (name := _name_in(directory, entry.path)) is not None}
+
+
+def rule_changes(collection: "Collection", root: Path, folder: str, config: Config) -> list:
+    """The games of a platform of which another file stays because of the lists (workbench_dat.RuleChange), from the
+    last scan and with the settings as they are, whether the rule is on or off; [] where nothing was checked."""
+    folders = [name for name in collection.members(folder)
+               if folder_path(root, name).is_dir() and not collection.is_no_games(name)]
+    parts = [(folder_path(root, name), collection.load_facts(name) or []) for name in folders]
+    if not parts:
+        return []
+    checked = _checked(collection, parts)
+    if not checked:
+        return []
+    return _decided(collection, parts, with_own_settings(config, collection.own_config(folder)), checked)[1]
+
+
+def _decided(collection: "Collection", parts: list, config: Config, checked: dict) -> tuple[list[GroupResult], list]:
+    """The results over the folders of one platform, and what the lists of known games changed in them: where they
+    had a say, everything is decided once more without them. k and x and the favorites are in both, so only a file
+    that really goes or stays counts."""
+    from workbench_dat import changes_between, listed_as
+
+    listed: dict[Path, dict[str, str]] = {}
+    for directory, facts in parts:
+        found = ((item.name, checked.get(file_key(directory / item.name))) for item in facts)
+        listed[directory] = {name: listed_as(verdict) for name, verdict in found if verdict is not None}
+    results = _apply_rules(collection, parts, config, listed)
+    if not any(result.by_list for result in results):
+        return results, []
+    known = {directory: _digests(directory, results) for directory, _facts in parts}  # reads no file twice
+    again = [(directory, [replace(item, sha256=item.sha256 or known[directory].get(item.name)) for item in facts])
+             for directory, facts in parts]
+    return results, changes_between(_apply_rules(collection, again, config, {}), results)
+
+
+def _checked(collection: "Collection", parts: list) -> dict:
+    """What the lists of known games say about each file, by file_key; empty without lists."""
+    from workbench_dat import checked_of, has_lists
+
+    if not has_lists(collection):
+        return {}
+    return {file_key(directory / name): verdict for directory, _facts in parts
+            for name, verdict in checked_of(collection, collection.key(directory)).items()}
+
+
+def _apply_rules(collection: "Collection", parts: list, config: Config, listed: dict) -> list[GroupResult]:
+    """The rules, the gamelist's knowledge and the remembered k and x over the folders of one platform."""
     from rom_cleanup_workbench import decide_parts
 
     from workbench_golden import list_number_width
@@ -2491,7 +2580,7 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
     order = {name: place for place, (name, _path) in enumerate(collection.sources(), start=1)}
     precedence = {directory: order.get(split_key(folder)[0], 0) for (directory, _facts), folder in zip(parts, folders)}
     labels = {directory: split_key(folder)[0] or directory.name for (directory, _facts), folder in zip(parts, folders)}
-    results = decide_parts(parts, config, unnumbered, titles, not_games, precedence, labels)
+    results = decide_parts(parts, config, unnumbered, titles, not_games, precedence, labels, listed)
     info = members_info(collection, folders)
     prefer_known_twin(results, info)
     if is_arcade_folder(folders[0]) and len(folders) > 1:  # arcade gone into mame (Merkliste 44)
@@ -2499,42 +2588,9 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
         if dat:
             prefer_dat_fit(results, dat)
     apply_played(results, info, config.prefer_played)
-    for directory, _facts in parts:  # each folder only its own: a same name in the other folder may differ
-        collection.update_checksums(collection.key(directory), {
-            name: entry._sha256 for result in results for entry in result.keep + result.marked
-            if not entry.is_zip and entry._sha256 and (name := _name_in(directory, entry.path)) is not None})
     for directory, facts in parts:
         _apply_moves(collection, collection.key(directory), facts, results, config, directory)
-    _set_checked(collection, parts, results)
-    from workbench_search import pack
-
-    def name_of(path) -> tuple | None:
-        for directory, _facts in parts:
-            name = _name_in(directory, path)
-            if name is not None:
-                return collection.key(directory), name
-        return None
-
-    # after k and x, which count too (Merkliste 241)
-    collection.save_summary(folders[0], *summary_of(results, members_points(collection, folders), info),
-                            key=members_summary_key(collection, folders, config),
-                            found=pack([result for result in results if holds_game(result, info)], info, name_of))
     return results
-
-
-def _set_checked(collection: "Collection", parts: list, results: list[GroupResult]) -> None:
-    """What the lists of known games say about each file, for the filter and the game view; nothing is decided by it."""
-    from workbench_dat import checked_of, has_lists
-
-    if not has_lists(collection):
-        return
-    found = {}
-    for directory, _facts in parts:
-        for name, verdict in checked_of(collection, collection.key(directory)).items():
-            found[file_key(directory / name)] = verdict
-    for result in results:
-        for entry in (*result.keep, *result.marked):
-            entry.checked = found.get(file_key(entry.path))
 
 
 class ByFile(dict):

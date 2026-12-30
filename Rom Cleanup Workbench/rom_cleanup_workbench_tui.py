@@ -3764,8 +3764,8 @@ class DatScreen(Page):
     """No-Intro's lists (P1) over the overview, as in the window: read them, check the files, see the numbers."""
 
     BINDINGS = [Binding("escape,q,Q", "close", show=False)]
-    BUTTONS = {"dat-choose": "choose", "dat-stop": "stop", "dat-check": "check", "dat-remove": "remove",
-               "dat-back": "close"}
+    BUTTONS = {"dat-choose": "choose", "dat-stop": "stop", "dat-check": "check", "dat-preview": "preview",
+               "dat-remove": "remove", "dat-back": "close"}
 
     def __init__(self, root: Path, rows, check: bool = False):
         super().__init__()
@@ -3773,6 +3773,7 @@ class DatScreen(Page):
         self.rows = {row.folder: row for row in rows}
         self.check_at_once = check
         self.stop_event = None  # set while something runs: the button stops it
+        self.changed = False  # the overview behind reads its numbers anew
 
     def compose(self) -> ComposeResult:
         import workbench_dat
@@ -3782,9 +3783,11 @@ class DatScreen(Page):
             yield Static(Text(tr("dat.title"), style=f"bold {_green(self.app)}"), id="keys-title")
             yield Static(tr("dat.tui_hint"), id="keys-hint", markup=False)
         yield Static(_plain(self.app, tr("dat.intro", address=workbench_dat.ADDRESS)), id="dat-intro", markup=False)
+        yield Checkbox(tr("dat.rule"), workbench_dat.is_rule_on(self.root_folder), id="dat-rule", compact=True)
+        yield Static(_plain(self.app, tr("dat.rule_hint")), id="dat-rule-hint", markup=False)
         with Horizontal(id="golden-buttons"):
             for ident, key in (("dat-choose", "dat.choose"), ("dat-stop", "dat.stop"), ("dat-check", "dat.check"),
-                               ("dat-remove", "dat.remove"), ("dat-back", "dat.back")):
+                               ("dat-preview", "dat.preview"), ("dat-remove", "dat.remove"), ("dat-back", "dat.back")):
                 yield Button(tr(key), id=ident, compact=True)
         yield Table(id="golden-table", cursor_type="row", zebra_stripes=False)
         yield Static("", id="status", markup=False)
@@ -3833,7 +3836,8 @@ class DatScreen(Page):
             if ident == "dat-stop":
                 button.display, button.disabled = stop is not None, False
             else:
-                button.disabled = stop is not None
+                button.disabled = stop is not None or (ident == "dat-preview" and not self.has_lists())
+        self.query_one("#dat-rule", Checkbox).disabled = stop is not None
         self.query_one("#dat-check", Button).display = stop is None  # Stop stands in its place
         self.call_after_refresh(self._wrap_buttons)
 
@@ -3849,11 +3853,32 @@ class DatScreen(Page):
             event.stop()
             getattr(self, f"action_{action}")()
 
-    def _run(self, work, finished, banner: str) -> None:
-        """work(stop) gives what runs in a thread; afterwards the numbers are read anew."""
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        import workbench_dat
+
+        event.stop()
+        workbench_dat.set_rule(self.root_folder, event.value)
+        self.changed = True
+
+    def action_preview(self) -> None:
+        """What the lists change in the choice, before F12."""
+        import workbench_dat
+
+        if self.stop_event is None and self.has_lists():
+            self._run(lambda stop: workbench_dat.preview_work(self.root_folder, self.app.config_loader, stop),
+                      lambda found: self.show_preview(found) if not self.stopped else None, tr("dat.preview_wait"),
+                      changes=False)
+
+    def show_preview(self, found) -> None:
+        self.app.push_screen(DatPreviewScreen(found, self.query_one("#dat-rule", Checkbox).value))
+
+    def _run(self, work, finished, banner: str, changes: bool = True) -> None:
+        """work(stop) gives what runs in a thread; afterwards the numbers are read anew. changes: it may change
+        those of the overview too."""
         import workbench_dat
 
         app, stop, last = self.app, threading.Event(), 0.0
+        self.changed = self.changed or changes
         self._set_busy(stop)
         self._status(banner)
         self.set_focus(self.query_one("#dat-stop", Button))
@@ -3878,11 +3903,12 @@ class DatScreen(Page):
             app.call_from_thread(done, result, error, rows)
 
         def done(result, error, rows) -> None:
-            self._set_busy(None)
-            self._status("")
+            self.stopped = stop.is_set()
             if rows is not None:
                 self.rows = {row.folder: row for row in rows}
                 self.fill()
+            self._set_busy(None)
+            self._status("")
             self.set_focus(self.query_one("#golden-table", DataTable))
             if error is not None:
                 app.show_message("error", tr("dat.title"), error)
@@ -3900,6 +3926,8 @@ class DatScreen(Page):
     def action_close(self) -> None:
         if self.stop_event is None:
             self.dismiss(None)
+            if self.changed:
+                self.app.read_overview_behind()
 
     def action_choose(self) -> None:
         import workbench_dat
@@ -3952,10 +3980,17 @@ class DatScreen(Page):
         if one is not None and one.tasks and len(one.tasks) < len(plan.tasks):
             buttons.insert(1, (tr("dat.check_only", platform=shown_key(row.folder)), "one"))
 
+        def checked(outcome) -> None:
+            if outcome.preview:
+                self.app.ask("info", title, outcome.message(), (("dat.preview", True), ("dialog.ok", None)), None,
+                             lambda shown: self.show_preview(outcome.preview) if shown else None)
+            else:
+                self.app.show_message("info", title, outcome.message())
+
         def answered(answer) -> None:
             if answer is not None:
-                self._run(lambda stop: workbench_dat.check_work(one if answer == "one" else plan, stop),
-                          lambda outcome: self.app.show_message("info", title, outcome.message()), tr("dat.patience"))
+                self._run(lambda stop: workbench_dat.check_work(one if answer == "one" else plan, stop,
+                                                                self.app.config_loader), checked, tr("dat.patience"))
 
         self.app.ask("question", title, text, buttons, "all", answered)
 
@@ -3969,11 +4004,53 @@ class DatScreen(Page):
         def answered(answer) -> None:
             if answer is not None:
                 workbench_dat.remove_lists(self.root_folder, row.lists if answer == "one" else None)
+                self.changed = True
                 self.rows = {row.folder: row for row in workbench_dat.platform_counts(self.root_folder)}
                 self.fill()
+                self._set_busy(None)
 
         self.app.ask("warning", tr("dat.title"), tr("dat.remove_question", names=", ".join(row.lists)),
                      (("dat.remove_one", "one"), ("dat.remove_all", "all"), ("settings.cancel", None)), None, answered)
+
+
+class DatPreviewScreen(Page):
+    """What the lists change in the choice (P1), as in the window: per game what goes and what stays."""
+
+    BINDINGS = [Binding("escape,q,Q", "close", show=False)]
+
+    def __init__(self, found, on: bool):
+        import workbench_dat
+
+        super().__init__()
+        self.rows = workbench_dat.preview_rows(found)
+        self.text = workbench_dat.preview_text(found, on)
+
+    def compose(self) -> ComposeResult:
+        yield from page_top(self.app, workbench_way.COLLECTION)
+        with Horizontal(id="keys-head"):
+            yield Static(Text(tr("dat.preview_title"), style=f"bold {_green(self.app)}"), id="keys-title")
+            yield Static(tr("dat.tui_hint"), id="keys-hint", markup=False)
+        yield Static(_plain(self.app, self.text), id="dat-intro", markup=False)
+        yield Table(id="golden-table", cursor_type="row", zebra_stripes=False)
+        yield Static("", id="dat-detail", markup=False)
+
+    def on_mount(self) -> None:
+        table = self.query_one("#golden-table", DataTable)
+        for key in ("dat.column.platform", "dat.preview_game", "dat.preview_goes", "dat.preview_stays"):
+            table.add_column(tr(key))
+        for index, row in enumerate(self.rows):
+            table.add_row(*map(_padded, row), key=str(index))
+        table.focus()
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        """The names are long: those of the highlighted game in full below the table."""
+        if event.row_key.value is not None:
+            _platform, _game, goes, stays = self.rows[int(event.row_key.value)]
+            self.query_one("#dat-detail", Static).update(_plain(
+                self.app, f"{tr('dat.preview_goes')}: {goes}\n{tr('dat.preview_stays')}: {stays}"))
+
+    def action_close(self) -> None:
+        self.dismiss(None)
 
 
 class ProfileScreen(Page):
@@ -4982,6 +5059,9 @@ class WorkbenchApp(App):
     #status.working { background: #b00020; color: #ffffff; text-style: bold; }
     StationPage > #status, DatScreen > #status { height: 1; }
     #dat-intro { height: auto; margin: 0 1 1 1; }
+    #dat-rule { margin: 0 1; }
+    #dat-rule-hint { height: auto; margin: 0 1 1 5; }
+    #dat-detail { height: auto; margin: 0 1; }
     DatScreen > #golden-buttons { margin: 0 1 1 1; }
     #device-details { height: auto; margin: 0 1 0 1; border-top: solid #444444; }  /* a line between the groups */
     #device-details > Static { width: 1fr; height: auto; margin-right: 2; }
@@ -6421,6 +6501,22 @@ class WorkbenchApp(App):
 
         self.run_worker(run, thread=True, group="background", exit_on_error=False)
 
+    def read_overview_behind(self) -> None:
+        """The numbers of the overview below another page anew, where they are."""
+        from workbench_db import overview
+
+        behind = next((screen for screen in self.screen_stack if isinstance(screen, OverviewScreen)), None)
+        if behind is None:
+            return
+        try:
+            rows = overview(self.collection_root, self.config_loader())
+        except (OSError, ValueError) as error:
+            self.show_message("error", tr("window.analysis_failed_title"), str(error))
+            return
+        self._overview_rows = (self.collection_root, rows)
+        behind.rows = {row.folder: row for row in rows}
+        behind._fill()
+
     def _read_golden_page(self, page, then=None) -> None:
         """After F12 on the golden copy's page: its numbers and those of the overview behind it anew, both where
         they are; then() follows."""
@@ -7115,7 +7211,7 @@ class WorkbenchApp(App):
         if self.collection_root is None or self.deleting or self._batch is not None:
             return
         # what lies on top closes first, as in the window
-        while isinstance(self.screen, (GoldenScreen, InfoScreen, DatScreen)):
+        while isinstance(self.screen, (GoldenScreen, InfoScreen, DatScreen, DatPreviewScreen)):
             self.screen.action_close()
         screen, devices = self.screen, station == workbench_way.DEVICES
         if isinstance(screen, StationPage):

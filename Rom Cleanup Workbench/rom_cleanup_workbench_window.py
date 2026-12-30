@@ -339,17 +339,18 @@ class FolderPanel:
 
 class DatPanel:
     """No-Intro's lists (P1) in place of the overview: read them, check the collection's files against them, and how
-    many files of each platform are in them. Nothing here changes what stays or goes."""
+    many files of each platform are in them. The switch "Prefer verified files" and its preview belong here too."""
 
     def __init__(self, window: "ReviewWindow", rows):
         import workbench_dat
 
         self.window, self.dat, self.root = window, workbench_dat, window.collection_root
         self.stop = None  # the event that stops what runs
-        self.choosing = None  # the choice of the file, in place of this page
+        self.choosing = None  # the choice of the file or the preview, in place of this page
+        self.changed = False  # the overview behind reads its numbers anew
         frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(2, weight=1)
+        frame.rowconfigure(3, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         ttk.Label(heading, text=tr("dat.title"), font=window.bold_font).pack(side="left")
@@ -359,16 +360,29 @@ class DatPanel:
         self.page_button = ttk.Button(buttons, text=tr("dat.open_page"), command=self.open_page)
         self.choose_button = ttk.Button(buttons, text=tr("dat.choose"), command=self.choose)
         self.check_button = ttk.Button(buttons, text=tr("dat.check"), command=self.check)
+        self.preview_button = ttk.Button(buttons, text=tr("dat.preview"), command=self.preview)
         self.remove_button = ttk.Button(buttons, text=tr("dat.remove"), command=self.remove)
         self.back_button = ttk.Button(buttons, text=tr("dat.back"), command=window.close_dat)
-        self.controls = [self.page_button, self.choose_button, self.check_button, self.remove_button, self.back_button]
-        for widget in (self.page_button, self.choose_button, self.stop_button, self.check_button, self.remove_button,
-                       self.back_button):
+        self.controls = [self.page_button, self.choose_button, self.check_button, self.preview_button,
+                         self.remove_button, self.back_button]
+        for widget in (self.page_button, self.choose_button, self.stop_button, self.check_button, self.preview_button,
+                       self.remove_button, self.back_button):
             buttons.add(widget)
         buttons.show(self.stop_button, False)
         intro = ttk.Label(frame, text=tr("dat.intro", address=self.dat.ADDRESS), justify="left")
         intro.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         intro.bind("<Configure>", lambda event: intro.configure(wraplength=max(event.width, 1)))
+        rule = ttk.Frame(frame)
+        rule.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        rule.columnconfigure(1, weight=1)
+        self.rule = tk.BooleanVar(window.root, self.dat.is_rule_on(self.root))
+        self.rule_box = ttk.Checkbutton(rule, text=tr("dat.rule"), variable=self.rule, command=self.switch_rule,
+                                        style=_DOT_STYLE)
+        self.rule_box.grid(row=0, column=0, sticky="nw")
+        self.controls.append(self.rule_box)
+        hint = ttk.Label(rule, text=tr("dat.rule_hint"), foreground=_LINE_COLOR, justify="left")
+        hint.grid(row=0, column=1, sticky="ew", padx=(16, 0))
+        hint.bind("<Configure>", lambda event: hint.configure(wraplength=max(event.width, 1)))
         tree = self.tree = ttk.Treeview(frame, columns=self.dat.COLUMNS, selectmode="browse")
         tree.heading("#0", text=tr("dat.column.platform"), anchor="w")
         for column in self.dat.COLUMNS:
@@ -376,9 +390,9 @@ class DatPanel:
             tree.heading(column, text=(_CELL_GAP if column == "list" else "") + tr(f"dat.column.{column}"), anchor=anchor)
             tree.column(column, anchor=anchor, stretch=column == "list")
         tree.tag_configure("without", foreground=_LINE_COLOR)
-        tree.grid(row=2, column=0, sticky="nsew")
+        tree.grid(row=3, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-        scrollbar.grid(row=2, column=1, sticky="ns")
+        scrollbar.grid(row=3, column=1, sticky="ns")
         tree.configure(yscrollcommand=scrollbar.set)
         window.bind_zoom(tree)
         tree.bindtags((str(tree), tree.winfo_class(), str(window.root), "all"))
@@ -427,7 +441,8 @@ class DatPanel:
         busy = self.stop is not None
         row = self.selected()
         for widget in self.controls:
-            free = not busy and not (widget is self.remove_button and not (row is not None and row.lists))
+            free = not busy and not (widget is self.remove_button and not (row is not None and row.lists)) \
+                and not (widget is self.preview_button and not self.has_lists)
             widget.state(["!disabled"] if free else ["disabled"])
         self.buttons.show(self.stop_button, busy)  # in the place of Check
         self.buttons.show(self.check_button, not busy)
@@ -441,32 +456,52 @@ class DatPanel:
         if self.stop is not None or self.choosing is not None:
             return
 
-        def back() -> None:
-            panel.frame.destroy()
-            self.choosing = None
-            self.frame.pack(fill="both", expand=True)
-            self.window._refresh_locks()
-            self.tree.focus_set()
-
         def chosen(path: Path) -> None:
-            back()
+            self._back()
             self.read(path)
 
+        self._show_instead(FolderPanel(self.window, self.dat.first_folder(), on_chosen=chosen, on_close=self._back,
+                                       files=self.dat.FILES))
+
+    def _show_instead(self, panel) -> None:
         self.frame.pack_forget()
-        panel = self.choosing = FolderPanel(self.window, self.dat.first_folder(), on_chosen=chosen, on_close=back,
-                                            files=self.dat.FILES)
+        self.choosing = panel
         panel.frame.pack(fill="both", expand=True)
         panel.tree.focus_set()
 
-    def _run(self, work, finished, banner: str) -> None:
-        """work(stop) gives what runs in the background; afterwards the numbers are read anew."""
+    def _back(self) -> None:
+        """From the choice of a file or the preview to this page."""
+        self.choosing.frame.destroy()
+        self.choosing = None
+        self.frame.pack(fill="both", expand=True)
+        self.window._refresh_locks()
+        self.tree.focus_set()
+
+    def switch_rule(self) -> None:
+        self.dat.set_rule(self.root, self.rule.get())
+        self.changed = True
+
+    def preview(self) -> None:
+        """What the lists change in the choice, before F12."""
+        if self.stop is None and self.choosing is None and self.has_lists:
+            self._run(lambda stop: self.dat.preview_work(self.root, self.window.config_loader, stop),
+                      lambda found: self.show_preview(found) if not self.stopped else None, tr("dat.preview_wait"),
+                      changes=False)
+
+    def show_preview(self, found) -> None:
+        self._show_instead(DatPreview(self.window, found, self.rule.get(), self._back))
+
+    def _run(self, work, finished, banner: str, changes: bool = True) -> None:
+        """work(stop) gives what runs in the background; afterwards the numbers are read anew. changes: it may
+        change those of the overview too."""
         stop = self.stop = threading.Event()
+        self.changed = self.changed or changes
         self.stop_button.state(["!disabled"])
         self._refresh()
         self.stop_button.focus_set()
 
         def done(outcome, error) -> None:
-            self.stop = None
+            self.stop, self.stopped = None, stop.is_set()
             if not self.frame.winfo_exists():
                 return
             self.window.status.set("")
@@ -520,9 +555,15 @@ class DatPanel:
             buttons.insert(1, (tr("dat.check_only", platform=_shown_key(row.folder)), "one"))
         answer = self.window.ask("question", tr("dat.title"), text, buttons, "all")
         if answer is not None:
-            self._run(lambda stop: self.dat.check_work(one if answer == "one" else plan, stop),
-                      lambda outcome: messagebox.showinfo(tr("dat.title"), outcome.message(), parent=self.window.root),
-                      tr("dat.patience"))
+            self._run(lambda stop: self.dat.check_work(one if answer == "one" else plan, stop,
+                                                       self.window.config_loader), self._checked, tr("dat.patience"))
+
+    def _checked(self, outcome) -> None:
+        if not outcome.preview:
+            messagebox.showinfo(tr("dat.title"), outcome.message(), parent=self.window.root)
+        elif self.window.ask("info", tr("dat.title"), outcome.message(),
+                             (("dat.preview", "preview"), ("dialog.ok", None)), None) == "preview":
+            self.show_preview(outcome.preview)
 
     def remove(self) -> None:
         row = self.selected()
@@ -533,9 +574,66 @@ class DatPanel:
         if answer is None:
             return
         names = row.lists if answer == "one" else None
+        self.changed = True
         self.set_rows(self.window._wait_for(lambda: (self.dat.remove_lists(self.root, names),
                                                      self.dat.platform_counts(self.root))[1]))
         self.tree.focus_set()
+
+
+class DatPreview:
+    """What the lists change in the choice (P1), in place of their page: per game what goes and what stays. The names
+    are long, so those of the chosen game stand below the table in full."""
+
+    COLUMNS = ("game", "goes", "stays")
+
+    def __init__(self, window: "ReviewWindow", found, on: bool, on_close):
+        import workbench_dat
+
+        self.window, self.close = window, on_close
+        self.rows = workbench_dat.preview_rows(found)
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
+        heading = ttk.Frame(frame)
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        ttk.Label(heading, text=tr("dat.preview_title"), font=window.bold_font).pack(side="left")
+        ttk.Button(heading, text=tr("dat.back"), command=on_close).pack(side="right")
+        self.text = workbench_dat.preview_text(found, on)
+        self._wrapped(ttk.Label(frame, text=self.text, justify="left")).grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        tree = self.tree = ttk.Treeview(frame, columns=self.COLUMNS, selectmode="browse")
+        font = tkfont.nametofont("TkDefaultFont")
+        tree.heading("#0", text=tr("dat.column.platform"), anchor="w")
+        platforms = [tr("dat.column.platform"), *{row[0] for row in self.rows}]
+        tree.column("#0", width=max(map(font.measure, platforms)) + 48, stretch=False)
+        for column in self.COLUMNS:
+            tree.heading(column, text=tr(f"dat.preview_{column}"), anchor="w")
+            tree.column(column, width=240, minwidth=100, anchor="w")
+        for index, (platform, *cells) in enumerate(self.rows):
+            tree.insert("", "end", str(index), text=platform, values=cells)
+        tree.grid(row=2, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=2, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+        window.bind_zoom(tree)
+        tree.bindtags((str(tree), tree.winfo_class(), str(window.root), "all"))
+        self.detail = self._wrapped(ttk.Label(frame, justify="left"))
+        self.detail.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        tree.bind("<<TreeviewSelect>>", lambda _event: self._show_detail())
+        if self.rows:
+            tree.selection_set("0")
+            tree.focus("0")
+
+    @staticmethod
+    def _wrapped(label):
+        label.bind("<Configure>", lambda event: label.configure(wraplength=max(event.width, 1)))
+        return label
+
+    def _show_detail(self) -> None:
+        chosen = self.tree.selection()
+        if chosen:
+            _platform, _game, goes, stays = self.rows[int(chosen[0])]
+            self.detail.configure(text=f"{tr('dat.preview_goes')}: {goes}\n{tr('dat.preview_stays')}: {stays}")
 
 
 # Every open window under the name of its Tk root, so that a question finds the window it belongs to.
@@ -5817,6 +5915,14 @@ class ReviewWindow:
         self.overview_panel.frame.pack(fill="both", expand=True)
         self._refresh_locks()
         self._fit_bottom_row()
+        if panel.changed:  # other files may stay now: the numbers and the golden copy's state anew
+            chosen = self.overview_panel.tree.selection()
+            self.show_overview()
+            tree = self.overview_panel.tree
+            if chosen and tree.exists(chosen[0]):
+                tree.selection_set(chosen[0])
+                tree.focus(chosen[0])
+                tree.see(chosen[0])
         self.overview_panel.tree.focus_set()
 
     def _golden_bars(self, golden: bool) -> None:

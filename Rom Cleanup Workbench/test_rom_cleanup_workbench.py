@@ -24796,7 +24796,7 @@ class DatShownTests(DatCheckBase):
         self.assertEqual(self.view("Good")[0]["Good (USA).nes"], "Not checked yet")
         self.assertEqual(self.shown("unlisted"), [])
 
-    def test_no_decision_changes(self):
+    def test_no_decision_changes_without_the_rule(self):
         def decisions():
             return [(result.title, [entry.path.name for entry in result.keep], [entry.path.name for entry in result.marked],
                      [str(note) for entry in result.keep + result.marked for note in entry.notes])
@@ -24804,6 +24804,7 @@ class DatShownTests(DatCheckBase):
 
         before = decisions()
         self.with_lists()
+        self.dat.set_rule(self.roms, False)
         self.assertEqual(decisions(), before)
 
     def test_every_result_has_its_words(self):
@@ -24814,3 +24815,317 @@ class DatShownTests(DatCheckBase):
                     text = self.dat.verdict_text(self.dat.Verdict(result, name="Name", reason=reason, part=(1, 2)))
                     self.assertIn("2", text)
         translations.set_language("en")
+
+
+class DatRuleTests(DatCheckBase):
+    """Step 5: a verified file is preferred where the rules see no other difference."""
+
+    def kept(self, *files, folder="nes", good=(), bad=(), check=True):
+        """files: (name, content). What stays, by name, before the check and after it."""
+        for name, content in files:
+            self.write(folder, name, content) if not isinstance(content, dict) else self.write_zip(folder, name, content)
+        self.scan()
+        before = self.decide(folder)
+        self.lists(self.entry("Something Else", b"no file of the collection"),
+                   *(self.entry(f"Listed {number}", content) for number, content in enumerate(good)),
+                   *(self.entry(f"Faulty {number}", content, status="baddump") for number, content in enumerate(bad)))
+        if check:
+            self.check()
+        return before, self.decide(folder)
+
+    def results_now(self, folder="nes"):
+        import workbench_db
+
+        return workbench_db.open_platform(self.roms, self.roms / folder, self.config)
+
+    def decide(self, folder="nes"):
+        return sorted(entry.path.name for result in self.results_now(folder) for entry in result.keep)
+
+    def notes(self, name, folder="nes"):
+        return [note.kind for result in self.results_now(folder) for entry in result.keep + result.marked
+                if entry.path.name == name for note in entry.notes]
+
+    def golden(self):
+        import workbench_db
+
+        return next(row.golden for row in workbench_db.overview(self.roms, self.config) if row.folder == "nes")
+
+    def build(self):
+        import workbench_golden
+
+        plan = workbench_golden.golden_plan(self.roms, self.config, scan=True)
+        workbench_golden.run_golden(plan)
+        return plan
+
+    def test_region_and_version_come_first(self):
+        before, after = self.kept(("Game (USA).nes", b"a"), ("Game (Japan).nes", b"b"), good=[b"b"])
+        self.assertEqual((before, after), (["Game (USA).nes"], ["Game (USA).nes"]))
+        before, after = self.kept(("Other (USA) (Rev 1).nes", b"c"), ("Other (USA).nes", b"d"), good=[b"b", b"d"])
+        self.assertIn("Other (USA) (Rev 1).nes", after)
+        self.assertEqual(before, after)
+
+    def test_verified_beats_the_mark_in_the_name(self):
+        before, after = self.kept(("Game (U) [!].nes", b"a"), ("Game (U).nes", b"b"), good=[b"b"])
+        self.assertEqual((before, after), (["Game (U) [!].nes"], ["Game (U).nes"]))
+        self.assertIn("listed_preferred", self.notes("Game (U) [!].nes"))
+
+    def test_the_content_counts_more_than_the_b_in_the_name(self):
+        before, after = self.kept(("Game (U) [b1].nes", b"a"), ("Game (U).nes", b"b"), good=[b"a"])
+        self.assertEqual((before, after), (["Game (U).nes"], ["Game (U) [b1].nes"]))
+
+    def test_listed_as_faulty_counts_like_b(self):
+        before, after = self.kept(("Game (USA).nes", b"a"), ("Game (Japan).nes", b"b"), bad=[b"a"])
+        self.assertEqual((before, after), (["Game (USA).nes"], ["Game (Japan).nes"]))
+        self.assertIn("listed_bad", self.notes("Game (USA).nes"))
+
+    def test_the_only_file_stays(self):
+        before, after = self.kept(("Game (USA).nes", b"a"), ("Mine (USA).nes", b"m"), bad=[b"a"])
+        self.assertEqual((before, after), (["Game (USA).nes", "Mine (USA).nes"],) * 2)
+
+    def test_a_verified_file_wins_over_the_number(self):
+        before, after = self.kept(("073 Game (USA).nes", b"a"), ("Game (USA).nes", b"b"), good=[b"b"])
+        self.assertEqual((before, after), (["073 Game (USA).nes"], ["Game (USA).nes"]))
+
+    def test_a_verified_file_wins_over_the_zip_choice(self):
+        for prefer, name, stays in ((True, "Game (USA).zip", "Game (USA).nes"), (False, "Game (USA).nes", "Game (USA).zip")):
+            self.config = replace(self.config, prefer_zip=prefer)
+            before, after = self.kept(("Game (USA).zip", {"Game (USA).nes": b"packed"}), ("Game (USA).nes", b"plain"),
+                                      good=[b"plain" if prefer else b"packed"])
+            self.assertEqual((before, after), ([name], [stays]))
+            self.dat.remove_lists(self.roms)
+
+    def test_same_tags_in_one_folder_the_verified_one_stays(self):
+        files = ("Game (USA).nes", b"a"), ("Game (USA).unf", b"b"), ("Game (USA).cue", b"text")
+        before, after = self.kept(*files, good=[b"a"])
+        self.assertEqual(before, ["Game (USA).cue", "Game (USA).nes", "Game (USA).unf"])
+        self.assertEqual([name for name in after if not name.endswith(".cue")], ["Game (USA).nes"])
+
+    def test_same_tags_without_a_verified_file_both_stay(self):
+        before, after = self.kept(("Game (USA).nes", b"a"), ("Game (USA).unf", b"b"))
+        self.assertEqual((len(before), before), (2, after))
+
+    def test_the_second_disk_stays(self):
+        files = ("Game (USA) (Disk 1).nes", b"a"), ("Game (USA) (Disk 2).nes", b"b"), ("Game (USA) (Disk 2).unf", b"c")
+        before, after = self.kept(*files, good=[b"a"])
+        self.assertEqual((len(before), before), (3, after))
+
+    def test_two_verified_files_follow_number_and_zip(self):
+        before, after = self.kept(("073 Game (USA).nes", b"a"), ("Game (USA).nes", b"b"), good=[b"a", b"b"])
+        self.assertEqual((before, after), (["073 Game (USA).nes"],) * 2)
+
+    def test_across_collections_the_verified_one_stays(self):
+        other = self.elsewhere() / "other"
+        (other / "nes").mkdir(parents=True)
+        (other / "nes" / "Game (USA).nes").write_bytes(b"theirs")
+        with contextlib.closing(self.open()) as collection:
+            collection.add_source("Other", other)
+        self.kept(("Game (USA).nes", b"mine"), good=[b"theirs"])
+        self.golden()  # the overview puts the folder of the other collection to the platform
+        stays = [entry.path for result in self.results_now() for entry in result.keep]
+        self.assertEqual([path.read_bytes() for path in stays], [b"theirs"])
+        self.dat.set_rule(self.roms, False)
+        stays = [entry.path for result in self.results_now() for entry in result.keep]
+        self.assertEqual([path.read_bytes() for path in stays], [b"mine"])
+
+    def test_a_game_not_fully_checked_is_decided_as_before(self):
+        before, after = self.kept(("073 Game (USA).nes", b"a"), ("Game (USA).nes", b"b"), good=[b"b"], check=False)
+        self.assertEqual(before, after)
+        self.check()
+        self.assertEqual(self.decide(), ["Game (USA).nes"])
+        self.write("nes", "Game (USA) (Alt).nes", b"c")  # new since the check
+        self.scan()
+        self.assertEqual(self.decide(), ["073 Game (USA).nes"])
+
+    def test_k_and_x_count_after_the_rule(self):
+        import workbench_db
+
+        self.kept(("073 Game (USA).nes", b"a"), ("Game (USA).nes", b"b"), good=[b"b"])
+        path = self.roms / "nes" / "073 Game (USA).nes"
+        with contextlib.closing(self.open()) as collection:
+            collection.save_move("nes", path.name, path.stat().st_size, path.stat().st_mtime_ns, "keep")
+        self.assertIn(path.name, self.decide())
+        [change] = self.dat.preview(self.roms, self.config)[0].changes
+        self.assertNotIn(path, change.goes)
+
+    def test_without_lists_nothing_changes(self):
+        self.kept(("073 Game (USA).nes", b"a"), ("Game (USA).nes", b"b"), good=[b"b"])
+        self.dat.remove_lists(self.roms)
+        self.assertEqual(self.decide(), ["073 Game (USA).nes"])
+        self.assertEqual(self.dat.preview(self.roms, self.config), [])
+
+    def test_only_a_changed_decision_outdates_the_golden_copy(self):
+        self.write("nes", "Game (USA).nes", b"a")
+        self.write("nes", "Game (Japan).nes", b"b")
+        self.scan()
+        self.build()
+        self.kept(good=[b"a"])
+        self.assertEqual(self.golden(), "current")
+        self.kept(bad=[b"a"])
+        self.assertEqual(self.golden(), "outdated")
+        plan = self.build()
+        self.assertEqual((len(plan.deletions), self.golden()), (1, "current"))
+        self.assertTrue((plan.golden / "nes" / "Game (Japan).nes").is_file())
+        self.assertFalse((plan.golden / "nes" / "Game (USA).nes").exists())
+
+    def test_switching_the_rule_off_brings_the_old_choice_back(self):
+        self.write("nes", "073 Game (USA).nes", b"a")
+        self.write("nes", "Game (USA).nes", b"b")
+        self.scan()
+        self.build()
+        self.kept(good=[b"b"])
+        self.assertEqual(self.golden(), "outdated")
+        self.dat.set_rule(self.roms, False)
+        self.assertEqual((self.decide(), self.golden()), (["073 Game (USA).nes"], "current"))
+        self.assertEqual([len(item.changes) for item in self.dat.preview(self.roms, self.config)], [1])
+        self.assertFalse(self.dat.is_rule_on(self.roms))
+        self.dat.set_rule(self.roms, True)
+        self.assertEqual((self.golden(), self.decide()), ("outdated", ["Game (USA).nes"]))
+
+    def test_another_drive_letter_changes_nothing(self):
+        change = lambda base: [self.dat.RuleChange("Game", [base / "nes" / "a.nes"], [base / "nes" / "b.nes"])]
+        effects = []
+        for base in (Path("X:/roms"), Path("Y:/else/roms")):
+            collection = mock.Mock(root=base)
+            collection.stamp.return_value = None
+            self.dat.save_effect(collection, ["nes"], change(base))
+            effects.append(collection.set_stamp.call_args.args)
+        self.assertEqual(effects[0], effects[1])
+
+    def test_the_preview_names_what_goes_and_what_stays(self):
+        self.kept(("073 Game (USA).nes", b"a"), ("073 Game (USA).srm", b"save"), ("Game (USA).nes", b"b"),
+                  ("Same (USA).nes", b"s"), good=[b"b"])
+        found = self.dat.preview(self.roms, self.config)
+        self.assertEqual([row[:2] + row[3:] for row in self.dat.preview_rows(found)], [("nes", "Game", "Game (USA).nes")])
+        self.assertIn("073 Game (USA).nes", self.dat.preview_rows(found)[0][2])
+        before = CollectionSnapshot(self.roms)
+        self.dat.preview(self.roms, self.config)
+        assert_collection_unchanged(self, before)
+
+    def test_what_the_rule_decided_is_what_the_preview_says(self):
+        """Many games of every kind: the preview is the difference between the rule off and on."""
+        import random
+
+        chance, good, bad = random.Random(5), [], []
+        for game in range(40):
+            for name in chance.sample([f"Game {game} (USA).nes", f"07{game % 10} Game {game} (USA).nes",
+                                       f"Game {game} (Japan).nes", f"Game {game} (USA) [!].nes",
+                                       f"Game {game} (USA) [b1].nes", f"Game {game} (USA) (Rev 1).nes"], 3):
+                content = name.encode()
+                self.write("nes", name, content)
+                chance.choice([good, bad, [], []]).append(content)
+        _before, on = self.kept(good=good, bad=bad)
+        self.dat.set_rule(self.roms, False)
+        off = self.decide()
+        changes = [change for item in self.dat.preview(self.roms, self.config) for change in item.changes]
+        self.assertGreater(len(changes), 5)
+        goes = {path.name for change in changes for path in change.goes}
+        self.assertEqual(goes, set(off) - set(on))
+        self.assertLessEqual(set(on) - set(off), {path.name for change in changes for path in change.stays})
+
+
+class DatRuleBase(DatPageBase):
+    """A golden copy built before the lists came, which one game of them would change."""
+
+    def setUp(self):
+        import workbench_golden
+
+        super().setUp()
+        self.write("nes", "073 Twin (USA).nes", b"unknown")
+        self.write("nes", "Twin (USA).nes", b"known")
+        self.scan()
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.lists(self.entry("Twin (USA)", b"known"))
+
+
+class DatRuleWindowTests(DatRuleBase):
+
+    analyze = OverviewTerminalBase.analyze
+    open_page, finish = DatWindowTests.open_page, DatWindowTests.finish
+
+    def state(self, window):
+        return window.overview_panel.rows["nes"].golden
+
+    def test_check_preview_and_switch(self):
+        window, panel = self.open_page(answers=["all", "preview"])
+        self.assertTrue(panel.rule.get())
+        self.assertEqual(self.state(window), "current")
+        panel.check()
+        self.finish(window)
+        self.assertIn("this many games: 1", self.asked[-1])
+        preview = panel.choosing
+        self.assertEqual(preview.rows, [("nes", "Twin", "073 Twin (USA).nes", "Twin (USA).nes")])
+        self.assertIn("Goes: 073 Twin (USA).nes", preview.detail.cget("text"))
+        window._on_escape()
+        self.assertEqual((panel.choosing, window.dat_panel), (None, panel))
+        window._on_escape()
+        self.assertEqual((window.dat_panel, self.state(window)), (None, "outdated"))
+        self.assertTrue(window._overview_keys_work())
+        window.open_dat()
+        panel = window.dat_panel
+        panel.rule_box.invoke()
+        panel.preview_button.invoke()
+        self.finish(window)
+        self.assertIn("is off", panel.choosing.text)
+        window.go_station("collection")
+        self.assertEqual((window.dat_panel, self.state(window)), (None, "current"))
+
+    def test_closing_unchanged_reads_nothing(self):
+        window, _panel = self.open_page()
+        with mock.patch.object(window, "show_overview") as show:
+            window.close_dat()
+        show.assert_not_called()
+
+    def test_stopping_the_preview_shows_none(self):
+        window, panel = self.open_page()
+        with mock.patch.object(self.dat, "preview", side_effect=lambda *_values: panel.stop.wait(10) and []):
+            panel.preview()
+            panel.stop_work()
+            self.finish(window)
+        self.assertIsNone(panel.choosing)
+
+
+class DatRuleTerminalTests(DatRuleBase, unittest.IsolatedAsyncioTestCase):
+
+    app, settle, analyze = OverviewTerminalBase.app, OverviewTerminalBase.settle, OverviewTerminalBase.analyze
+    page = DatTerminalTests.page
+
+    def setUp(self):
+        super().setUp()
+        try:
+            import rom_cleanup_workbench_tui as tui
+        except ImportError as error:
+            self.skipTest(f"Textual missing: {error}")
+        self.tui = tui
+        self.settings = self.roms.parent / "settings.json"
+
+    async def test_check_preview_and_switch(self):
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 40)) as pilot:
+            page = await self.page(app, pilot)
+            overview = app.screen_stack[-2]
+            self.assertEqual(overview.rows["nes"].golden, "current")
+            page.action_check()
+            await self.settle(app, pilot)
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertIn("this many games: 1", app.screen.message)
+            app.screen.dismiss(True)
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.DatPreviewScreen)
+            self.assertIn("073 Twin (USA).nes", str(app.screen.query_one("#dat-detail").render()))
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            await pilot.press("escape")
+            await self.settle(app, pilot)
+            self.assertEqual((app.screen, overview.rows["nes"].golden), (overview, "outdated"))
+            page = await self.page(app, pilot)
+            await pilot.click("#dat-rule")
+            await pilot.pause()
+            self.assertFalse(self.dat.is_rule_on(self.roms))
+            page.action_preview()
+            await self.settle(app, pilot)
+            self.assertIn("is off", app.screen.text)
+            app.go_station("collection")
+            await self.settle(app, pilot)
+            self.assertEqual((app.screen, overview.rows["nes"].golden), (overview, "current"))

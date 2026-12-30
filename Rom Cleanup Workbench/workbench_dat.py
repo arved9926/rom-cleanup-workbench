@@ -893,6 +893,11 @@ def _systems(collection) -> dict[str, str]:
     from workbench_distribute import split_distributed
     from workbench_platforms import system_of
 
+    # asked for every folder of the overview: worked out once, until something is written, here or elsewhere
+    state = collection._db.total_changes, collection._db.execute("PRAGMA data_version").fetchone()[0]
+    kept = getattr(collection, "_dat_systems", None)
+    if kept is not None and kept[0] == state:
+        return kept[1]
     rows = collection._db.execute("SELECT folder, system, merge_into FROM platforms "
                                   "WHERE last_scan IS NOT NULL AND no_games = 0").fetchall()
     assigned = {folder: system for folder, system, _target in rows}
@@ -913,6 +918,7 @@ def _systems(collection) -> dict[str, str]:
         system = assigned[folder] or by_name(folder) or (target and (assigned.get(target) or by_name(target)))
         if system:
             systems[folder] = _VARIANTS.get(system, system)
+    collection._dat_systems = state, systems
     return systems
 
 
@@ -991,15 +997,18 @@ def import_work(root: Path, path: Path, stop, older: bool = False):
     return work
 
 
-def check_work(plan: CheckPlan, stop):
-    """work(report) for the background: checks the plan's files."""
+def check_work(plan: CheckPlan, stop, load_config):
+    """work(report) for the background: checks the plan's files, then looks at what that changes in the choice."""
     def work(report) -> CheckOutcome:
         from workbench_db import shown_key
         from workbench_golden import megabytes
 
-        return run_check(plan, lambda folder, done, total, left: report(
+        outcome = run_check(plan, lambda folder, done, total, left: report(
             tr("dat.checking", platform=shown_key(folder), done=megabytes(done), total=megabytes(total)) + left,
             done, total), stop)
+        if not outcome.stopped and is_rule_on(plan.root):
+            outcome.preview = preview_work(plan.root, load_config, stop)(report)
+        return outcome
     return work
 
 
@@ -1041,6 +1050,162 @@ def checked_of(collection, folder: str) -> dict[str, Verdict]:
     results = store.results(folder, system)
     return {name: results.get(name) or Verdict(OPEN) for name, (size, _mtime) in collection.file_stamps(folder).items()
             if _counts(name, size)}
+
+
+# The rule: a verified file is preferred ---------------------------------------------------------------
+#
+# Region and version come first; the lists decide only where the files of a game fit equally well (and a file known as
+# faulty stays only where there is no other). k and x and the favorites count after it.
+
+_RULE = "dat_rule"
+_LISTED = {GOOD: "good", RENAMED: "good", BAD: "bad", OPEN: "open"}
+
+
+def rule_on(collection) -> bool:
+    """Whether verified files are preferred: from the first list on, until switched off for this repository."""
+    return collection.stamp(_RULE) != "off"
+
+
+def set_rule(root: Path, on: bool) -> None:
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        collection.set_stamp(_RULE, "on" if on else "off")
+
+
+def is_rule_on(root: Path) -> bool:
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        return rule_on(collection)
+
+
+def listed_as(verdict: Verdict) -> str:
+    """The result as the rules use it (rom_cleanup_workbench.Entry.listed)."""
+    return _LISTED.get(verdict.result, "other")
+
+
+@dataclass
+class RuleChange:
+    """A game of which another file stays because of the lists. The files as (folder, name)."""
+
+    title: str
+    goes: list[Path]
+    stays: list[Path]
+
+
+def changes_between(without: list, results: list) -> list[RuleChange]:
+    """Compares the decision without the lists with the one they had a say in."""
+    from rom_cleanup_workbench import save_file_stem
+    from workbench_db import file_key
+
+    before = {file_key(entry.path) for result in without for entry in result.keep}
+    changes = []
+    for result in results:
+        goes = [entry.path for entry in result.marked if file_key(entry.path) in before]
+        comes = [entry.path for entry in result.keep if file_key(entry.path) not in before]
+        if goes or comes:
+            stays = comes or [entry.path for entry in result.keep if save_file_stem(entry.path) is None]
+            changes.append(RuleChange(result.title, goes, stays))
+    return changes
+
+
+def _effect_key(folder: str) -> str:
+    return "dat_effect|" + folder
+
+
+def effect_of(collection, folder: str) -> str:
+    """A short mark of what the lists changed in a platform; "" where they changed nothing."""
+    return collection.stamp(_effect_key(folder)) or ""
+
+
+def save_effect(collection, folders: list[str], changes: list[RuleChange]) -> None:
+    """Kept with the platform that receives. Without the paths before the folder: another drive letter is no change."""
+    from workbench_db import folder_path
+
+    bases = [(folder, folder_path(collection.root, folder)) for folder in folders]
+
+    def short(path: Path) -> str:
+        return next((f"{folder}/{path.relative_to(base).as_posix()}" for folder, base in bases
+                     if path.is_relative_to(base)), path.name)
+
+    lines = sorted(f"{sign}{short(path)}" for change in changes
+                   for sign, paths in (("-", change.goes), ("+", change.stays)) for path in paths)
+    effect = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest() if lines else ""
+    for folder in folders:
+        own = effect if folder == folders[0] else ""
+        if effect_of(collection, folder) != own:
+            collection.set_stamp(_effect_key(folder), own)
+
+
+def rule_lines(collection, folder: str) -> list[str]:
+    """What the decision of a folder depends on: its files with a result, while the rule is on."""
+    if not has_lists(collection) or not rule_on(collection):
+        return []
+    return [f"{name}\t{listed_as(verdict)}" for name, verdict in sorted(results_of(collection, folder).items())]
+
+
+@dataclass
+class PlatformChanges:
+    folder: str
+    changes: list[RuleChange]
+
+
+def preview(root: Path, config, progress=None, stop=None) -> list[PlatformChanges]:
+    """What the rule changes in every platform, on or off, without changing anything. progress(folder, done, total)."""
+    from workbench_db import Collection, folder_path, rule_changes
+
+    found = []
+    with Collection(root) as collection:
+        if not has_lists(collection):
+            return []
+        folders = [folder for (folder,) in collection._db.execute(
+            "SELECT folder FROM platforms WHERE last_scan IS NOT NULL AND no_games = 0 ORDER BY folder")]
+        folders = [folder for folder in folders if (target := collection.merge_target(folder)) is None
+                   or not folder_path(root, target).is_dir()]
+        for done, folder in enumerate(folders):
+            if stop is not None and stop.is_set():
+                break
+            if progress is not None:
+                progress(folder, done, len(folders))
+            changes = rule_changes(collection, root, folder, config)
+            if changes:
+                found.append(PlatformChanges(folder, changes))
+    return found
+
+
+def preview_work(root: Path, load_config, stop):
+    """work(report) for the background: the preview. load_config: gives the settings the rules go by."""
+    def work(report) -> list[PlatformChanges]:
+        from workbench_db import shown_key
+
+        return preview(root, load_config(), lambda folder, done, total: report(
+            tr("dat.preview_reading", platform=shown_key(folder)), done, total), stop)
+    return work
+
+
+def preview_rows(found: list[PlatformChanges]) -> list[tuple[str, str, str, str]]:
+    """(platform, game, what goes, what stays) for the page in the window and the terminal."""
+    from workbench_db import shown_key
+
+    def names(paths: list[Path]) -> str:
+        return ", ".join(path.name for path in paths)
+
+    return [(shown_key(item.folder), change.title, names(change.goes), names(change.stays))
+            for item in found for change in item.changes]
+
+
+def preview_text(found: list[PlatformChanges], on: bool) -> str:
+    """The lines above the preview."""
+    from rom_cleanup_workbench import save_file_stem
+
+    count = sum(len(item.changes) for item in found)
+    lines = [tr("dat.preview_on" if on else "dat.preview_off", count=count)] if count else [tr("dat.preview_none")]
+    saves = sum(1 for item in found for change in item.changes for path in change.goes
+                if save_file_stem(path) is not None)
+    if saves:
+        lines.append(tr("dat.preview_saves", count=saves))
+    return "\n".join(lines)
 
 
 def verdict_text(verdict: Verdict) -> str:
@@ -1138,6 +1303,7 @@ class CheckOutcome:
     changed: int = 0  # files that are no longer as the last scan saw them
     few: list[str] = field(default_factory=list)  # platforms almost nothing of which is in the list
     stopped: bool = False
+    preview: list = field(default_factory=list)  # PlatformChanges, while the rule is on
 
     def message(self) -> str:
         count = self.results.get
@@ -1149,6 +1315,8 @@ class CheckOutcome:
         if self.changed:
             lines.append(tr("dat.changed_since", count=self.changed))
         lines += [tr("dat.few_matches", platform=folder) for folder in self.few]
+        if self.preview:
+            lines.append(tr("dat.preview_after_check", count=sum(len(item.changes) for item in self.preview)))
         return "\n".join(lines)
 
 
