@@ -25237,3 +25237,261 @@ class DatMarkTerminalTests(DatCheckBase, unittest.IsolatedAsyncioTestCase):
             self.assertIn("Good (USA).nes: ✓ Verified", app.screen.text().plain)
         first, second = _hanging(_cell("    + ✓ A Long Name of a Game (USA).nes"), 26).plain.split("\n")[:2]
         self.assertEqual(first.index("A Long"), len(second) - len(second.lstrip()))
+
+
+class DatProfileBase(DatCheckBase):
+    """A golden copy with a verified, an unknown, a changed and a faulty game, and a platform without a list."""
+
+    def setUp(self):
+        import workbench_golden
+
+        super().setUp()
+        for name, content in (("001 Good (USA).nes", b"good"), ("Mine (USA).nes", b"mine"),
+                              ("Known (USA).nes", b"changed"), ("Broken (USA).nes", b"broken")):
+            self.write("nes", name, content)
+        self.write("snes", "Other (USA).sfc", b"other")
+        self.scan()
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.lists(self.entry("Good (USA)", b"good"), self.entry("Known (USA)", b"known"),
+                   self.entry("Broken (USA)", b"broken", status="baddump"))
+        self.card = self.roms.parent / "card"
+
+    def profile(self, **rules):
+        import workbench_profiles
+
+        return workbench_profiles.Profile("Card", "batocera", games_dir=str(self.card), **{"checked": "verified", **rules})
+
+    def selection(self, **rules):
+        import workbench_profiles
+
+        return workbench_profiles.select(self.roms, self.profile(**rules))
+
+    def taken(self, **rules):
+        return sorted(Path(choice.rom).stem.replace("001 ", "") for choice in self.selection(**rules).taken())
+
+    def plan(self, **rules):
+        import workbench_export
+
+        return workbench_export.export_plan(self.roms, "batocera", self.config, profile=self.profile(**rules))
+
+
+class DatProfileTests(DatProfileBase):
+
+    def test_only_verified_games_go_along(self):
+        self.check()
+        self.assertEqual(self.taken(), ["Good (USA)", "Other (USA)"])
+        self.assertEqual({choice.reason for choice in self.selection().choices}, {None, "checked"})
+        self.assertEqual(len(self.taken(checked=None)), 5)
+        self.assertEqual(self.selection(checked=None).no_list, [])
+        import workbench_golden
+
+        page = workbench_golden.golden_page(self.roms, None, selection=self.selection())
+        self.assertEqual({game.reason for game in page.games}, {None, "checked"})
+
+    def test_a_platform_without_a_list_goes_whole(self):
+        self.check()
+        self.assertEqual(self.selection().no_list, ["snes"])
+        self.assertIn("no list for 1 platform. All of its games go along: snes", self.plan().message())
+        self.assertNotIn("no list", self.plan(checked=None).message())
+        self.dat.remove_lists(self.roms)
+        self.assertEqual((len(self.taken()), self.selection().no_list), (5, ["nes", "snes"]))
+
+    def test_unchecked_games_are_named_first(self):
+        selection = self.selection()
+        self.assertEqual((len(selection.taken()), len(selection.not_checked)), (5, 4))
+        self.assertIn("Games not checked yet, which go along: 4", self.plan().message())
+        check = self.dat.device_plan(self.roms, selection)
+        self.assertEqual({task.rom for task in check.tasks}, {file for files in selection.not_checked.values()
+                                                              for _folder, file in files})
+        self.assertIn("4 games are not checked yet", self.dat.device_question(check, selection))
+        # what the device does not get is not checked for it
+        few = self.selection(by_hand={path: False for path in ("nes/Mine (USA).nes", "nes/Known (USA).nes")})
+        self.assertEqual(len(self.dat.device_plan(self.roms, few).tasks), 2)
+        self.check()
+        self.assertEqual(self.selection().not_checked, {})
+        self.assertNotIn("not checked", self.plan().message())
+
+    def test_what_cannot_be_checked_goes_along(self):
+        import workbench_golden
+
+        self.write("nes", "Packed (USA).7z", b"7z\xbc\xaf\x27\x1c" + bytes(40))
+        self.scan()
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.check()
+        self.assertEqual(self.results()["Packed (USA).7z"], "unchecked")
+        self.assertIn("Packed (USA)", self.taken())
+
+    def test_taken_by_hand_goes_along(self):
+        import workbench_profiles
+
+        self.check()
+        workbench_profiles.save_profile(self.roms, self.profile())
+        [profile] = workbench_profiles.load_profiles(self.roms)
+        selection = workbench_profiles.select(self.roms, profile)
+        [mine] = [choice for choice in selection.choices if choice.rom == "Mine (USA).nes"]
+        self.assertEqual(workbench_profiles.choose_by_hand(self.roms, selection, [mine], True), 1)
+        [profile] = workbench_profiles.load_profiles(self.roms)
+        taken = {choice.rom for choice in workbench_profiles.select(self.roms, profile).taken()}
+        self.assertIn("Mine (USA).nes", taken)
+        self.assertEqual((profile.checked, profile.by_hand), ("verified", {"nes/Mine (USA).nes": True}))
+
+    def test_an_old_profile_loads(self):
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, self.profile(checked=None))
+        with contextlib.closing(self.open()) as collection, collection._db:
+            [(text,)] = collection._db.execute("SELECT rules_json FROM profiles").fetchall()
+            rules = json.loads(text)
+            del rules["checked"]
+            collection._db.execute("UPDATE profiles SET rules_json = ?", (json.dumps(rules),))
+        [profile] = workbench_profiles.load_profiles(self.roms)
+        self.assertIsNone(profile.checked)
+
+    def test_the_games_of_an_included_collection_count_too(self):
+        import workbench_golden
+
+        other = self.elsewhere() / "other"
+        (other / "nes").mkdir(parents=True)
+        (other / "nes" / "Theirs (USA).nes").write_bytes(b"theirs")
+        (other / "nes" / "Foreign (USA).nes").write_bytes(b"foreign")
+        with contextlib.closing(self.open()) as collection:
+            collection.add_source("Other", other)
+        self.scan()
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.lists(self.entry("Good (USA)", b"good"), self.entry("Theirs (USA)", b"theirs"), version="20261225-000000")
+        self.assertEqual(len(self.selection().not_checked), 6)
+        self.check()
+        self.assertEqual(self.taken(), ["Good (USA)", "Other (USA)", "Theirs (USA)"])
+
+    def test_the_device_says_it(self):
+        import workbench_devices
+
+        lines = dict(workbench_devices.rules(self.profile(), workbench_devices.Device("Card")))
+        self.assertEqual(lines["Check with No-Intro"], "Only verified games")
+        self.assertIn("Only verified games", workbench_devices.form_text(self.profile(), "more"))
+        self.assertNotIn("Check with No-Intro", dict(workbench_devices.rules(self.profile(checked=None),
+                                                                             workbench_devices.Device("Card"))))
+
+
+class DatProfileWindowTests(DatProfileBase):
+
+    analyze = OverviewTerminalBase.analyze
+
+    def export(self, *answers):
+        """What the questions of an export say; answers: what they get."""
+        window = OverviewWindowBase.make_window(self, self.roms)
+        window.open_folder(self.roms)
+        asked, answers = [], list(answers)
+
+        def ask(_kind, _title, message, buttons, _default, *_rest, **_more):
+            asked.append((message, [value for _key, value in buttons]))
+            return answers.pop(0)
+
+        with mock.patch.object(window, "ask", ask), mock.patch("rom_cleanup_workbench_window.messagebox.showinfo"), \
+                mock.patch("rom_cleanup_workbench_window.messagebox.showwarning"):
+            window.export_to("batocera", profile=self.profile())
+            deadline = time.monotonic() + 30
+            while (window._busy is not None or answers) and time.monotonic() < deadline:
+                window.root.update()
+                time.sleep(0.01)
+        self.assertEqual((window._busy, answers), (None, []))
+        return asked, sorted(path.name for path in self.card.rglob("*.nes"))
+
+    def test_the_check_comes_before_the_export(self):
+        self.dat.set_rule(self.roms, False)
+        asked, files = self.export("check", True)
+        self.assertEqual([values for _message, values in asked], [["check", "go", None], [True, False]])
+        self.assertIn("4 games are not checked yet", asked[0][0])
+        self.assertNotIn("not checked", asked[1][0])
+        self.assertEqual(len(files), 1)
+
+    def test_without_the_check_they_go_along(self):
+        asked, files = self.export("go", True)
+        self.assertIn("Games not checked yet, which go along: 4", asked[1][0])
+        self.assertEqual(len(files), 4)
+
+    def test_cancel_writes_nothing(self):
+        asked, files = self.export(None)
+        self.assertEqual((len(asked), files, self.results()), (1, [], {}))
+
+    def test_the_form(self):
+        import workbench_profiles
+
+        workbench_profiles.save_profile(self.roms, self.profile(checked=None))
+        window = OverviewWindowBase.make_window(self, self.roms)
+        window.open_folder(self.roms)
+        window._g_key()
+        window.go_station("devices")
+        window.edit_profile()
+        form = window.profile_form
+        self.assertEqual((form.checked.get(), form.state() == form.saved), ("All games", True))
+        form.checked.current(1)
+        self.assertNotEqual(form.state(), form.saved)
+        window.save_profile()
+        self.assertEqual(workbench_profiles.load_profiles(self.roms)[0].checked, "verified")
+        window.edit_profile()
+        self.assertEqual(window.profile_form.checked.get(), "Only verified games")
+        window.leave_profile_form()
+
+
+class DatProfileTerminalTests(DatProfileBase, unittest.IsolatedAsyncioTestCase):
+
+    app, settle, analyze = OverviewTerminalBase.app, OverviewTerminalBase.settle, OverviewTerminalBase.analyze
+
+    def setUp(self):
+        super().setUp()
+        try:
+            import rom_cleanup_workbench_tui as tui
+        except ImportError as error:
+            self.skipTest(f"Textual missing: {error}")
+        self.tui = tui
+        self.settings = self.roms.parent / "settings.json"
+
+    async def devices(self, app, pilot):
+        await self.settle(app, pilot)
+        app.go_station("devices")
+        await self.settle(app, pilot)
+        return app.screen
+
+    async def until(self, pilot, reached):
+        for _ in range(400):
+            if reached():
+                return
+            await pilot.pause(0.05)
+        self.fail("not reached")
+
+    async def test_the_check_comes_before_the_export(self):
+        self.dat.set_rule(self.roms, False)
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.devices(app, pilot)
+            app.export_to("batocera", profile=self.profile())
+            await self.until(pilot, lambda: isinstance(app.screen, self.tui.QuestionScreen))
+            question = app.screen
+            self.assertIn("4 games are not checked yet", question.message)
+            question.dismiss("check")
+            await self.until(pilot, lambda: isinstance(app.screen, self.tui.QuestionScreen) and app.screen is not question)
+            self.assertNotIn("not checked", app.screen.message)
+            self.assertEqual(self.results()["001 Good (USA).nes"], "renamed")
+            app.screen.dismiss(True)
+            await self.until(pilot, lambda: not app.deleting and any(self.card.rglob("*.nes")))
+            await self.settle(app, pilot)
+        self.assertEqual(len(list(self.card.rglob("*.nes"))), 1)
+
+    async def test_the_form(self):
+        import workbench_profiles
+        from textual.widgets import Select
+
+        workbench_profiles.save_profile(self.roms, self.profile(checked=None))
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.devices(app, pilot)
+            await pilot.press("e")
+            await self.until(pilot, lambda: app.screen.query("#profile-checked"))
+            form = app.screen
+            self.assertEqual(form.query_one("#profile-checked", Select).value, "all")
+            form.query_one("#profile-checked", Select).value = "verified"
+            await pilot.pause()
+            self.assertIn("Only verified games", str(form.query_one("#profile-chosen-more").render()))
+            form.action_save()
+            await self.until(pilot, lambda: workbench_profiles.load_profiles(self.roms)[0].checked == "verified")

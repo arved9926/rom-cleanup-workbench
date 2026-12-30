@@ -86,6 +86,7 @@ class Profile:
     games_dir: str | None = None
     esde_dir: str | None = None
     doubles: str | None = None  # the same game several times in a folder: None all, else of DOUBLES (Merkliste 155)
+    checked: str | None = None  # what the lists of known games say (P1): None all, else of CHECKED
     # x and k on the golden copy's page (Merkliste 153): "nes/Contra.nes" -> brought in (True) or left out (False)
     # whatever the rules say. None: not asked for (a form does not know them), saving keeps the stored ones.
     by_hand: dict | None = None
@@ -98,11 +99,12 @@ class Profile:
         return {"platforms": self.platforms, "year_from": self.year_from, "year_to": self.year_to,
                 "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata,
                 "min_stars": self.min_stars, "games_dir": self.games_dir, "esde_dir": self.esde_dir,
-                "doubles": self.doubles, "by_hand": self.by_hand or {}, "leave_out": self.leave_out,
+                "doubles": self.doubles, "checked": self.checked, "by_hand": self.by_hand or {}, "leave_out": self.leave_out,
                 "target_id": self.target_id}
 
 
 DOUBLES = ("larger", "smaller")  # of a game that is there several times only the larger or the smaller one
+CHECKED = ("verified",)  # only games whose files are in the lists; what no list can judge goes along
 
 
 # The metadata a profile can ask for, in the order of the form (names of workbench_db.METADATA_WEIGHTS).
@@ -157,7 +159,7 @@ def name_problem(name: str) -> str | None:
 
 def profile_from_form(name: str, backend: str, platforms, year_from: str, year_to: str, size_gb: str,
                       genres, metadata=(), stars: str = "", games_dir: str = "", esde_dir: str = "",
-                      doubles: str | None = None, transfer=TRANSFERS) -> Profile:
+                      doubles: str | None = None, transfer=TRANSFERS, checked: str | None = None) -> Profile:
     """The profile as a form (window or terminal) has it filled in: years and size as typed; transfer: what is ticked
     to go along. ValueError with a message for the user if a value is wrong."""
     from translations import tr
@@ -195,6 +197,7 @@ def profile_from_form(name: str, backend: str, platforms, year_from: str, year_t
                    metadata=[name for name in PROFILE_METADATA if name in set(metadata)], min_stars=min_stars,
                    games_dir=folders[0], esde_dir=folders[1] if backend in ("anbernic_android", "muos") else None,
                    doubles=doubles if doubles in DOUBLES else None,
+                   checked=checked if checked in CHECKED else None,
                    leave_out=[name for name in TRANSFERS if name not in set(transfer)])
 
 
@@ -218,7 +221,7 @@ def load_profiles(root: Path) -> list[Profile]:
     profiles = []
     lists = ("platforms", "genres", "metadata", "leave_out")
     keys = ("platforms", "year_from", "year_to", "genres", "max_bytes", "metadata", "min_stars", "games_dir", "esde_dir",
-            "doubles", "leave_out", "target_id")
+            "doubles", "checked", "leave_out", "target_id")
     for name, backend, rules in rows:
         values = json.loads(rules or "{}")
         profiles.append(Profile(name, backend, by_hand=values.get("by_hand") or {},
@@ -397,7 +400,7 @@ class Choice:
     size: int
     rating: float | None
     genre: int | None
-    # None: taken; left out: locked, platform, year, genre, metadata, rating, hand, double or size
+    # None: taken; left out: locked, platform, year, genre, metadata, rating, checked, hand, double or size
     reason: str | None = None
     parent_of: str | None = None  # an arcade parent set taken only because this clone of it is (Merkliste 43)
     rule: str | None = None  # what the profile's rules alone say, without the choices by hand
@@ -411,6 +414,10 @@ class Selection:
     choices: list  # [Choice]
     extra: dict  # folder -> its files that belong to no game (BIOS, helper files, .bin of a .cue not read)
     orphans: list = field(default_factory=list)  # [(folder, clone)]: taken arcade clones whose parent set is missing
+    # With the condition "only verified games" (P1): platforms with taken games and no list, and the taken games not
+    # checked yet, as (folder, rom) -> their files in the collection, as (folder, file)
+    no_list: list = field(default_factory=list)
+    not_checked: dict = field(default_factory=dict)
 
     def taken(self) -> list:
         return [choice for choice in self.choices if choice.reason is None]
@@ -701,6 +708,12 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
     with Collection(root) as collection:
         files = collection.golden_files()
         locked = collection.locked_games()
+        if profile.checked:
+            from workbench_dat import golden_results
+
+            results = golden_results(collection, files)
+        else:
+            results = None
     sizes: dict[str, dict[str, int]] = {}
     for path, (_folder, source, size, _mtime) in files.items():
         name, _, relative = path.partition("/")
@@ -777,6 +790,8 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
                 choice.reason = "metadata"
             elif profile.min_stars and (choice.rating or 0) * 5 < profile.min_stars - 1e-6:
                 choice.reason = "rating"
+            elif results is not None and results.is_out(f"{name}/{relative}" for relative in game_files):
+                choice.reason = "checked"
             choice.rule = choice.reason
             if choice.reason != "locked" and f"{name}/{rom}" in by_hand:
                 choice.by_hand = by_hand[f"{name}/{rom}"]
@@ -806,6 +821,13 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
         _fill_limit(choices, extra_size, profile.max_bytes)
     if golden is not None:
         selection.orphans = _take_parents(golden, choices)
+    if results is not None:
+        taken = selection.taken()
+        selection.no_list = sorted(({choice.folder for choice in taken} | selection.whole) - results.listed,
+                                   key=str.casefold)
+        for choice in taken:
+            if waiting := results.waiting(f"{choice.folder}/{relative}" for relative in choice.files):
+                selection.not_checked[choice.folder, choice.rom] = waiting
     return selection
 
 

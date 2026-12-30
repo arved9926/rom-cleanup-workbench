@@ -4089,6 +4089,7 @@ class ProfileScreen(Page):
             ("profile.field.name", ""), ("profile.field.backend", ""), ("profile.field.years", ""),
             ("profile.field.size", ""), ("profile.field.stars", ""), ("profile.field.metadata", ""),
             ("profile.field.transfer", ""), ("profile.field.doubles", ""),
+            ("profile.field.checked", ""),
             ("profile.field.games_dir", "Targets/…/ROMs"), ("profile.field.esde_dir", f"Targets/…/{media_root(backend)}"))}
         from rich.cells import cell_len
 
@@ -4157,12 +4158,17 @@ class ProfileScreen(Page):
                                            id=f"profile-metadata-{name}", classes="profile-metadata", compact=True)
                     yield hint("profile.field.metadata")
                 with Horizontal(classes="edit-row"):  # a game there several times: all, the larger, the smaller (155)
-                    from workbench_profiles import DOUBLES
+                    from workbench_profiles import CHECKED, DOUBLES
 
                     yield label("profile.field.doubles")
                     yield Select([(tr(f"profile.doubles.{name}"), name) for name in ("both", *DOUBLES)],
                                  value=(profile.doubles if profile is not None else None) or "both", allow_blank=False,
                                  id="profile-doubles", compact=True)
+                with Horizontal(classes="edit-row"):  # what the lists of known games say (P1)
+                    yield label("profile.field.checked")
+                    yield Select([(tr(f"profile.checked.{name}"), name) for name in ("all", *CHECKED)],
+                                 value=(profile.checked if profile is not None else None) or "all", allow_blank=False,
+                                 id="profile-checked", compact=True)
                 # Merkliste 34: each list as wide as its longest entry, side by side on the left
                 heading = tr("profile.field.platforms")
                 names = [genre_name(number) + ("  " if main else "") for number, main in genre_items()]
@@ -4237,6 +4243,7 @@ class ProfileScreen(Page):
         fields = ("name", "year-from", "year-to", "size", "stars", "games-dir", "esde-dir")
         return (*(self.query_one(f"#profile-{name}", Input).value for name in fields),
                 self.query_one("#profile-backend", Select).value, self.query_one("#profile-doubles", Select).value,
+                self.query_one("#profile-checked", Select).value,
                 *(self.query_one(f"#profile-metadata-{name}").value for name in PROFILE_METADATA),
                 *(self.query_one(f"#profile-transfer-{name}").value for name in TRANSFERS),
                 *(frozenset(self.query_one(f"#profile-{name}", SelectionList).selected)
@@ -4315,7 +4322,8 @@ class ProfileScreen(Page):
             [name for name in PROFILE_METADATA if self.query_one(f"#profile-metadata-{name}").value],
             self.query_one("#profile-stars", Input).value, self.query_one("#profile-games-dir", Input).value,
             self.query_one("#profile-esde-dir", Input).value, self.query_one("#profile-doubles", Select).value,
-            [name for name in TRANSFERS if self.query_one(f"#profile-transfer-{name}").value])
+            [name for name in TRANSFERS if self.query_one(f"#profile-transfer-{name}").value],
+            self.query_one("#profile-checked", Select).value)
 
     def action_save(self) -> None:
         from workbench_profiles import save_profile
@@ -6592,9 +6600,11 @@ class WorkbenchApp(App):
         self._in_background(screen, lambda report: golden_plan(
             self.collection_root, config, scan=True, **golden_progress(report)), planned, banner=tr("golden.patience"))
 
-    def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
+    def export_to(self, backend: str, asked: bool = False, profile=None, checked: bool = False) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
-        golden copy that is missing or out of date is offered to be updated first."""
+        golden copy that is missing or out of date is offered to be updated first, and before that a check of the
+        games against the lists, for a device that gets only verified ones (P1; checked: asked already)."""
+        from workbench_dat import DEVICE_CHOICES, check_work, device_plan, device_question
         from workbench_cards import OTHER, UNKNOWN
         from workbench_export import (ExportNow, ExportOutcome, card_of, card_question, card_refusal, clear_and_export,
                                       export_plan, foreign_choices, foreign_text,
@@ -6616,6 +6626,28 @@ class WorkbenchApp(App):
             if error is not None or plan.problem:
                 self.show_message("error", title, error or plan.problem)
                 return
+            if not checked and plan.selection is not None and plan.selection.not_checked:
+                check = device_plan(root, plan.selection)
+
+                def check_first(answer) -> None:
+                    if answer is None:
+                        screen.show_status(tr("export.cancelled"))
+                    elif answer == "check":  # what it finds may change the golden copy too
+                        self._overview_rows = None
+                        self._in_background(screen, check_work(check, None, self.config_loader),
+                                            lambda _outcome, error: self.export_to(backend, asked, profile, checked=True)
+                                            if error is None else self.show_message("error", title, error),
+                                            banner=tr("export.checking_games"))
+                    else:
+                        go_on(plan)
+
+                if check.tasks:
+                    self.ask("question", title, device_question(check, plan.selection), DEVICE_CHOICES, "check",
+                             then=check_first)
+                    return
+            go_on(plan)
+
+        def go_on(plan) -> None:
             if plan.outdated and not asked:
                 def update(answer) -> None:
                     if answer is None:
@@ -6625,11 +6657,11 @@ class WorkbenchApp(App):
                         self._in_background(screen, lambda report: run_golden(golden_plan(root, config, scan=True),
                                                                               report),
                                             lambda _outcome, error: self.export_to(backend, asked=True,
-                                                                                   profile=profile)
+                                                                                   profile=profile, checked=True)
                                             if error is None else self.show_message("error", title, error),
                                             banner=tr("golden.patience"))
                     else:
-                        self.export_to(backend, asked=True, profile=profile)
+                        self.export_to(backend, asked=True, profile=profile, checked=True)
 
                 self.ask("question", title, tr("export.outdated", count=len(plan.outdated),
                                                folders=", ".join(_shown_key(key) for key in plan.outdated)),

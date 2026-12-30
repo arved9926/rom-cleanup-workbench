@@ -3015,7 +3015,7 @@ class ProfileForm:
             check = ttk.Checkbutton(going, text=tr(f"profile.transfer.{name}"), variable=self.transfer[name])
             check.grid(row=number // 3, column=number % 3, sticky="w", padx=(0, 10))
             entries.append(check)
-        from workbench_profiles import DOUBLES  # a game there several times: all, the larger, the smaller (155)
+        from workbench_profiles import CHECKED, DOUBLES  # a game there several times: all, the larger, the smaller (155)
 
         ttk.Label(fields, text=tr("profile.field.doubles"), wraplength=label_width).grid(row=7, column=0, sticky="w",
                                                                                          pady=3)
@@ -3025,12 +3025,20 @@ class ProfileForm:
                              else 0)
         self.doubles.grid(row=7, column=1, sticky="w", padx=(12, 0), pady=3)
         entries.append(self.doubles)
+        ttk.Label(fields, text=tr("profile.field.checked"), wraplength=label_width).grid(row=8, column=0, sticky="w",
+                                                                                         pady=3)
+        self.checked = ttk.Combobox(fields, width=30, state="readonly",
+                                    values=[tr(f"profile.checked.{name}") for name in ("all", *CHECKED)])
+        self.checked.current(CHECKED.index(profile.checked) + 1 if profile is not None and profile.checked in CHECKED
+                             else 0)
+        self.checked.grid(row=8, column=1, sticky="w", padx=(12, 0), pady=3)
+        entries.append(self.checked)
         # Where the export goes (Merkliste 35): empty for Targets; an SD card's ROMs, ES-DE's folder for Android
         self.games_dir = tk.StringVar(frame, (profile.games_dir or "") if profile is not None else "")
         self.esde_dir = tk.StringVar(frame, (profile.esde_dir or "") if profile is not None else "")
         for row, (key, variable, default) in enumerate((
                 ("profile.field.games_dir", self.games_dir, "Targets/…/ROMs"),
-                ("profile.field.esde_dir", self.esde_dir, f"Targets/…/{media_root(self.backends[self.backend.current()])}")), 8):
+                ("profile.field.esde_dir", self.esde_dir, f"Targets/…/{media_root(self.backends[self.backend.current()])}")), 9):
             label = ttk.Label(fields, text=tr(key, default=default), wraplength=label_width)
             label.grid(row=row, column=0, sticky="w", pady=3)
             place = ttk.Frame(fields)
@@ -3082,7 +3090,8 @@ class ProfileForm:
         return (*(variable.get() for variable in (self.name, self.year_from, self.year_to, self.size, self.stars,
                                                   self.games_dir, self.esde_dir, *self.metadata.values(),
                                                   *self.transfer.values())),
-                self.backend.current(), self.doubles.current(), frozenset(self.platforms.checked), frozenset(self.genres.checked))
+                self.backend.current(), self.doubles.current(), self.checked.current(),
+                frozenset(self.platforms.checked), frozenset(self.genres.checked))
 
     def _check_tree(self, frame, row: int, column: int, items, checked: set, heading: str = ""):
         """A list with a check mark per entry: a click or Space ticks or unticks it."""
@@ -3127,14 +3136,15 @@ class ProfileForm:
 
     def profile(self):
         """The profile as filled in; ValueError with a message for the user if a value is wrong."""
-        from workbench_profiles import DOUBLES, profile_from_form
+        from workbench_profiles import CHECKED, DOUBLES, profile_from_form
 
         return profile_from_form(self.name.get(), self.backends[self.backend.current()], self.platforms.checked,
                                  self.year_from.get(), self.year_to.get(), self.size.get(),
                                  self.genres.checked, [name for name, variable in self.metadata.items() if variable.get()],
                                  self.stars.get(), self.games_dir.get(), self.esde_dir.get(),
                                  (None, *DOUBLES)[self.doubles.current()],
-                                 [name for name, variable in self.transfer.items() if variable.get()])
+                                 [name for name, variable in self.transfer.items() if variable.get()],
+                                 (None, *CHECKED)[self.checked.current()])
 
     def _choose_folder(self, variable) -> None:
         """The program's own folder choice for a target folder (an SD card's ROMs), in place of the form, as
@@ -8229,9 +8239,11 @@ class ReviewWindow:
         if self._golden_page_free():
             self.export_profile()
 
-    def export_to(self, backend: str, asked: bool = False, profile=None) -> None:
+    def export_to(self, backend: str, asked: bool = False, profile=None, checked: bool = False) -> None:
         """The dry run in the background, one question with its result, then the copies into Targets. A
-        golden copy that is missing or out of date is offered to be updated first."""
+        golden copy that is missing or out of date is offered to be updated first, and before that a check of the
+        games against the lists, for a device that gets only verified ones (P1; checked: asked already)."""
+        from workbench_dat import DEVICE_CHOICES, check_work, device_plan, device_question
         from workbench_cards import OTHER, UNKNOWN
         from workbench_export import (ExportNow, card_of, card_question, card_refusal, clear_and_export, export_plan,
                                       foreign_choices, foreign_text, other_choices, others_question, others_suffice, run_export)
@@ -8251,6 +8263,21 @@ class ReviewWindow:
             if error is not None or plan.problem:
                 messagebox.showerror(title, error or plan.problem, parent=self.root)
                 return
+            if not checked and plan.selection is not None and plan.selection.not_checked:
+                check = self._wait_for(lambda: device_plan(root, plan.selection))
+                answer = self.ask("question", title, device_question(check, plan.selection), DEVICE_CHOICES,
+                                  "check") if check.tasks else "go"
+                if answer is None:
+                    self.status.set(tr("export.cancelled"))
+                    return
+                if answer == "check":  # what it finds may change the golden copy too
+                    self._overview_rows = None
+                    self._in_background(check_work(check, None, self.config_loader),
+                                        lambda _outcome, error: self.export_to(backend, asked, profile, checked=True)
+                                        if error is None
+                                        else messagebox.showerror(title, error, parent=self.root),
+                                        banner=tr("export.checking_games"))
+                    return
             if plan.outdated and not asked:
                 answer = self.ask("question", title, tr("export.outdated", count=len(plan.outdated),
                                                         folders=", ".join(_shown_key(key) for key in plan.outdated)),
@@ -8262,7 +8289,8 @@ class ReviewWindow:
                 if answer == "update":
                     self._overview_rows = None  # every platform may change: the overview is computed anew
                     self._in_background(lambda report: run_golden(golden_plan(root, config, scan=True), report),
-                                        lambda _outcome, error: self.export_to(backend, asked=True, profile=profile)
+                                        lambda _outcome, error: self.export_to(backend, asked=True, profile=profile,
+                                                                               checked=True)
                                         if error is None
                                         else messagebox.showerror(title, error, parent=self.root), writing=True,
                                         banner=tr("golden.patience"))

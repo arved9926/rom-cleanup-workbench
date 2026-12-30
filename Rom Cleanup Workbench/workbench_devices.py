@@ -647,6 +647,7 @@ def rules(profile, device: Device) -> list[tuple[str, str]]:
     lines = [(tr("devices.rule.platforms"), ", ".join(profile.platforms) or everything), *_rules_besides(profile)]
     lines.insert(-1 if profile.metadata else len(lines), (tr("devices.rule.rating"), tr(
         "devices.rule.stars", stars=f"{profile.min_stars:g}") if profile.min_stars else everything))
+    lines += _checked(profile)
     lines.append((tr("devices.rule.transfer"), _transferred(profile)))
     if profile.max_bytes:
         lines.append((tr("devices.rule.size"), gigabytes(profile.max_bytes)))
@@ -668,6 +669,10 @@ def _rules_besides(profile) -> list[tuple[str, str]]:
     if profile.metadata:
         lines.append((tr("devices.rule.only_with"), ", ".join(tr(f"profile.metadata.{name}") for name in profile.metadata)))
     return lines
+
+
+def _checked(profile) -> list[tuple[str, str]]:
+    return [(tr("profile.field.checked"), tr(f"profile.checked.{profile.checked}"))] if profile.checked else []
 
 
 def _transferred(profile) -> str:
@@ -693,6 +698,7 @@ def form_text(profile, group: str) -> str:
         lines.insert(0, (tr("devices.rule.platforms"), ", ".join(profile.platforms)))
     if profile.doubles:
         lines.append((tr("profile.field.doubles"), tr(f"profile.doubles.{profile.doubles}")))
+    lines += _checked(profile)
     return " · ".join(f"{name}: {value}" for name, value in lines) or tr("devices.form.none")
 
 

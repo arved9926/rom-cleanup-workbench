@@ -1316,6 +1316,19 @@ _EN = {
     "dat.preview_game": "Game",
     "dat.preview_goes": "Goes",
     "dat.preview_stays": "Stays",
+    "profile.field.checked": "Check with No-Intro",
+    "profile.checked.all": "All games",
+    "profile.checked.verified": "Only verified games",
+    "profile.reason.checked": "does not go along: not verified",
+    "devices.game.checked": "not verified",
+    "export.no_list": "There is no list for {count} platforms. All of their games go along: {folders}",
+    "export.no_list_one": "There is no list for {count} platform. All of its games go along: {folders}",
+    "export.not_checked": "Games not checked yet, which go along: {count}",
+    "export.check_question": "This device gets only verified games, but {count} games are not checked yet. Check them now? Without the check they go along.",
+    "export.check_question_one": "This device gets only verified games, but {count} game is not checked yet. Check it now? Without the check it goes along.",
+    "export.check_first": "Check now",
+    "export.unchecked": "Export without check",
+    "export.checking_games": "The games of the device are being checked against the lists. The export goes on afterwards.",
 }
 
 _DE = {
@@ -2610,6 +2623,19 @@ _DE = {
     "dat.preview_game": "Spiel",
     "dat.preview_goes": "Fällt weg",
     "dat.preview_stays": "Bleibt",
+    "profile.field.checked": "Abgleich mit No-Intro",
+    "profile.checked.all": "Alle Spiele",
+    "profile.checked.verified": "Nur geprüfte Spiele",
+    "profile.reason.checked": "geht nicht mit: nicht geprüft",
+    "devices.game.checked": "nicht geprüft",
+    "export.no_list": "Für {count} Plattformen gibt es keine Liste. Ihre Spiele gehen alle mit: {folders}",
+    "export.no_list_one": "Für {count} Plattform gibt es keine Liste. Ihre Spiele gehen alle mit: {folders}",
+    "export.not_checked": "Noch nicht geprüfte Spiele, die mitgehen: {count}",
+    "export.check_question": "Dieses Gerät bekommt nur geprüfte Spiele, aber {count} Spiele sind noch nicht geprüft. Jetzt prüfen? Ohne Prüfung gehen sie mit.",
+    "export.check_question_one": "Dieses Gerät bekommt nur geprüfte Spiele, aber {count} Spiel ist noch nicht geprüft. Jetzt prüfen? Ohne Prüfung geht es mit.",
+    "export.check_first": "Jetzt prüfen",
+    "export.unchecked": "Ohne Prüfung exportieren",
+    "export.checking_games": "Die Spiele des Geräts werden mit den Listen verglichen. Danach geht es mit dem Export weiter.",
 }
 
 _IT = {
@@ -3904,6 +3930,19 @@ _IT = {
     "dat.preview_game": "Gioco",
     "dat.preview_goes": "Escluso",
     "dat.preview_stays": "Resta",
+    "profile.field.checked": "Confronto con No-Intro",
+    "profile.checked.all": "Tutti i giochi",
+    "profile.checked.verified": "Solo giochi verificati",
+    "profile.reason.checked": "non va sul dispositivo: non verificato",
+    "devices.game.checked": "non verificato",
+    "export.no_list": "Per {count} piattaforme non c'è una lista. Tutti i loro giochi vengono inclusi: {folders}",
+    "export.no_list_one": "Per {count} piattaforma non c'è una lista. Tutti i suoi giochi vengono inclusi: {folders}",
+    "export.not_checked": "Giochi non ancora controllati che vengono inclusi: {count}",
+    "export.check_question": "Questo dispositivo riceve solo giochi verificati, ma {count} giochi non sono ancora controllati. Controllarli ora? Senza controllo vengono inclusi.",
+    "export.check_question_one": "Questo dispositivo riceve solo giochi verificati, ma {count} gioco non è ancora controllato. Controllarlo ora? Senza controllo viene incluso.",
+    "export.check_first": "Controlla ora",
+    "export.unchecked": "Esporta senza controllo",
+    "export.checking_games": "I giochi del dispositivo vengono confrontati con le liste. Poi l'esportazione continua.",
 }
 
 _ES = {
@@ -5196,6 +5235,19 @@ _ES = {
     "dat.preview_game": "Juego",
     "dat.preview_goes": "Se quita",
     "dat.preview_stays": "Se queda",
+    "profile.field.checked": "Comparación con No-Intro",
+    "profile.checked.all": "Todos los juegos",
+    "profile.checked.verified": "Solo juegos verificados",
+    "profile.reason.checked": "no va al dispositivo: no verificado",
+    "devices.game.checked": "no verificado",
+    "export.no_list": "Para {count} plataformas no hay lista. Todos sus juegos van incluidos: {folders}",
+    "export.no_list_one": "Para {count} plataforma no hay lista. Todos sus juegos van incluidos: {folders}",
+    "export.not_checked": "Juegos aún sin comprobar que van incluidos: {count}",
+    "export.check_question": "Este dispositivo recibe solo juegos verificados, pero {count} juegos aún no se han comprobado. ¿Comprobarlos ahora? Sin la comprobación van incluidos.",
+    "export.check_question_one": "Este dispositivo recibe solo juegos verificados, pero {count} juego aún no se ha comprobado. ¿Comprobarlo ahora? Sin la comprobación va incluido.",
+    "export.check_first": "Comprobar ahora",
+    "export.unchecked": "Exportar sin comprobar",
+    "export.checking_games": "Se comparan los juegos del dispositivo con las listas. Después continúa la exportación.",
 }
 
 _FR = {
@@ -6490,6 +6542,19 @@ _FR = {
     "dat.preview_game": "Jeu",
     "dat.preview_goes": "Part",
     "dat.preview_stays": "Reste",
+    "profile.field.checked": "Comparaison avec No-Intro",
+    "profile.checked.all": "Tous les jeux",
+    "profile.checked.verified": "Seulement les jeux vérifiés",
+    "profile.reason.checked": "ne part pas : non vérifié",
+    "devices.game.checked": "non vérifié",
+    "export.no_list": "Il n'y a pas de liste pour {count} plateformes. Tous leurs jeux sont pris : {folders}",
+    "export.no_list_one": "Il n'y a pas de liste pour {count} plateforme. Tous ses jeux sont pris : {folders}",
+    "export.not_checked": "Jeux pas encore vérifiés qui sont pris : {count}",
+    "export.check_question": "Cet appareil ne reçoit que des jeux vérifiés, mais {count} jeux ne le sont pas encore. Les vérifier maintenant ? Sans vérification, ils sont pris.",
+    "export.check_question_one": "Cet appareil ne reçoit que des jeux vérifiés, mais {count} jeu ne l'est pas encore. Le vérifier maintenant ? Sans vérification, il est pris.",
+    "export.check_first": "Vérifier maintenant",
+    "export.unchecked": "Exporter sans vérifier",
+    "export.checking_games": "Les jeux de l'appareil sont comparés aux listes. L'exportation continue ensuite.",
 }
 
 _JA = {
@@ -7782,6 +7847,19 @@ _JA = {
     "dat.preview_game": "ゲーム",
     "dat.preview_goes": "外れる",
     "dat.preview_stays": "残る",
+    "profile.field.checked": "No-Intro との照合",
+    "profile.checked.all": "すべてのゲーム",
+    "profile.checked.verified": "照合済みのゲームのみ",
+    "profile.reason.checked": "対象外: 照合済みではない",
+    "devices.game.checked": "照合済みではない",
+    "export.no_list": "{count} 個のプラットフォームにはリストがありません。そのゲームはすべて対象になります: {folders}",
+    "export.no_list_one": "{count} 個のプラットフォームにはリストがありません。そのゲームはすべて対象になります: {folders}",
+    "export.not_checked": "未照合のまま対象になるゲーム: {count}",
+    "export.check_question": "このデバイスは照合済みのゲームのみを対象にしますが、{count} 個のゲームが未照合です。今すぐ照合しますか? 照合しない場合は対象になります。",
+    "export.check_question_one": "このデバイスは照合済みのゲームのみを対象にしますが、{count} 個のゲームが未照合です。今すぐ照合しますか? 照合しない場合は対象になります。",
+    "export.check_first": "今すぐ照合",
+    "export.unchecked": "照合せずにエクスポート",
+    "export.checking_games": "デバイスのゲームをリストと照合しています。その後エクスポートを続けます。",
 }
 
 LANGUAGES = {"en": _EN, "de": _DE, "it": _IT, "es": _ES, "fr": _FR, "ja": _JA}

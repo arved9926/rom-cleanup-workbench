@@ -1074,7 +1074,7 @@ def new_media(root: Path, quick: bool = False) -> list[tuple]:
             name, _, rest = path.partition("/")
             own.setdefault(name, {})[rest] = listed
         names = _changed_folders(golden, collection) if quick else sorted(own)
-        roms = _SourceRoms(root)
+        roms = SourceRoms(root)
         infos: dict[str, dict] = {}
         for name, found in sorted(_walk_golden(golden, [name for name in names if name in own]).items()):
             known = {rest.casefold() for rest in own[name]}
@@ -1167,7 +1167,7 @@ def take_back_scraped(root: Path, folders: list[str] | None = None) -> TakeBack:
     counted: set[tuple] = set()  # (platform folder, rom)
     with Collection(root) as collection:
         files = collection.golden_files()
-        roms = _SourceRoms(root)
+        roms = SourceRoms(root)
         infos: dict[str, dict] = {}
         for name in folders:
             entries = _read_entries(golden / name / "gamelist.xml")
@@ -1541,7 +1541,7 @@ def _source_key(root: Path, source: Path) -> str:
     return text
 
 
-class _SourceRoms:
+class SourceRoms:
     """_source_key's way back: the game's file in its platform folder, as the database names it. The files of an
     included collection are kept with their whole path, those of a mixed folder with the real folder's
     (Merkliste 139)."""
@@ -2032,7 +2032,7 @@ def golden_page(root: Path, platform: str | None, state: str | None = None, sele
     title = tr("golden.view.title", platform=shown)
     if golden is None or not names:
         return GoldenPage(title, "", [("note", tr("golden.view.none", platform=shown))], None, name=shown)
-    source_roms = _SourceRoms(root)
+    source_roms = SourceRoms(root)
     blocks: list = []
     games: list = []
     decided = {}  # (golden folder, file) -> what the profile decides about its game

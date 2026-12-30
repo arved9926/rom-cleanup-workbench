@@ -1052,6 +1052,46 @@ def checked_of(collection, folder: str) -> dict[str, Verdict]:
             if _counts(name, size)}
 
 
+@dataclass
+class GoldenResults:
+    """What the lists say about the files of the golden copy, by the files of the collection they were copied from."""
+
+    results: dict[str, Verdict] = field(default_factory=dict)  # path in the golden copy -> result
+    sources: dict[str, tuple[str, str]] = field(default_factory=dict)  # the same path -> (folder, file)
+    listed: set[str] = field(default_factory=set)  # folders of the golden copy a list belongs to
+
+    def is_out(self, paths) -> bool:
+        """Whether a game of these files is not verified. Without a list, and where RCW cannot tell, it is not out."""
+        return any(self.results[path].result in (BAD, UNKNOWN, KNOWN_NAME) for path in paths if path in self.results)
+
+    def waiting(self, paths) -> list[tuple[str, str]]:
+        """Those of the files that are not checked yet, as (folder, file) of the collection."""
+        return [self.sources[path] for path in paths if path in self.results and self.results[path].result == OPEN]
+
+
+def golden_results(collection, files: dict) -> GoldenResults:
+    """files: Collection.golden_files(). A file of an included collection is kept with its whole path there."""
+    from workbench_golden import GAMELIST, SourceRoms
+
+    found = GoldenResults()
+    if not has_lists(collection):
+        return found
+    roms = SourceRoms(collection.root)
+    checked: dict[str, dict[str, Verdict]] = {}
+    for path, (folder, source, _size, _mtime) in files.items():
+        if source == GAMELIST or not folder:
+            continue
+        if folder not in checked:
+            checked[folder] = checked_of(collection, folder)
+        if not checked[folder]:
+            continue
+        found.listed.add(path.split("/", 1)[0])
+        rom = roms.rom(folder, source)
+        if rom in checked[folder]:
+            found.results[path], found.sources[path] = checked[folder][rom], (folder, rom)
+    return found
+
+
 # The rule: a verified file is preferred ---------------------------------------------------------------
 #
 # Region and version come first; the lists decide only where the files of a game fit equally well (and a file known as
@@ -1298,7 +1338,9 @@ class CheckPlan:
 
     def only(self, folders) -> "CheckPlan":
         """The part of these folders; what is read of it counts anew where the run begins."""
-        tasks = [task for task in self.tasks if task.folder in folders]
+        return self._part([task for task in self.tasks if task.folder in folders])
+
+    def _part(self, tasks: list[Task]) -> "CheckPlan":
         return CheckPlan(self.root, tasks, sum(self.reads.get((task.folder, task.rom), 0) for task in tasks),
                          self.reads)
 
@@ -1355,6 +1397,23 @@ def check_plan(root: Path, folders=None, again: bool = False) -> CheckPlan:
                            if not _is_read(known.get(task.rom)) and not _no_reading(task)}
     plan.bytes = sum(plan.reads.values())
     return plan
+
+
+def device_plan(root: Path, selection) -> CheckPlan:
+    """The check of the files that a device with "only verified games" gets and that have no result yet."""
+    files = {file for waiting in selection.not_checked.values() for file in waiting}
+    plan = check_plan(root, {folder for folder, _rom in files})
+    return plan._part([task for task in plan.tasks if (task.folder, task.rom) in files])
+
+
+def device_question(plan: CheckPlan, selection) -> str:
+    """Before the export: games of the device are not checked yet."""
+    count = len(selection.not_checked)
+    return (tr("export.check_question_one" if count == 1 else "export.check_question",
+               count=f"{count:,}".replace(",", " ")) + "\n\n" + plan.message())
+
+
+DEVICE_CHOICES = (("export.check_first", "check"), ("export.unchecked", "go"), ("settings.cancel", None))
 
 
 def _is_read(sums: dict[str, list[Sum]] | None) -> bool:

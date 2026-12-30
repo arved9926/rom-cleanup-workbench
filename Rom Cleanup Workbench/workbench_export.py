@@ -248,6 +248,12 @@ class ExportPlan:
             if len(self.orphans) > 10:
                 shown.append("…")
             lines.append(tr("export.orphans", count=len(self.orphans), sets=", ".join(shown)))
+        if self.selection is not None and self.selection.no_list:
+            folders = self.selection.no_list
+            lines.append(tr("export.no_list_one" if len(folders) == 1 else "export.no_list", count=len(folders),
+                            folders=", ".join(folders)))
+        if self.selection is not None and self.selection.not_checked:
+            lines.append(tr("export.not_checked", count=len(self.selection.not_checked)))
         if self.unsupported:
             shown = [f"{folder}/{game}" for folder, game in self.unsupported[:10]]
             if len(self.unsupported) > 10:
