@@ -1,5 +1,6 @@
-# Builds the container image for amd64 and arm64 and tries it the way it is used on a NAS. Nothing becomes public
-# here: the image goes into the package rom-cleanup-workbench-staging, which stays private for good.
+# Builds the container image for amd64 and arm64 and tries it the way it is used on a NAS. No release
+# comes out of it: the image goes into the package rom-cleanup-workbench-staging. That package belongs to this public
+# repository and is public like it: whoever knows its name can fetch the image.
 #
 # A push to the branch container-test, or a start by hand, is a trial: its images are called <version>-test<number>.
 # The branch is built with an invented access to ScreenScraper: no log of a trial can give the real one away.

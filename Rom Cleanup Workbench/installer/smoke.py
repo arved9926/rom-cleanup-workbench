@@ -17,7 +17,7 @@ def prepare(base: Path) -> None:
 
     base.mkdir(parents=True, exist_ok=True)
     practice = open_practice(base / "Practice", "en")
-    roms = next(folder for folder in practice.iterdir() if (folder / "nes").is_dir() and folder.name != "Golden Copy")
+    roms = next(folder for folder in sorted(practice.iterdir()) if (folder / "nes").is_dir() and folder.name != "Golden Copy")
     create_repository(base / "Repository", roms, "Smoke")
     print("prepared", roms)
 

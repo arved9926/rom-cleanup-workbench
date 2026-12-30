@@ -20686,6 +20686,23 @@ class DockerContainerTests(unittest.TestCase):
         self.assertEqual(Path(config), self.HERE / "redundanz_config.json")
         self.assertEqual(Path(settings), self.HERE / "rom_cleanup_workbench_settings.json")
 
+    def test_the_appimage_is_built_from_fixed_parts_for_both_processors(self):
+        """Merkliste 189: the build holds the access, so nothing it fetches may change unnoticed."""
+        script = (self.HERE / "installer" / "build_linux.sh").read_text(encoding="utf-8")
+        self.assertNotIn("/continuous/", script)
+        for processor in ("x86_64", "aarch64"):
+            part = script.split(f"    {processor})")[1].split(";;")[0]
+            for name in ("tool_sum", "runtime_sum"):
+                self.assertRegex(part, name + "=[0-9a-f]{64}\\b")
+        workflow = self.HERE.parent / ".github" / "workflows" / "appimage.yml"
+        if workflow.is_file():  # not in a copy of the program folder alone
+            text = workflow.read_text(encoding="utf-8")
+            for fixed in ("pyinstaller==", "textual==", "pillow=="):
+                version = script.split(fixed)[1].split()[0].rstrip(",")
+                self.assertIn(fixed + version, text)
+            for used in [line.split("uses: ")[1] for line in text.splitlines() if "uses: " in line]:
+                self.assertRegex(used, "@[0-9a-f]{40} ")
+
     def test_the_image_is_built_on_a_nas_whose_docker_has_no_buildkit(self):
         """The Docker of a Synology has no buildx: what is built there must do without the secret file's stage."""
         import shutil
