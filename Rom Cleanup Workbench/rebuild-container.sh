@@ -20,8 +20,9 @@ if [ ! -f Dockerfile ]; then
     exit 2
 fi
 echo "Building the image $IMAGE in $HERE ..."
-# BuildKit: the old way of building, still the default of Docker 20.10, knows no secret files
-$SUDO env DOCKER_BUILDKIT=1 docker build -t "$IMAGE" .
+# Without the stage that takes the access to ScreenScraper, which only the released image has: it needs BuildKit,
+# and the Docker of a Synology comes without it.
+sed -e '/ AS access$/,/^$/d' -e '/--from=access/d' Dockerfile | $SUDO docker build -t "$IMAGE" -f - .
 # the old image lost its name to the new one: without a name it only takes room
 $SUDO docker image prune -f >/dev/null
 echo "Done. Start the program with: sh start-container.sh"

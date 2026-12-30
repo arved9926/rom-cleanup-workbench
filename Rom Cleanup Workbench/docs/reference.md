@@ -37,10 +37,10 @@ On a NAS with Docker, on a Synology the Container Manager, the terminal version 
    cd "/volume1/docker/rom-cleanup-workbench/Rom Cleanup Workbench"
    ```
 
-2. **Build the image** (once, and after every new version of the program); shorter with `sh rebuild-container.sh`, which builds in the program folder from anywhere, asks for `sudo` and clears away the old image afterwards:
+2. **Build the image** (once, and after every new version of the program) with `rebuild-container.sh`. It builds in the program folder from anywhere, asks for `sudo` and clears away the old image afterwards. It needs no BuildKit, which the Docker of a Synology lacks:
 
    ```bash
-   sudo docker build -t rom-cleanup-workbench .
+   sh rebuild-container.sh
    ```
 
 3. **Start** with the script `workbench-docker.sh` and the folder the program is to open (a game repository or a collection). `-m` gives the container further folders, such as the folder in which collections and game repository lie side by side. Shorter: `sh start-container.sh` with the same arguments; without arguments it takes them from `start-container.conf` next to it (one argument per line, such as `-m` and below it the folder), which lies only on the NAS and does not belong in the repository:

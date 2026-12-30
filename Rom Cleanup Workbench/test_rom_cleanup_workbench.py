@@ -20549,6 +20549,27 @@ class DockerContainerTests(unittest.TestCase):
         self.assertEqual(Path(config), self.HERE / "redundanz_config.json")
         self.assertEqual(Path(settings), self.HERE / "rom_cleanup_workbench_settings.json")
 
+    def test_the_image_is_built_on_a_nas_whose_docker_has_no_buildkit(self):
+        """The Docker of a Synology has no buildx: what is built there must do without the secret file's stage."""
+        import shutil
+        import subprocess
+
+        if not (shutil.which("sh") and shutil.which("sed")):
+            self.skipTest("needs a shell")
+        script = (self.HERE / "rebuild-container.sh").read_text(encoding="utf-8")
+        self.assertNotIn("DOCKER_BUILDKIT", script)
+        command = next(line for line in script.splitlines() if line.startswith("sed "))
+        built = subprocess.run(["sh", "-c", command.split(" | ")[0]], cwd=self.HERE, capture_output=True, text=True,
+                               encoding="utf-8", check=True).stdout
+        instructions = [line for line in built.splitlines() if line and not line.startswith("#")]
+        self.assertNotIn("--mount", built)
+        self.assertNotIn("--from", built)
+        self.assertEqual(sum(line.startswith("FROM ") for line in instructions), 1)
+        whole = (self.HERE / "Dockerfile").read_text(encoding="utf-8")
+        last = whole[whole.rindex("\nFROM ") + 1:].splitlines()
+        self.assertEqual(instructions, [line for line in last if line and not line.startswith("#")
+                                        and "--from=access" not in line])
+
     def test_the_image_takes_the_program_and_nothing_of_this_computer(self):
         """.dockerignore names what goes in; tests, settings and the access of this computer stay out."""
         lines = [line.strip() for line in (self.HERE / ".dockerignore").read_text(encoding="utf-8").splitlines()
