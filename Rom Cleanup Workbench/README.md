@@ -21,7 +21,7 @@ Turns several ROM collections into one clean copy, the golden copy, and that int
 
 ## Installation
 
-The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.55.1`.
+The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.55.2`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ You need no administrator rights. It also works without the setup: unpack `RomCl
 
 ### Linux
 
-The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.55.1:
+The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.55.2:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.55.1-x86_64.AppImage
-./RomCleanupWorkbench-0.55.1-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55.2-x86_64.AppImage
+./RomCleanupWorkbench-0.55.2-x86_64.AppImage
 ```
 
 On the first start the program asks whether it should add itself to the desktop menu.
@@ -56,7 +56,7 @@ On Windows run the new setup, on Linux start the new file once: the menu entry f
 
 The best way to get to know the program is the **tutorial**: the start menu entry `Rom Cleanup Workbench - Tutorial` (on Linux `--tutorial`) creates practice collections with made-up games. Then with your own games:
 
-1. **Open:** Choose the folder with your platform folders (`nes`, `snes`, `psx` …). Beside it the program creates a *game repository*; everything it writes goes there.
+1. **Open:** Choose the folder with your platform folders (`nes`, `snes`, `psx` …). On the same page you decide where the *game repository* goes; it holds everything the program writes.
 2. **Include further collections:** with `Include more collections...`, for example the card of a device.
 3. **Scan:** with `Scan ▾` → `All`. The first time takes longest; after that the program reads only what is new or has changed.
 4. **Check:** `Enter` opens a platform and shows what is discarded. `k` keeps a game, `x` discards it.

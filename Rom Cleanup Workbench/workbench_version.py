@@ -24,7 +24,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.55.1"  # the version being built; the release's tag is v + this
+VERSION = "0.55.2"  # the version being built; the release's tag is v + this
 
 _ARCHIVED = "$Format:%(describe:tags=true)$"  # "v0.51.2-52-g1234567", see .gitattributes
 _HERE = Path(__file__).resolve().parent

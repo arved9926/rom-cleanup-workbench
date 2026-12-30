@@ -1325,7 +1325,7 @@ def _settled(collection, root: Path, golden: Path, config, rows, own_files: dict
     folder of the golden copy, no scraper wrote there, and none of the others shares it. None where nothing is out
     of date, after an update that writes something else (LAYOUT) or of a golden copy from an older version: then every file is compared,
     which also finds what changed there without leaving a trace."""
-    from workbench_db import NO_GAMES, daphne_folder, folder_path, golden_state, golden_target
+    from workbench_db import NO_GAMES, OMITTED, daphne_folder, folder_path, golden_state, golden_target
 
     if collection.stamp(FOLDER_TIMES) is None or collection.stamp(PROGRAM) != LAYOUT:
         return set()
@@ -1340,8 +1340,18 @@ def _settled(collection, root: Path, golden: Path, config, rows, own_files: dict
     if not touched and not any(state in (GOLDEN_MISSING, GOLDEN_OUTDATED) for state in states.values()) \
             and not places.keys() - current - whole:
         return set()
-    busy = touched | {name for folder, names in places.items() if folder not in current for name in names} \
-        | {golden_target(row).casefold() for row in rows if row.folder not in current}
+    busy = touched | {name for folder, names in places.items() if folder not in current for name in names}
+    wanted = {golden_target(row).casefold() for row in rows if row.folder in current} - busy
+    for row in rows:
+        target = golden_target(row).casefold()
+        if row.folder in current or target in busy or target not in wanted:
+            continue
+        # An empty folder of the same system in an included collection brings nothing, and nothing in the golden
+        # copy comes from it: it must not have the platform looked at every time (user test 2026-12-30).
+        # The same goes for a folder left out by hand, once nothing of it lies there any more.
+        if row.folder in places or row.state != OMITTED and (
+                row.folder in whole or row.has_games or row.sources or _real_game_files(folder_path(root, row.folder))):
+            busy.add(target)
     return {row.folder for row in rows if row.folder in current and golden_target(row).casefold() not in busy
             and not any(places.get(folder, set()) & busy for folder in (row.folder, *row.sources))}
 

@@ -995,8 +995,11 @@ class FolderScreen(Page):
 
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, start: Path | None):
+    def __init__(self, start: Path | None, title: str | None = None, hint: str | None = None):
+        """title and hint say which folder is meant (Merkliste 328)."""
         super().__init__()
+        self.title_text = title or tr("window.choose_folder")
+        self.about = hint + "\n" if hint else ""
         self.start = start if start is not None and start.is_dir() else Path.home()
 
     def compose(self) -> ComposeResult:
@@ -1008,7 +1011,7 @@ class FolderScreen(Page):
         with Horizontal(id="folder-path-row"):
             yield Static(tr("folder.path"), id="folder-path-label", markup=False)
             yield Input(id="folder-path")
-        yield Static(tr("folder.tui_hint"), id="folder-hint", markup=False)  # above the list, where one begins
+        yield Static(self.about + tr("folder.tui_hint"), id="folder-hint", markup=False)  # above the list, where one begins
         tree = FolderTree("", id="folder-tree")
         tree.show_root = False
         tree.auto_expand = False
@@ -1144,6 +1147,165 @@ class FolderScreen(Page):
                              then=lambda yes: self.dismiss(wanted) if yes and self._create(wanted) else None)
             return
         self.dismiss(folder)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class SetupScreen(Page):
+    """The first page (Merkliste 328): the collection, the place of its game repository and its name, all on one
+    page and each with an explanation. What it says about the folders comes from workbench_setup.
+
+    dismiss() hands ("create", roms, place, name) or ("open", folder) to the app, or None after Cancel and Esc.
+    """
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+    _WAIT = 0.4  # seconds after the last typed letter, before the folder is looked at
+
+    def __init__(self, settings_path: Path | None, roms: Path | None = None, place: Path | None = None,
+                 name: str | None = None, start: Path | None = None, note: str = ""):
+        """start: where the choice of the collection begins (the tutorial's folder); note: a line of the tutorial."""
+        import workbench_setup
+
+        super().__init__()
+        self.setup, self.settings_path = workbench_setup, settings_path
+        self.start, self.note = start, note
+        self.first = {"roms": str(roms or ""), "place": str(place or ""), "name": name or ""}
+        self._proposed = ("", "")  # the place and the name filled in; what the user typed stays
+        self._proposed_for = None  # the collection they belong to
+        self._timer = None
+        self.checked = {field: workbench_setup.Checked(workbench_setup.EMPTY) for field in ("roms", "place")}
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="setup-head"):
+            yield Static(tr("setup.title"), id="setup-title", markup=False)
+            yield Button(tr("setup.existing"), id="setup-existing", compact=True)
+            yield Button(tr("settings.cancel"), id="setup-cancel", compact=True)
+        with VerticalScroll(id="setup-body") as body:
+            body.can_focus = False
+            yield Static(tr("setup.intro"), id="setup-intro", markup=False)
+            if self.note:
+                yield Static(self.note, classes="setup-note -note", markup=False)
+            for name in ("roms", "place", "name"):
+                yield Static(tr(f"setup.{name}"), classes="setup-question", markup=False)
+                yield Static(tr(f"setup.{name}_about"), classes="setup-about", markup=False)
+                with Horizontal(classes="setup-row"):
+                    yield Input(self.first[name], id=f"setup-{name}", compact=True)
+                    if name != "name":
+                        yield Button(tr("setup.choose"), id=f"setup-choose-{name}", compact=True)
+                if name != "name":
+                    yield Static("", id=f"setup-note-{name}", classes="setup-note", markup=False)
+                    yield Button(tr("setup.open_this"), id=f"setup-open-{name}", classes="setup-open", compact=True)
+        with Horizontal(id="setup-bottom"):
+            yield Button(tr("setup.create"), id="setup-create", compact=True)
+            yield Static("", id="setup-next", markup=False)
+
+    def on_mount(self) -> None:
+        self.check()
+        self.focus_missing()
+
+    def _value(self, name: str) -> str:
+        return self.query_one(f"#setup-{name}", Input).value.strip().strip('"').strip()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        """The folders are looked at a moment after the last letter: they may lie on a slow drive."""
+        event.stop()
+        if event.input.id == "setup-name":
+            self._show()
+            return
+        if self._timer is not None:
+            self._timer.stop()
+        self._timer = self.set_timer(self._WAIT, self.check)
+
+    def check(self) -> None:
+        """Looks at both folders; a usable collection fills in the place and the name, unless they were typed."""
+        roms = self.checked["roms"] = self.setup.check_roms(self._value("roms"), self.settings_path)
+        if roms.possible:
+            place, name = self.setup.proposal(roms.folder)
+            if roms.folder != self._proposed_for:  # only for another collection: an emptied field stays empty
+                for field, text, before in (("place", str(place), self._proposed[0]),
+                                            ("name", name, self._proposed[1])):
+                    if self._value(field) in ("", before):
+                        self.query_one(f"#setup-{field}", Input).value = text
+                self._proposed, self._proposed_for = (str(place), name), roms.folder
+        self.checked["place"] = self.setup.check_place(self._value("place"), roms.folder if roms.possible else None)
+        self._show()
+
+    def _show(self) -> None:
+        for name, checked in self.checked.items():
+            note = self.query_one(f"#setup-note-{name}", Static)
+            note.update(_plain(self.app, checked.text))
+            note.display = bool(checked.text)
+            for state in ("good", "note", "bad", "known"):
+                note.set_class(checked.state == state, f"-{state}")
+            self.query_one(f"#setup-open-{name}").display = checked.repository is not None
+        self.query_one("#setup-create", Button).disabled = not self.ready()
+        self.query_one("#setup-next", Static).update(tr("setup.after" if self.ready() else "setup.missing"))
+
+    def ready(self) -> bool:
+        return all(checked.possible for checked in self.checked.values()) and bool(self._value("name"))
+
+    def focus_missing(self) -> None:
+        name = next((name for name in ("roms", "place") if not self.checked[name].possible), "name")
+        self.query_one(f"#setup-{name}", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.create()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        ident = event.button.id
+        if ident == "setup-create":
+            self.create()
+        elif ident == "setup-existing":
+            self.choose_existing()
+        elif ident == "setup-cancel":
+            self.action_cancel()
+        elif ident.startswith("setup-choose-"):
+            self.choose(ident.removeprefix("setup-choose-"))
+        elif ident.startswith("setup-open-"):
+            self.dismiss(("open", self.checked[ident.removeprefix("setup-open-")].repository))
+
+    def _start(self, name: str) -> Path | None:
+        """The typed folder or the nearest one of it that exists."""
+        text = self._value(name)
+        folder = Path(text) if text else None
+        while folder is not None and not folder.is_dir():
+            folder = folder.parent if folder.parent != folder else None
+        return folder
+
+    def _choose(self, start: Path | None, kind: str, chosen) -> None:
+        self.app.push_screen(FolderScreen(start, title=tr(f"setup.choose_{kind}"), hint=tr(f"setup.{kind}_hint")),
+                             chosen)
+
+    def choose(self, name: str) -> None:
+        def chosen(folder) -> None:
+            if folder is not None:
+                self.query_one(f"#setup-{name}", Input).value = str(folder)
+                self.check()
+            self.focus_missing()
+
+        self._choose(self._start(name) or (self._start("roms") if name == "place" else self.start), name, chosen)
+
+    def choose_existing(self) -> None:
+        def chosen(folder) -> None:
+            if folder is None:
+                self.focus_missing()
+            elif self.setup.is_openable(folder):
+                self.dismiss(("open", folder))
+            else:
+                self.app.show_message("info", tr("setup.choose_existing"), tr("setup.no_repository", folder=folder),
+                                      then=lambda _answer: self.choose_existing())
+
+        self._choose(self._start("place"), "existing", chosen)
+
+    def create(self) -> None:
+        self.check()  # as the folders are now
+        if self.ready():
+            self.dismiss(("create", self.checked["roms"].folder, self.checked["place"].folder, self._value("name")))
+        else:
+            self.focus_missing()
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -4853,6 +5015,34 @@ class WorkbenchApp(App):
     #question-buttons { height: auto; margin: 1 0 0 2; }  /* always a line of air, however long the text (219) */
     #question-buttons Button { margin-right: 2; min-width: 8; background: #222222; color: #ffffff; }
     #question-buttons Button:focus { background: #0a4a8a; text-style: bold; }
+    SetupScreen { background: #000000; padding: 1 2; }
+    #setup-head { height: 1; margin-bottom: 1; }
+    #setup-title { width: 1fr; text-style: bold; }
+    #setup-body { height: 1fr; }
+    #setup-intro, .setup-about, .setup-note { height: auto; margin-bottom: 1; }
+    .setup-question { height: auto; text-style: bold; }
+    .setup-about { color: #b0b0b0; margin-bottom: 0; }
+    .setup-row { height: 1; margin-bottom: 1; }
+    .setup-row > Input { width: 1fr; background: #222222; color: #ffffff; }
+    .setup-row > Input:focus { background: #333333; }
+    .setup-note.-good { color: #3fb950; }
+    .setup-note.-note, .setup-note.-known { color: #e3b341; }
+    .setup-note.-bad { color: #ff6b6b; }
+    .setup-open { margin-bottom: 1; }
+    SetupScreen Button { min-width: 10; background: #222222; color: #ffffff; }
+    SetupScreen Button:focus { background: #0a4a8a; text-style: bold; }
+    #setup-head > Button, .setup-row > Button { margin-left: 2; }
+    #setup-bottom { height: auto; margin-top: 1; }
+    #setup-next { width: 1fr; height: auto; margin-left: 2; color: #b0b0b0; }
+    .-colors16 SetupScreen { background: #000000; color: #aaaaaa; }
+    .-colors16 .setup-about, .-colors16 #setup-next { color: #aaaaaa; }
+    .-colors16 .setup-note.-good { color: #00aa00; }
+    .-colors16 .setup-note.-note, .-colors16 .setup-note.-known { color: #aa5500; }
+    .-colors16 .setup-note.-bad { color: #aa0000; }
+    .-colors16 SetupScreen Input, .-colors16 SetupScreen Button { background: #aaaaaa; color: #000000; text-style: none; }
+    .-colors16 SetupScreen Input:focus, .-colors16 SetupScreen Button:focus { background: #00aaaa; color: #000000; }
+    .-colors16 SetupScreen Input > .input--cursor { background: #000000; color: #ffffff; text-style: none; }
+    .-colors16 SetupScreen Button:disabled { background: #000000; color: #555555; text-opacity: 100%; opacity: 100%; }
     FolderScreen { background: #000000; padding: 1 2; }
     #folder-head, #folder-path-row { height: 1; margin-bottom: 1; }
     #folder-title { width: 1fr; text-style: bold; }
@@ -5809,12 +5999,12 @@ class WorkbenchApp(App):
             return
         known = known_repositories(self.settings_path) if self.config_loader is not None else []
         if len(known) < 2:
-            self.push_screen(FolderScreen(self.directory or self.practice), self.folder_chosen)
+            self._choose_other()
             return
 
         def chosen(answer) -> None:
             if answer == "other":
-                self.push_screen(FolderScreen(self.directory or self.practice), self.folder_chosen)
+                self._choose_other()
             elif answer is not None:
                 self.open_folder(Path(answer))
             elif self.review is None and self.collection_root is not None:
@@ -5823,6 +6013,28 @@ class WorkbenchApp(App):
         self.ask("question", tr("repository.switch_title"), tr("repository.switch_question"),
                  (*((repository.name, str(repository.folder)) for repository in known),
                   ("repository.other", "other"), ("settings.cancel", None)), str(known[0].folder), chosen)
+
+    def _choose_other(self) -> None:
+        if self.config_loader is not None:
+            self.show_setup()
+        else:
+            self.push_screen(FolderScreen(self.directory or self.practice), self.folder_chosen)
+
+    def show_setup(self, roms: Path | None = None, place: Path | None = None, name: str | None = None,
+                   note: str = "") -> None:
+        """The page that sets up a game repository, or opens an existing one (Merkliste 328)."""
+        def done(answer) -> None:
+            if answer is None:
+                self._set_status(tr("window.choose_folder_status"))
+                self.folder_chosen(None)
+            elif answer[0] == "open":
+                self.open_folder(answer[1])
+            else:
+                _create, roms, place, name = answer
+                self.create_repository(place, roms, name)
+
+        self._set_status(tr("setup.status"))
+        self.push_screen(SetupScreen(self.settings_path, roms, place, name, self.practice, note), done)
 
     def ask_practice_place(self) -> None:
         """The first start of the tutorial: where to put the practice collection (Merkliste 159)."""
@@ -5858,11 +6070,10 @@ class WorkbenchApp(App):
         self.begin_practice()
 
     def begin_practice(self) -> None:
-        """Lesson 1: no game repository yet, so the folder choice opens in the practice folder."""
+        """Lesson 1: no game repository yet, so the first page opens; its choice begins in the practice folder."""
         if self.config_file is not None:
             self.config_file.follow(self.practice)
-        self._set_status(tr("tutorial.begin", folder=self.practice))
-        self.push_screen(FolderScreen(self.practice), self.folder_chosen)
+        self.show_setup(note=tr("tutorial.begin", folder=self.practice))
 
     def folder_chosen(self, folder: Path | None) -> None:
         """The analysis starts once a folder is chosen; Cancel leaves everything as it was."""
@@ -5925,49 +6136,23 @@ class WorkbenchApp(App):
 
     def offer_repository(self, roms: Path) -> None:
         """A roms folder without a game repository next to it: open the one known elsewhere (Merkliste 214), else
-        create one next to it, choose where, or nothing."""
+        the page that sets one up, with this folder filled in."""
         known = known_repository_of(self.settings_path, roms)
         if known is None:
-            self._offer_new_repository(roms)
+            self.show_setup(roms)
             return
 
         def answered(answer) -> None:
             if answer == "open":
                 self.open_folder(known.folder)
             elif answer == "another":
-                self._offer_new_repository(roms)
+                self.show_setup(roms)
             else:
                 self._set_status(tr("window.choose_folder_status"))
 
         self.ask("question", tr("repository.title"), tr("repository.known", roms=roms, folder=known.folder),
                  (("repository.open", "open"), ("repository.another", "another"), ("settings.cancel", None)),
                  "open", answered)
-
-    def _offer_new_repository(self, roms: Path) -> None:
-        from workbench_db import proposed_name, proposed_repository
-
-        proposed = proposed_repository(roms)
-
-        def named(answer, name) -> None:
-            if name is None or not name.strip():
-                self._set_status(tr("window.choose_folder_status"))
-            elif answer == "create":
-                self.create_repository(proposed, roms, name.strip())
-            else:
-                self.notify(tr("repository.choose", roms=roms), timeout=6)
-                self.push_screen(FolderScreen(roms.parent), lambda folder: self.create_repository(
-                    folder, roms, name.strip()) if folder is not None else None)
-
-        def answered(answer) -> None:
-            if answer in ("create", "elsewhere"):
-                self.push_screen(NameScreen(tr("repository.title"), tr("repository.name_prompt"), proposed_name(roms)),
-                                 lambda name: named(answer, name))
-            else:
-                self._set_status(tr("window.choose_folder_status"))
-
-        self.ask("question", tr("repository.title"), tr("repository.question", roms=roms, folder=proposed),
-                 (("repository.create", "create"), ("repository.elsewhere", "elsewhere"), ("settings.cancel", None)),
-                 "create", answered)
 
     def create_repository(self, folder: Path, roms: Path, name: str | None = None) -> None:
         """Creates the game repository (a 0.24 database is copied, with a note) and opens its overview."""
@@ -5976,7 +6161,8 @@ class WorkbenchApp(App):
         try:
             repository, taken_over = create_repository(folder, roms, name)
         except (OSError, ValueError) as error:
-            self.show_message("error", tr("repository.title"), str(error))
+            self.show_message("error", tr("repository.title"), str(error),  # the page again, as it was filled in
+                              then=lambda _answer: self.show_setup(roms, folder, name))
             return
         self.open_folder(repository.folder)
         if taken_over:
@@ -6966,7 +7152,7 @@ class WorkbenchApp(App):
         OverviewScreen.wrap(self.screen_stack[0].query("#list-buttons") if self.screen_stack else ())
 
     def folder_open(self) -> bool:
-        return any(isinstance(screen, FolderScreen) for screen in self.screen_stack)
+        return any(isinstance(screen, (FolderScreen, SetupScreen)) for screen in self.screen_stack)
 
     def settings_open(self) -> bool:
         return any(isinstance(screen, SettingsScreen) for screen in self.screen_stack)

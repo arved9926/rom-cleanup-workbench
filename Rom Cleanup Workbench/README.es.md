@@ -21,7 +21,7 @@ Convierte varias colecciones de ROM en una sola copia limpia, la copia maestra, 
 
 ## Instalación
 
-Los paquetes listos están en la [última versión publicada](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), en **Assets**. No necesitas Python. `<Version>` es el número, por ejemplo `0.55.1`.
+Los paquetes listos están en la [última versión publicada](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), en **Assets**. No necesitas Python. `<Version>` es el número, por ejemplo `0.55.2`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ No hacen falta derechos de administrador. También funciona sin el setup: descom
 
 ### Linux
 
-La AppImage es un solo archivo y funciona en PC x86_64, con las distribuciones habituales desde 2022 aproximadamente ([cuáles exactamente](docs/reference.md#installation), en inglés). Incluye tanto la ventana como la versión para terminal. Pon el archivo en una carpeta en la que pueda quedarse, abre allí un terminal e inícialo, aquí para la versión 0.55.1:
+La AppImage es un solo archivo y funciona en PC x86_64, con las distribuciones habituales desde 2022 aproximadamente ([cuáles exactamente](docs/reference.md#installation), en inglés). Incluye tanto la ventana como la versión para terminal. Pon el archivo en una carpeta en la que pueda quedarse, abre allí un terminal e inícialo, aquí para la versión 0.55.2:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.55.1-x86_64.AppImage
-./RomCleanupWorkbench-0.55.1-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55.2-x86_64.AppImage
+./RomCleanupWorkbench-0.55.2-x86_64.AppImage
 ```
 
 En el primer inicio el programa pregunta si debe añadirse al menú del escritorio.
@@ -56,7 +56,7 @@ En Windows ejecuta el nuevo setup; en Linux inicia una vez el archivo nuevo: la 
 
 La mejor forma de conocer el programa es el **tutorial**: la entrada `Rom Cleanup Workbench - Tutorial` del menú Inicio (en Linux `--tutorial`) crea colecciones de práctica con juegos inventados. Después, con tus propios juegos:
 
-1. **Abrir:** Elige la carpeta con tus carpetas de plataformas (`nes`, `snes`, `psx` …). A su lado el programa crea un *repositorio de juegos*; todo lo que escribe va allí.
+1. **Abrir:** Elige la carpeta con tus carpetas de plataformas (`nes`, `snes`, `psx` …). En la misma página decides dónde va el *repositorio de juegos*; todo lo que el programa escribe va allí.
 2. **Incluir más colecciones:** con `Incluir más colecciones...`, por ejemplo la tarjeta de un dispositivo.
 3. **Analizar:** con `Analizar ▾` → `Todas`. La primera vez es la que más tarda; después el programa solo lee lo nuevo o lo que ha cambiado.
 4. **Comprobar:** `Enter` abre una plataforma y muestra lo que se descarta. `k` conserva un juego, `x` lo descarta.

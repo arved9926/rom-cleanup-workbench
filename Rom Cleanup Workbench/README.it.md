@@ -21,7 +21,7 @@ Trasforma più raccolte di ROM in un'unica copia pulita, la copia master, e ques
 
 ## Installazione
 
-I pacchetti pronti si trovano nell'[ultima release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) sotto **Assets**. Python non serve. `<Version>` sta per il numero, per esempio `0.55.1`.
+I pacchetti pronti si trovano nell'[ultima release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) sotto **Assets**. Python non serve. `<Version>` sta per il numero, per esempio `0.55.2`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ Non servono diritti di amministratore. Funziona anche senza setup: decomprimi `R
 
 ### Linux
 
-L'AppImage è un solo file e funziona sui PC x86_64, con le distribuzioni più diffuse dal 2022 circa in poi ([quali esattamente](docs/reference.md#installation), in inglese). Contiene sia la finestra sia la versione per terminale. Metti il file in una cartella in cui può restare, apri lì un terminale e avvialo, qui per la versione 0.55.1:
+L'AppImage è un solo file e funziona sui PC x86_64, con le distribuzioni più diffuse dal 2022 circa in poi ([quali esattamente](docs/reference.md#installation), in inglese). Contiene sia la finestra sia la versione per terminale. Metti il file in una cartella in cui può restare, apri lì un terminale e avvialo, qui per la versione 0.55.2:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.55.1-x86_64.AppImage
-./RomCleanupWorkbench-0.55.1-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55.2-x86_64.AppImage
+./RomCleanupWorkbench-0.55.2-x86_64.AppImage
 ```
 
 Al primo avvio il programma chiede se deve aggiungersi al menu del desktop.
@@ -56,7 +56,7 @@ Su Windows esegui il nuovo setup, su Linux avvia una volta il nuovo file: la voc
 
 Il modo migliore per conoscere il programma è il **tutorial**: la voce `Rom Cleanup Workbench - Tutorial` del menu Start (su Linux `--tutorial`) crea raccolte di prova con giochi inventati. Poi con i tuoi giochi:
 
-1. **Aprire:** Scegli la cartella con le tue cartelle di piattaforma (`nes`, `snes`, `psx` …). Accanto il programma crea un *repository di giochi*; tutto ciò che scrive finisce lì.
+1. **Aprire:** Scegli la cartella con le tue cartelle di piattaforma (`nes`, `snes`, `psx` …). Nella stessa pagina decidi dove va il *repository di giochi*; tutto ciò che il programma scrive finisce lì.
 2. **Includere altre raccolte:** con `Includi altre collezioni...`, per esempio la scheda di un dispositivo.
 3. **Scansionare:** con `Scansiona ▾` → `Tutte`. La prima volta è la più lunga; poi il programma legge solo ciò che è nuovo o modificato.
 4. **Controllare:** `Enter` apre una piattaforma e mostra che cosa viene scartato. `k` mantiene un gioco, `x` lo scarta.

@@ -21,7 +21,7 @@ Macht aus mehreren ROM-Sammlungen eine saubere Kopie, die Golden Copy, und darau
 
 ## Installation
 
-Die fertigen Pakete stehen beim [neuesten Release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) unter **Assets**. Python brauchst du dafür nicht. `<Version>` steht für die Nummer, etwa `0.55.1`.
+Die fertigen Pakete stehen beim [neuesten Release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) unter **Assets**. Python brauchst du dafür nicht. `<Version>` steht für die Nummer, etwa `0.55.2`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ Administratorrechte sind nicht nötig. Ohne Setup geht es auch: `RomCleanupWorkb
 
 ### Linux
 
-Das AppImage ist eine einzige Datei und läuft auf PCs mit x86_64, unter den gängigen Distributionen ab etwa 2022 ([welche genau](docs/referenz.md#installation)). Fenster und Terminal-Version sind beide enthalten. Lege die Datei in einen Ordner, in dem sie bleiben soll, öffne dort ein Terminal und starte sie, hier für die Version 0.55.1:
+Das AppImage ist eine einzige Datei und läuft auf PCs mit x86_64, unter den gängigen Distributionen ab etwa 2022 ([welche genau](docs/referenz.md#installation)). Fenster und Terminal-Version sind beide enthalten. Lege die Datei in einen Ordner, in dem sie bleiben soll, öffne dort ein Terminal und starte sie, hier für die Version 0.55.2:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.55.1-x86_64.AppImage
-./RomCleanupWorkbench-0.55.1-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55.2-x86_64.AppImage
+./RomCleanupWorkbench-0.55.2-x86_64.AppImage
 ```
 
 Beim ersten Start fragt das Programm, ob es sich in das Menü des Desktops eintragen soll.
@@ -56,7 +56,7 @@ Unter Windows das neue Setup ausführen, unter Linux die neue Datei einmal start
 
 Am besten lernst du das Programm mit dem **Tutorial** kennen: Der Startmenü-Eintrag `Rom Cleanup Workbench - Tutorial` (unter Linux `--tutorial`) legt Übungssammlungen mit erfundenen Spielen an. Danach mit deinen eigenen Spielen:
 
-1. **Öffnen:** Wähle den Ordner mit deinen Plattform-Ordnern (`nes`, `snes`, `psx` …). Daneben legt das Programm ein *Game-Repository* an; dort landet alles, was es schreibt.
+1. **Öffnen:** Wähle den Ordner mit deinen Plattform-Ordnern (`nes`, `snes`, `psx` …). Auf derselben Seite bestimmst du, wohin das *Game-Repository* kommt; dort landet alles, was das Programm schreibt.
 2. **Weitere Sammlungen einbinden:** mit `Weitere Sammlungen einbinden...`, zum Beispiel die Karte eines Geräts.
 3. **Scannen:** mit `Scannen ▾` → `Alle`. Das erste Mal dauert am längsten, danach liest das Programm nur Neues und Geändertes.
 4. **Prüfen:** Mit `Enter` öffnest du eine Plattform und siehst, was verworfen wird. `k` behält ein Spiel, `x` verwirft es.
