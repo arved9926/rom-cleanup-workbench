@@ -16,7 +16,7 @@
 # not root. WORKBENCH_IMAGE: another image, such as one built with rebuild-container.sh.
 set -eu
 
-VERSION=0.55.1  # the same as in workbench_version.py; container.yml checks it
+VERSION=0.55.2  # the same as in workbench_version.py; container.yml checks it
 IMAGE="${WORKBENCH_IMAGE:-ghcr.io/arved9926/rom-cleanup-workbench:$VERSION}"
 NAME="${WORKBENCH_NAME:-rom-cleanup-workbench}"
 USER_ID="${SUDO_UID:-$(id -u)}"

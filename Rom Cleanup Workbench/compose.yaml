@@ -4,7 +4,7 @@
 # or in the terminal of the interface with the command: workbench
 services:
   rcw:
-    image: ghcr.io/arved9926/rom-cleanup-workbench:0.55.1
+    image: ghcr.io/arved9926/rom-cleanup-workbench:0.55.2
     container_name: rcw
     hostname: rcw
     command: wait
