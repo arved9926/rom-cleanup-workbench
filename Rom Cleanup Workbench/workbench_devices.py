@@ -82,6 +82,18 @@ def not_mounted(folder: Path) -> bool:
     return mount == "/" or mounts[mount] in _NO_PLACE
 
 
+def given_folders() -> list[Path]:
+    """In the container: the folders the user gave it, without those that lie in another one; else none."""
+    from workbench_state import config_folder, in_container
+
+    if not in_container():
+        return []
+    folders = sorted(Path(mount) for mount, system in _mounts().items()
+                     if mount != "/" and system not in _NO_PLACE and Path(mount) != config_folder()
+                     and os.path.isdir(mount))
+    return [folder for folder in folders if not any(other in folder.parents for other in folders)]
+
+
 def _mount_folder(path: Path) -> Path | None:
     """The folder a card is mounted at on Linux and macOS: /media/me/CARD, /mnt/card, /Volumes/CARD."""
     from workbench_state import in_container

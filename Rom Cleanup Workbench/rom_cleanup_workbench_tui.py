@@ -495,6 +495,46 @@ class Page(_ClosesOnce, Screen):
     """A page of the program."""
 
 
+class FormPage(Page):
+    """A page with fields to fill in. The way stays on top of it as on every other page (Merkliste 330); a click on it
+    leaves the form, and asks first if something was typed. The app opens it with push_form."""
+
+    SAVES = True  # whether the question offers to save
+    UNSAVED = None  # what dismiss() hands over without saving
+    UNSAVED_TEXT = "form.unsaved"
+    then = None  # what follows once the form is closed
+
+    def station(self) -> str:
+        """The station of the page the form was opened from."""
+        below = (screen for screen in reversed(self.app.screen_stack) if not isinstance(screen, FormPage))
+        return next((screen.station() for screen in below if hasattr(screen, "station")), workbench_way.COLLECTION)
+
+    def changed(self) -> bool:
+        return False
+
+    def leave(self, then) -> None:
+        """Closes the form, then then(); it stays open if the user wants to go on or a value is wrong."""
+        def answered(answer) -> None:
+            if answer == "save":
+                self._close(self.action_save, then)
+            elif answer == "discard":
+                self._close(lambda: self.dismiss(self.UNSAVED), then)
+
+        if not self.changed():
+            self._close(self.action_cancel, then)
+            return
+        save = [("profile.save", "save")] if self.SAVES else []
+        self.app.ask("question", tr(self.UNSAVED_TEXT + "_title"), tr(self.UNSAVED_TEXT),
+                     [*save, ("profile.discard", "discard"), ("profile.keep_editing", None)],
+                     "save" if self.SAVES else None, answered)
+
+    def _close(self, close, then) -> None:
+        self.then = then
+        close()
+        if self in self.app.screen_stack:
+            self.then = None
+
+
 class Dialog(_ClosesOnce, ModalScreen):
     """A question or a menu over a page."""
 
@@ -1025,9 +1065,15 @@ class FolderScreen(Page):
 
     def on_mount(self) -> None:
         tree = self.query_one("#folder-tree", FolderTree)
-        roots = list(drives())
+        from workbench_devices import given_folders
+
+        given = given_folders()  # in the container: the rest is the image's own system
+        roots = given or list(drives())
         home = Path.home()
-        if all(_folder_key(home) != _folder_key(root) for root in roots):
+        if given:
+            if not any(root == self.start or root in self.start.parents for root in given):
+                self.start = given[0]
+        elif all(_folder_key(home) != _folder_key(root) for root in roots):
             roots.append(home)
         for root in roots:
             self._add(tree.root, root, str(root))
@@ -1096,6 +1142,15 @@ class FolderScreen(Page):
         else:
             self.action_cancel()
 
+    def _lost(self, folder: Path) -> bool:
+        """In the container: says so if the folder is in none it was given, and nothing can be kept there."""
+        from workbench_devices import not_mounted
+
+        lost = not_mounted(folder)
+        if lost:
+            self.app.show_message("error", tr("window.choose_folder"), tr("repository.not_mounted", folder=folder))
+        return lost
+
     def _create(self, folder: Path) -> bool:
         problem = create_folder(folder)
         if problem:
@@ -1108,6 +1163,9 @@ class FolderScreen(Page):
         parent = Path(text or ".")
         if not parent.is_absolute() or not parent.is_dir():
             self.app.show_message("error", tr("window.choose_folder"), tr("error.directory_not_found", directory=text))
+            return
+
+        if self._lost(parent):
             return
 
         def named(name) -> None:
@@ -1153,11 +1211,12 @@ class FolderScreen(Page):
             if wanted is None:
                 self.app.show_message("error", tr("window.choose_folder"),
                                       tr("error.directory_not_found", directory=text))
-            else:
+            elif not self._lost(wanted):
                 self.app.ask("question", tr("window.choose_folder"), tr("folder.create", folder=wanted),
                              then=lambda yes: self.dismiss(wanted) if yes and self._create(wanted) else None)
             return
-        self.dismiss(folder)
+        if not self._lost(folder):
+            self.dismiss(folder)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -2812,7 +2871,7 @@ class GoldenScreen(PlatformFilter, Page):
                 view.dismiss()
                 self._open_game(game)
 
-        self.app.push_screen(EditScreen(game.file, info if info is not None else dict(game.info), save), closed)
+        self.app.push_form(EditScreen(game.file, info if info is not None else dict(game.info), save), closed)
 
     def action_close(self) -> None:
         if not self.from_hit:
@@ -3806,7 +3865,7 @@ class DevicesScreen(StationPage):
 
     def action_new_profile(self) -> None:
         if self._free():
-            self.app.push_screen(ProfileScreen(self.root_folder, None, list(self.rows)), self._profile_saved)
+            self.app.push_form(ProfileScreen(self.root_folder, None, list(self.rows)), self._profile_saved)
 
     def _chosen_profile(self):
         """The device a key is for, or None and a word about it."""
@@ -3819,7 +3878,7 @@ class DevicesScreen(StationPage):
     def action_edit_profile(self) -> None:
         profile = self._chosen_profile()
         if profile is not None:
-            self.app.push_screen(ProfileScreen(self.root_folder, profile, list(self.rows)), self._profile_saved)
+            self.app.push_form(ProfileScreen(self.root_folder, profile, list(self.rows)), self._profile_saved)
 
     def _profile_saved(self, name) -> None:
         if name is not None:
@@ -4218,7 +4277,7 @@ class DatPreviewScreen(Page):
         self.dismiss(None)
 
 
-class ProfileScreen(Page):
+class ProfileScreen(FormPage):
     """A device's form (+ or e on the page Devices): name, system, stars, size and folders; the other rules and what
     is transferred open below their buttons, beside which stands what is chosen (Merkliste 218). Ctrl+S saves (the
     screen returns the name), Esc goes back unsaved (None)."""
@@ -4226,6 +4285,14 @@ class ProfileScreen(Page):
     GROUPS = ("more", "transfer")
 
     BINDINGS = [Binding("ctrl+s", "save", show=False, priority=True), Binding("escape", "cancel", show=False)]
+
+    UNSAVED_TEXT = "profile.unsaved"
+
+    def station(self) -> str:
+        return workbench_way.DEVICES
+
+    def changed(self) -> bool:
+        return self.state() != self.saved
 
     def __init__(self, root, profile, folders: list[str]):
         super().__init__()
@@ -4244,6 +4311,7 @@ class ProfileScreen(Page):
         backend = profile.backend if profile is not None and profile.backend in BACKENDS else BACKENDS[0]
         title = tr("profile.form_edit", name=profile.name) if profile is not None else tr("profile.form_new")
         size = profile.max_bytes / 1024 ** 3 if profile is not None and profile.max_bytes else None
+        yield from page_top(self.app, self.station())
         with Horizontal(id="keys-head"):
             yield Static(Text(title, style=f"bold {_blue(self.app)}"), id="keys-title")
         yield Static(tr("game.edit.tui_hint"), id="profile-keys", markup=False)
@@ -4524,7 +4592,7 @@ class ProfileScreen(Page):
                      "save", answered)
 
 
-class EditScreen(Page):
+class EditScreen(FormPage):
     """The form for a game's information (e in the game view): Ctrl+S saves, Esc goes back unsaved."""
 
     BINDINGS = [Binding("ctrl+s", "save", show=False, priority=True), Binding("escape", "cancel", show=False)]
@@ -4541,6 +4609,7 @@ class EditScreen(Page):
         values = form_values(self.info)
         green = _green(self.app) if self.on_save is None else (
             "#ffff55" if getattr(self.app, "colors16", False) else "#e3b341")  # the golden copy in yellow
+        yield from page_top(self.app, self.station())
         with Horizontal(id="keys-head"):
             yield Static(Text(tr("game.edit.title", name=self.file_name), style=f"bold {green}"), id="keys-title")
             yield Static(tr("game.edit.tui_hint"), id="keys-hint", markup=False)
@@ -4575,6 +4644,10 @@ class EditScreen(Page):
 
     def on_mount(self) -> None:
         self.query_one("#edit-name", Input).focus()
+        self.before = self.values()
+
+    def changed(self) -> bool:
+        return self.values() != self.before
 
     def values(self) -> dict:
         from workbench_view import EDIT_FIELDS
@@ -4605,9 +4678,12 @@ class EditScreen(Page):
         self.dismiss(None)
 
 
-class ScreenScraperScreen(Page):
+class ScreenScraperScreen(FormPage):
     """The account at ScreenScraper, what it may fill and the language of the descriptions, as in the window
     (Merkliste 163). Ctrl+S saves, Esc goes back; True if it was saved."""
+
+    SAVES = False  # after saving the scraping goes on: that is no way to another page
+    UNSAVED = False
 
     BINDINGS = [Binding("ctrl+s", "save", show=False, priority=True), Binding("escape", "cancel", show=False)]
 
@@ -4623,6 +4699,7 @@ class ScreenScraperScreen(Page):
         self.saved = load_account(self.app.settings_path)
         wanted, language = load_choice(self.app.settings_path)
         green = _green(self.app)
+        yield from page_top(self.app, self.station())
         with Horizontal(id="keys-head"):
             yield Static(Text("ScreenScraper", style=f"bold {green}"), id="keys-title")
             yield Static(tr("game.edit.tui_hint"), id="keys-hint", markup=False)
@@ -4665,6 +4742,15 @@ class ScreenScraperScreen(Page):
 
     def on_mount(self) -> None:
         self.query_one("#scraper-name", Input).focus()
+        self.before = self.state()
+
+    def state(self) -> tuple:
+        """All fields as they stand."""
+        return (*(field.value for field in self.query(Input)), *(box.value for box in self.query(DotSwitch)),
+                self.query_one("#scraper-language", Select).value)
+
+    def changed(self) -> bool:
+        return self.state() != self.before
 
     def account(self):
         """What the fields say; an empty password is the one saved, as long as the name is the same."""
@@ -4770,7 +4856,7 @@ class ScreenScraperScreen(Page):
             self.dismiss(False)
 
 
-class ScreenScraperSearchScreen(Page):
+class ScreenScraperSearchScreen(FormPage):
     """Games of ScreenScraper by name, to pick the right one for a game, as in the window (Merkliste 163);
     dismiss() hands what was filled, None, or what ScreenScraper said when it refused the account."""
 
@@ -4786,20 +4872,22 @@ class ScreenScraperSearchScreen(Page):
         from workbench_scrape_run import search_text, shown_name
 
         title = tr("scrape.search.title", name=self.one.rom.rsplit("/", 1)[-1])
-        with Horizontal(id="keys-head"):
-            yield Static(Text(title, style=f"bold {_green(self.app)}"), id="keys-title")
-        yield Static(tr("scrape.search.lacks", names=", ".join(map(shown_name, self.one.gaps))),
-                     classes="scraper-text scraper-note", markup=False)
-        with Horizontal(classes="scraper-row"):
-            yield Input(search_text(self.one), id="search-text", select_on_focus=False, compact=True)
-            yield Button(tr("scrape.search.search"), id="search-go", compact=True)
-        yield Static("", id="search-result", markup=False)
-        yield Table(id="search-hits", cursor_type="row", zebra_stripes=False)
-        with VerticalScroll(id="search-about"):
-            yield Static("", id="search-details", markup=False)
-        with Horizontal(id="edit-buttons"):
-            yield Button(tr("scrape.search.take"), id="search-take", compact=True)
-            yield Button(tr("settings.cancel"), id="search-cancel", compact=True)
+        yield from page_top(self.app, self.station())
+        with Vertical(id="search-page"):
+            with Horizontal(id="keys-head"):
+                yield Static(Text(title, style=f"bold {_green(self.app)}"), id="keys-title")
+            yield Static(tr("scrape.search.lacks", names=", ".join(map(shown_name, self.one.gaps))),
+                         classes="scraper-text scraper-note", markup=False)
+            with Horizontal(classes="scraper-row"):
+                yield Input(search_text(self.one), id="search-text", select_on_focus=False, compact=True)
+                yield Button(tr("scrape.search.search"), id="search-go", compact=True)
+            yield Static("", id="search-result", markup=False)
+            yield Table(id="search-hits", cursor_type="row", zebra_stripes=False)
+            with VerticalScroll(id="search-about"):
+                yield Static("", id="search-details", markup=False)
+            with Horizontal(id="edit-buttons"):
+                yield Button(tr("scrape.search.take"), id="search-take", compact=True)
+                yield Button(tr("settings.cancel"), id="search-cancel", compact=True)
 
     def on_mount(self) -> None:
         table = self.query_one("#search-hits", DataTable)
@@ -5170,7 +5258,7 @@ class SettingsScreen(Page):
             "settings-save": self.action_save, "settings-cancel": self.action_cancel,
             "region-up": lambda: self.action_move_region(-1), "region-down": lambda: self.action_move_region(1),
             "region-remove": self.action_remove_region, "region-add": self.add_region,
-            "settings-scraper": lambda: self.app.push_screen(ScreenScraperScreen()),
+            "settings-scraper": lambda: self.app.push_form(ScreenScraperScreen()),
         }
         actions[event.button.id]()
 
@@ -5490,7 +5578,7 @@ class WorkbenchApp(App):
     #scraper-name, #scraper-password { width: 40; }
     #scraper-language { width: 30; }
     #scraper-wanted { layout: grid; grid-size: 3; grid-columns: auto; grid-gutter: 0 3; height: auto; }
-    ScreenScraperSearchScreen { padding: 0 1; }
+    #search-page { height: 1fr; padding: 0 1; }
     #search-result { height: auto; margin: 1 0; }
     #search-hits { height: 2fr; }
     #search-about { height: 1fr; margin-top: 1; }
@@ -7447,9 +7535,22 @@ class WorkbenchApp(App):
         except OSError:  # the drive is away: the page says so itself
             return dict.fromkeys(workbench_way.STATIONS, "")
 
+    def push_form(self, form: FormPage, closed=None) -> None:
+        """Shows a form; closed(result) as with push_screen, and after it what a click on the way asked for."""
+        def after(result) -> None:
+            if closed is not None:
+                closed(result)
+            if form.then is not None:
+                self.call_after_refresh(form.then)
+
+        self.push_screen(form, after)
+
     def go_station(self, station: str) -> None:
         """A click on the way: from the page shown to the one of the station."""
         if self.collection_root is None or self.deleting or self._batch is not None:
+            return
+        if isinstance(self.screen, FormPage):
+            self.screen.leave(lambda: self.go_station(station))
             return
         # what lies on top closes first, as in the window
         while isinstance(self.screen, (GoldenScreen, InfoScreen, DatScreen, DatPreviewScreen)):
@@ -7629,7 +7730,7 @@ class WorkbenchApp(App):
             if account is not None and (yes or not refused):
                 then((developer, account))
 
-        self.push_screen(ScreenScraperScreen(refused or tr("scrape.no_account")), saved)
+        self.push_form(ScreenScraperScreen(refused or tr("scrape.no_account")), saved)
 
     def search_screenscraper(self, folder: str, rom: str, filled) -> None:
         """The user picks the game at ScreenScraper; filled(gift) follows if it gave something."""
@@ -7649,8 +7750,8 @@ class WorkbenchApp(App):
                 self.show_message("info", "ScreenScraper", tr("scrape.search.complete"))
             else:
                 stop = threading.Event()
-                self.push_screen(ScreenScraperSearchScreen(Client(*logins, stop=stop), one, stop),
-                                 lambda gift: done(gift, wanted) if gift is not None else None)
+                self.push_form(ScreenScraperSearchScreen(Client(*logins, stop=stop), one, stop),
+                               lambda gift: done(gift, wanted) if gift is not None else None)
 
         def done(gift, wanted) -> None:
             if isinstance(gift, str):  # the account was refused: ask for it, then search again
@@ -7768,7 +7869,7 @@ class WorkbenchApp(App):
             self._set_status(tr("game.no_game"))
             return
         self._edit_path = highlighted[1].path  # in a planned merge not always in the opened folder
-        self.push_screen(EditScreen(highlighted[1].path.name, info), self._edit_closed)
+        self.push_form(EditScreen(highlighted[1].path.name, info), self._edit_closed)
 
     def _edit_closed(self, changed) -> None:
         """Back in the game view, saved or not."""

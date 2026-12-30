@@ -15602,6 +15602,47 @@ class SearchTerminalTests(SearchFixture, OverviewTerminalBase):
             self.assertEqual(screen.selected().name, "snes")
 
 
+class ContainerFolderChoiceTests(OverviewTerminalBase):
+    """Merkliste 331: in the container the folder choice shows only the folders it was given."""
+
+    async def test_other_folders_are_neither_shown_nor_created(self):
+        import workbench_devices
+
+        given, other = self.roms, self.roms.parent / "other"
+        other.mkdir()
+        inside = lambda folder: folder == given or given in Path(folder).parents
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settle(app, pilot)
+            with (mock.patch.object(workbench_devices, "given_folders", return_value=[given]),
+                  mock.patch.object(workbench_devices, "not_mounted", lambda folder: not inside(folder))):
+                screen, chosen = self.tui.FolderScreen(other), []
+                app.push_screen(screen, chosen.append)
+                await pilot.pause()
+                await pilot.pause()
+                tree, field = screen.query_one("#folder-tree"), screen.query_one("#folder-path")
+                self.assertEqual([node.data["path"] for node in tree.root.children], [given])
+                self.assertEqual(field.value, str(given))
+                for path in (other, other / "new"):
+                    field.value = str(path)
+                    screen.action_choose()
+                    await pilot.pause()
+                    self.assertIn("container", app.screen.message)  # at once, no question whether to create it
+                    app.screen.dismiss(None)
+                    await pilot.pause()
+                self.assertFalse((other / "new").exists())
+                field.value = str(other)
+                screen.action_new()
+                await pilot.pause()
+                self.assertIn("container", app.screen.message)
+                app.screen.dismiss(None)
+                await pilot.pause()
+                field.value = str(given / "nes")
+                screen.action_choose()
+                await pilot.pause()
+                self.assertEqual(chosen, [given / "nes"])
+
+
 class EmptyStandardFolderTerminalTests(OverviewTerminalBase):
 
     async def test_n_with_hide_empty_says_where_the_folder_went(self):
@@ -17674,6 +17715,39 @@ class GoldenViewTerminalTests(OverviewTerminalBase):
             await pilot.pause()
             self.assertIs(app.screen, games_screen)
 
+    async def test_the_way_on_the_form_of_a_game(self):
+        """Merkliste 330: the form shows the station it was opened from; a click closes everything on top."""
+        import workbench_db
+        import workbench_golden
+
+        workbench_db.overview(self.roms, self.config)
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("g")
+            await pilot.pause()
+            table = app.screen.query_one("#golden-table")
+            table.move_cursor(row=table.get_row_index("nes"))
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.GoldenGameScreen)
+            await pilot.press("e")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.EditScreen)
+            self.assertTrue(app.screen.query_one("#way-golden").has_class("-active"))
+            app.screen.query_one("#edit-name").value = "Renamed"
+            await pilot.pause()
+            await pilot.click("#way-collection")
+            await pilot.pause()
+            self.assertIn("not saved", app.screen.message)
+            app.screen.dismiss("discard")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            self.assertNotIn("Renamed", str(workbench_db.load_game_info(self.roms / "nes")))
+
     async def test_g_shows_the_golden_copy_and_esc_goes_back(self):
         import workbench_db
         import workbench_golden
@@ -17945,6 +18019,69 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             await pilot.pause()
         [profile] = workbench_profiles.load_profiles(self.roms)
         self.assertEqual((profile.games_dir, profile.esde_dir), (card, None))
+
+    async def test_the_way_stays_on_top_of_the_form_and_leads_away(self):
+        """Merkliste 330: as in the window; what was typed is not lost without a question."""
+        import workbench_profiles
+        from textual.widgets import Input
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.golden_page(app, pilot)
+            app.go_station("devices")
+            await self.look(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            form = app.screen
+            self.assertTrue(form.query_one("#way-devices").has_class("-active"))
+            self.assertEqual(form.query_one("#title-row").region.y, 0)
+            await pilot.click("#way-golden")  # nothing typed: no question
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.GoldenOverviewScreen)
+            for answer, stored in ((None, []), ("discard", []), ("save", ["Card"])):
+                app.go_station("devices")
+                await self.look(app, pilot)
+                await pilot.press("plus")
+                await pilot.pause()
+                form = app.screen
+                form.query_one("#profile-name", Input).value = "Card"
+                await pilot.pause()
+                await pilot.click("#way-collection")
+                await pilot.pause()
+                self.assertIn("not saved", app.screen.message)
+                app.screen.dismiss(answer)
+                await self.settle(app, pilot)
+                if answer is None:
+                    self.assertIs(app.screen, form)
+                    app.screen.dismiss(None)
+                    await self.settle(app, pilot)
+                    self.assertIsInstance(app.screen, self.tui.DevicesScreen)  # Esc later does not go on by itself
+                else:
+                    self.assertTrue(app.overview_open(), answer)
+                self.assertEqual([profile.name for profile in workbench_profiles.load_profiles(self.roms)], stored)
+
+    async def test_a_wrong_value_keeps_the_form_open(self):
+        from textual.widgets import Input
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.golden_page(app, pilot)
+            app.go_station("devices")
+            await self.look(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            form = app.screen
+            form.query_one("#profile-size", Input).value = "many"
+            await pilot.pause()
+            await pilot.click("#way-golden")
+            await pilot.pause()
+            app.screen.dismiss("save")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.QuestionScreen)
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertIs(app.screen, form)
+            self.assertIsNone(form.then)
 
     async def test_the_picture_with_its_line_is_offered_for_a_device_with_one_picture(self):
         """Merkliste 323: on from the start, and only where a game has a single picture."""
@@ -20627,6 +20764,17 @@ class NotMountedTests(unittest.TestCase):
             self.assertFalse(devices.not_mounted(Path(folder)), folder)
 
     @unittest.skipIf(os.name == "nt", "paths of Linux")
+    def test_the_folder_choice_starts_at_what_the_container_was_given(self):
+        """Neither the image's own system nor /config, no single files, and no folder twice."""
+        mounts = {**self.MOUNTS, "/volume1/Games/Roms": "btrfs", "/volume2/Card": "ext4"}
+        devices = self.inside(mounts=mounts)
+        with (mock.patch.object(devices.os.path, "isdir", lambda path: str(path) != "/etc/hosts"),
+              mock.patch.dict(os.environ, {"ROM_CLEANUP_WORKBENCH_CONFIG": "/config"})):
+            self.assertEqual(devices.given_folders(), [Path("/volume1/Games"), Path("/volume2/Card")])
+        with mock.patch.dict(os.environ, {"ROM_CLEANUP_WORKBENCH_CONTAINER": ""}):
+            self.assertEqual(devices.given_folders(), [])
+
+    @unittest.skipIf(os.name == "nt", "paths of Linux")
     def test_cards_of_a_nas(self):
         devices = self.inside()
         self.assertEqual(devices._mount_folder(Path("/volumeUSB1/usbshare/roms")), Path("/volumeUSB1/usbshare"))
@@ -22538,6 +22686,39 @@ class ScrapeTerminalTests(ScrapeRunBase, unittest.IsolatedAsyncioTestCase):
             await self.settle(app, pilot)
             self.assertIs(app.screen, view)
             self.assertIn("Publisher: A  \u21d0", view.text().plain)
+
+    async def test_the_way_stays_on_top_of_both_pages(self):
+        """Merkliste 330: the account and the search show the way too."""
+        self.account()
+        self.replies = [(200, self.found(self.entry(8, "First", "A")))]
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.golden(app, pilot)
+            app.push_form(self.tui.ScreenScraperScreen())
+            await pilot.pause()
+            form = app.screen
+            self.assertTrue(form.query_one("#way-golden").has_class("-active"))
+            form.query_one("#scraper-name").value = "somebody"
+            await pilot.pause()
+            await pilot.click("#way-collection")
+            await pilot.pause()
+            self.assertEqual(app.screen.values, ["discard", None])
+            app.screen.dismiss("discard")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
+            await self.golden(app, pilot)
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            await pilot.press("s")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.ScreenScraperSearchScreen)
+            self.assertTrue(app.screen.query_one("#way-golden").has_class("-active"))
+            self.assertEqual(app.screen.query_one("#title-row").region.x, 0)
+            await pilot.click("#way-collection")
+            await self.settle(app, pilot)
+            self.assertTrue(app.overview_open())
 
     async def test_discarding_everything(self):
         self.account()
