@@ -950,6 +950,17 @@ def find_problems(keep: list[Entry], marked: list[Entry]) -> list[str]:
     return problems
 
 
+def _content_type(entry: Entry) -> str | None:
+    """The extension of what the file holds: of the largest file in a ZIP, else its own. None for an empty or
+    unread ZIP and for a save file in it."""
+    if not entry.is_zip:
+        return entry.path.suffix.casefold()
+    if not entry.members:
+        return None
+    path = PurePosixPath(max(entry.members, key=lambda member: member.size).name)
+    return None if save_file_stem(path) is not None else path.suffix.casefold()
+
+
 def _suspected_save_files(entries: list[Entry], config: Config) -> list[Entry]:
     """Finds files far smaller than another file of the game: maybe a status or save file.
 
@@ -957,7 +968,8 @@ def _suspected_save_files(entries: list[Entry], config: Config) -> list[Entry]:
     the real ROM, for example a plain 1941.state the ZIP 1941.zip. A small plain file next to
     a large plain file of its own version, such as a .cue next to its .bin, is part of that
     version and is not suspected; a ZIP has no such companions outside. Neither is a file of the
-    same type as the largest file (.nes next to .nes): it is a ROM. Files with delete_tags
+    same type as the largest file (.nes next to .nes) or as the content of a ZIP (.gb next to a ZIP
+    with a .gb, user test 2026-12-30): it is a ROM. Files with delete_tags
     or a defective ZIP are not suspected: these rules always apply.
     """
     suspected = []
@@ -973,6 +985,9 @@ def _suspected_save_files(entries: list[Entry], config: Config) -> list[Entry]:
             continue
         # The same file type as the largest file (.nes next to .nes): a ROM, not a save file.
         if entry.path.suffix.casefold() == largest.path.suffix.casefold():
+            continue
+        own_type = _content_type(entry)
+        if own_type and any(own_type == _content_type(other) for other in others if other is largest or other.is_zip):
             continue
         own_version = config.version_key(entry.tags)
         if any(

@@ -1370,6 +1370,31 @@ class SameTypeSmallFileTests(RedundanzTestCase):
         result = self.single()  # USA > Europe > Japan > none: (J) is Japan now
         self.assertEqual(self.names(result.keep), ["Dynamite Bowl (J).nes"])
 
+    def suspected(self, result):
+        return [entry.path.name for entry in result.keep + result.marked
+                if any(getattr(note, "kind", "") == "save_suspected" for note in entry.notes)]
+
+    def test_a_rom_beside_zips_with_roms_is_no_save_file(self):
+        """User test 2026-12-30: Asteroids lay twice in the golden copy, for the .gb was compared with the ending
+        .zip, and the largest ZIP held a .gbc."""
+        self.write_zip("Asteroids (USA, Europe).zip", {"Asteroids (USA, Europe).gb": b"a" * 1000})
+        self.write_zip("Asteroids (USA, Europe) (Rev 1).zip", {"Asteroids (USA, Europe).gbc": b"b" * 32000})
+        self.write("Asteroids.gb", b"a" * 1000)
+        result = self.single()
+        self.assertEqual(self.suspected(result), [])
+        self.assertIn("Asteroids.gb", self.names(result.marked))
+        self.assertEqual(len(result.keep), 1)
+
+    def test_a_small_zip_beside_a_plain_rom_is_no_save_file(self):
+        self.write("Title (USA).gb", b"a" * 32000)
+        self.write_zip("Title (Japan).zip", {"readme.txt": b"t", "Title (Japan).gb": b"b" * 1000})
+        self.assertEqual(self.suspected(self.single()), [])
+
+    def test_a_save_file_in_a_zip_does_not_vouch_for_another(self):
+        self.write("Title (USA).gb", b"a" * 32000)
+        self.write_zip("Title.zip", {"Title.state": b"s" * 100})
+        self.assertEqual(self.suspected(self.single()), ["Title.zip"])
+
     def test_a_small_file_of_another_type_is_still_suspected(self):
         self.write_zip("1941.zip", {"1941.bin": b"r" * 64 * 1024})
         self.write("1941.cht", b"s" * 1024)
@@ -23679,7 +23704,7 @@ class GoldenGamesPageTests(OverviewWindowBase):
         self.assertEqual(sum(canvas.type(item) == "image" for item in canvas.find_all()), 1)
         texts = [canvas.itemcget(item, "text") for item in canvas.find_all() if canvas.type(item) == "text"]
         self.assertIn("1988  ★★★★½", texts)
-        self.assertTrue({"1-2", "1-2 players"} & set(texts))
+        self.assertIn("1-2", texts)  # always the number alone (Merkliste 327)
         self.assertTrue(any("no picture" in text for text in texts))
         page.grid.step(False, columns=1)
         self.assertEqual(page.selected().name, "Beta")

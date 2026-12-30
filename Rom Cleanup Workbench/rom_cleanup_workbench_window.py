@@ -2407,10 +2407,6 @@ class _GameGrid(ttk.Frame):
                            text=self._cut(game.name, self.font, room - beside), fill=grey if out else _WHITE)
         facts, players = card_facts(game)
         below = bottom + 7 + line
-        if players:  # "1-2 players", in a small card only the number
-            named = tr("golden.card.player" if players == "1" else "golden.card.players", players=players)
-            if self.small.measure(facts) + 8 + self.small.measure(named) <= room:
-                players = named
         beside = self.small.measure(players) + 8 if players else 0
         canvas.create_text(inner, below, anchor="nw", font=self.small, text=self._cut(facts, self.small, room - beside),
                            fill=_OUTDATED_TEXT if game.leaving and not out and not chosen else grey if out else "#bbbbbb")
