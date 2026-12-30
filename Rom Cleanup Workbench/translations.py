@@ -1223,6 +1223,16 @@ _EN = {
     "scrape.media.image": "Screenshot",
     "scrape.media.wheel": "Logo",
     "scrape.media.manual": "Manual",
+    "dat.imported": "{taken} lists taken over, {newer} of them newer than before. {other} more are for platforms RCW does not check.",
+    "dat.imported_one": "{taken} list taken over, {newer} of them newer than before. {other} more are for platforms RCW does not check.",
+    "dat.older_left": "{count} lists are older than the ones you have and were left out.",
+    "dat.older_left_one": "{count} list is older than the one you have and was left out.",
+    "dat.not_a_dat": "{name} is not a list RCW can read. It needs No-Intro's XML format.",
+    "dat.text_format": "{name} is in clrmamepro's old text format. Please get the XML version.",
+    "dat.database_export": "{name} is the export of No-Intro's database. Please get the \"Daily\" pack instead.",
+    "dat.broken": "{name} is incomplete. The previous list stays.",
+    "dat.too_large": "{name} is too large for a list and is not read.",
+    "dat.unreadable": "{name} cannot be read: {error}",
 }
 
 _DE = {
@@ -2424,6 +2434,16 @@ _DE = {
     "scrape.media.image": "Screenshot",
     "scrape.media.wheel": "Logo",
     "scrape.media.manual": "Anleitung",
+    "dat.imported": "{taken} Listen übernommen, {newer} davon neuer als bisher. {other} weitere betreffen Plattformen, die RCW nicht prüft.",
+    "dat.imported_one": "{taken} Liste übernommen, {newer} davon neuer als bisher. {other} weitere betreffen Plattformen, die RCW nicht prüft.",
+    "dat.older_left": "{count} Listen sind älter als die vorhandenen und blieben draußen.",
+    "dat.older_left_one": "{count} Liste ist älter als die vorhandene und blieb draußen.",
+    "dat.not_a_dat": "{name} ist keine Liste, die RCW lesen kann. Gebraucht wird das XML-Format von No-Intro.",
+    "dat.text_format": "{name} hat das alte Textformat von clrmamepro. Bitte die XML-Fassung laden.",
+    "dat.database_export": "{name} ist der Export der Datenbank von No-Intro. Bitte stattdessen das Paket „Daily“ laden.",
+    "dat.broken": "{name} ist unvollständig. Die bisherige Liste bleibt.",
+    "dat.too_large": "{name} ist zu groß für eine Liste und wird nicht gelesen.",
+    "dat.unreadable": "{name} lässt sich nicht lesen: {error}",
 }
 
 _IT = {
@@ -3625,6 +3645,16 @@ _IT = {
     "scrape.media.image": "Schermata",
     "scrape.media.wheel": "Logo",
     "scrape.media.manual": "Manuale",
+    "dat.imported": "{taken} liste acquisite, di cui {newer} più recenti di prima. Altre {other} riguardano piattaforme che RCW non controlla.",
+    "dat.imported_one": "{taken} lista acquisita, di cui {newer} più recenti di prima. Altre {other} riguardano piattaforme che RCW non controlla.",
+    "dat.older_left": "{count} liste sono più vecchie di quelle presenti e sono state escluse.",
+    "dat.older_left_one": "{count} lista è più vecchia di quella presente ed è stata esclusa.",
+    "dat.not_a_dat": "{name} non è una lista che RCW può leggere. Serve il formato XML di No-Intro.",
+    "dat.text_format": "{name} è nel vecchio formato di testo di clrmamepro. Scarica la versione XML.",
+    "dat.database_export": "{name} è l'esportazione del database di No-Intro. Scarica invece il pacchetto \"Daily\".",
+    "dat.broken": "{name} è incompleto. La lista precedente resta.",
+    "dat.too_large": "{name} è troppo grande per una lista e non viene letto.",
+    "dat.unreadable": "{name} non può essere letto: {error}",
 }
 
 _ES = {
@@ -4824,6 +4854,16 @@ _ES = {
     "scrape.media.image": "Captura",
     "scrape.media.wheel": "Logotipo",
     "scrape.media.manual": "Manual",
+    "dat.imported": "{taken} listas incorporadas, {newer} de ellas más recientes que antes. Otras {other} son de plataformas que RCW no comprueba.",
+    "dat.imported_one": "{taken} lista incorporada, {newer} de ellas más recientes que antes. Otras {other} son de plataformas que RCW no comprueba.",
+    "dat.older_left": "{count} listas son más antiguas que las que tienes y se han dejado fuera.",
+    "dat.older_left_one": "{count} lista es más antigua que la que tienes y se ha dejado fuera.",
+    "dat.not_a_dat": "{name} no es una lista que RCW pueda leer. Se necesita el formato XML de No-Intro.",
+    "dat.text_format": "{name} está en el antiguo formato de texto de clrmamepro. Descarga la versión XML.",
+    "dat.database_export": "{name} es la exportación de la base de datos de No-Intro. Descarga en su lugar el paquete «Daily».",
+    "dat.broken": "{name} está incompleto. Se mantiene la lista anterior.",
+    "dat.too_large": "{name} es demasiado grande para una lista y no se lee.",
+    "dat.unreadable": "{name} no se puede leer: {error}",
 }
 
 _FR = {
@@ -6025,6 +6065,16 @@ _FR = {
     "scrape.media.image": "Capture",
     "scrape.media.wheel": "Logo",
     "scrape.media.manual": "Notice",
+    "dat.imported": "{taken} listes reprises, dont {newer} plus récentes qu'avant. {other} autres concernent des plateformes que RCW ne vérifie pas.",
+    "dat.imported_one": "{taken} liste reprise, dont {newer} plus récentes qu'avant. {other} autres concernent des plateformes que RCW ne vérifie pas.",
+    "dat.older_left": "{count} listes sont plus anciennes que celles déjà présentes et ont été laissées de côté.",
+    "dat.older_left_one": "{count} liste est plus ancienne que celle déjà présente et a été laissée de côté.",
+    "dat.not_a_dat": "{name} n'est pas une liste que RCW peut lire. Il faut le format XML de No-Intro.",
+    "dat.text_format": "{name} est dans l'ancien format texte de clrmamepro. Télécharge la version XML.",
+    "dat.database_export": "{name} est l'export de la base de données de No-Intro. Télécharge plutôt le paquet « Daily ».",
+    "dat.broken": "{name} est incomplet. La liste précédente reste en place.",
+    "dat.too_large": "{name} est trop volumineux pour une liste et n'est pas lu.",
+    "dat.unreadable": "{name} est illisible : {error}",
 }
 
 _JA = {
@@ -7224,6 +7274,16 @@ _JA = {
     "scrape.media.image": "画面写真",
     "scrape.media.wheel": "ロゴ",
     "scrape.media.manual": "説明書",
+    "dat.imported": "{taken} 件のリストを取り込みました（うち {newer} 件は以前より新しい版）。ほかの {other} 件は RCW が照合しない機種のものです。",
+    "dat.imported_one": "{taken} 件のリストを取り込みました（うち {newer} 件は以前より新しい版）。ほかの {other} 件は RCW が照合しない機種のものです。",
+    "dat.older_left": "{count} 件のリストは既存のものより古いため、取り込みませんでした。",
+    "dat.older_left_one": "{count} 件のリストは既存のものより古いため、取り込みませんでした。",
+    "dat.not_a_dat": "{name} は RCW が読めるリストではありません。No-Intro の XML 形式が必要です。",
+    "dat.text_format": "{name} は clrmamepro の古いテキスト形式です。XML 版を入手してください。",
+    "dat.database_export": "{name} は No-Intro のデータベースのエクスポートです。代わりに「Daily」パックを入手してください。",
+    "dat.broken": "{name} は不完全です。以前のリストをそのまま使います。",
+    "dat.too_large": "{name} はリストとしては大きすぎるため、読み込みません。",
+    "dat.unreadable": "{name} を読み込めません：{error}",
 }
 
 LANGUAGES = {"en": _EN, "de": _DE, "it": _IT, "es": _ES, "fr": _FR, "ja": _JA}

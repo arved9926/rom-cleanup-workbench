@@ -23827,3 +23827,246 @@ class GoldenGamesTerminalTests(OverviewTerminalBase):
             self.assertIn("Sync the collection and the golden copy", app.screen.message)
             await pilot.press("escape")
             await self.settle(app, pilot)
+
+
+class DatBase(CollectionDatabaseBase):
+    """Lists of known games (P1): every list here is made up; none of No-Intro's own is in the repository."""
+
+    NES = "Nintendo - Nintendo Entertainment System (Headerless)"
+    GAME = ('<game name="{name}" id="0001"><category>Games</category><description>{name}</description>'
+            '<rom name="{name}.nes" size="4" crc="ADF3F363" sha1="{sha1}" status="verified"/></game>')
+
+    def setUp(self):
+        super().setUp()
+        import workbench_dat
+
+        self.dat = workbench_dat
+        self.files = self.roms.parent / "lists"
+        self.files.mkdir()
+
+    def make_dat(self, *games, name=NES, number=45, version="20261220-010203", homepage="No-Intro", header=""):
+        """The text of a list; a game is its name or the XML of its entry."""
+        entries = "".join(game if game.startswith("<") else self.GAME.format(name=game, sha1="A" * 40) for game in games)
+        number = f"<id>{number}</id>" if number is not None else ""
+        return (f'<?xml version="1.0" encoding="UTF-8"?>\n<datafile><header>{number}<name>{name}</name>'
+                f"<description>{name}</description><version>{version}</version><homepage>{homepage}</homepage>{header}"
+                f"</header>{entries}</datafile>")
+
+    def file(self, text, name="list.dat"):
+        path = self.files / name
+        path.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+        return path
+
+    def pack(self, *texts, name="pack.zip"):
+        path = self.files / name
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for number, text in enumerate(texts):
+                archive.writestr(f"No-Intro/list {number}.dat", text)
+            archive.writestr("index.txt", "no list")
+        return path
+
+    def read(self, text, name="list.dat"):
+        header, games = self.dat.read_dat(io.BytesIO(text if isinstance(text, bytes) else text.encode("utf-8")), name)
+        return header, list(games)
+
+    def take(self, path, **values):
+        return self.dat.import_lists(self.roms, path, **values)
+
+    def rows(self, query):
+        return self.open()._db.execute(query).fetchall()
+
+
+class DatReadTests(DatBase):
+
+    def test_reads_v3_v4_and_logiqx(self):
+        logiqx = self.make_dat("Game (USA)", number=None, header="<url>www.no-intro.org</url>").replace(
+            "<datafile>", '<!DOCTYPE datafile PUBLIC "-//Logiqx//DTD ROM Management Datafile//EN" '
+                          '"http://www.logiqx.com/Dats/datafile.dtd">\n<datafile>')
+        v4 = self.make_dat("Game (USA)", homepage="", header="<tos>https://datomatic.no-intro.org/terms.html</tos>")
+        for text in (self.make_dat("Game (USA)"), v4, logiqx, logiqx.replace("<game ", "<machine ").replace(
+                "</game>", "</machine>")):
+            header, games = self.read(text)
+            self.assertEqual((header.system, header.version, header.kind), ("nes", "20261220-010203", "standard"))
+            self.assertEqual([(game.name, game.category) for game in games], [("Game (USA)", "Games")])
+            self.assertEqual(games[0].roms, [self.dat.DatRom("Game (USA).nes", 4, "adf3f363", "a" * 40, None, "verified")])
+
+    def test_reads_every_list_of_a_pack(self):
+        path = self.pack(self.make_dat("One"), self.make_dat("Two", "Three", name="Nintendo - Game Boy", number=46),
+                         self.make_dat("Four", name="Somebody - Unknown", number=9999))
+        seen = []
+        outcome = self.take(path, progress=lambda *values: seen.append(values))
+        self.assertEqual((len(outcome.taken), outcome.newer, outcome.other, outcome.broken), (2, 0, 1, []))
+        self.assertEqual(seen, [(1, 3, "list 0.dat"), (2, 3, "list 1.dat"), (3, 3, "list 2.dat")])
+        self.assertEqual(self.rows("SELECT system, COUNT(*) FROM dat_lists JOIN dat_games ON list_id = dat_lists.id "
+                                   "GROUP BY system ORDER BY system"), [("gb", 2), ("nes", 1)])
+
+    def test_skips_entries_without_size_or_crc(self):
+        roms = ('<rom name="a" crc="adf3f363"/>', '<rom name="b" size="4"/>', '<rom name="c" size="x" crc="adf3f363"/>',
+                '<rom name="d" size="4" crc="nonsense"/>', '<rom name="e" size="-4" crc="adf3f363"/>', "")
+        _header, games = self.read(self.make_dat(*(f'<game name="Bad">{rom}</game>' for rom in roms), "Good"))
+        self.assertEqual([game.name for game in games], ["Good"])
+
+    def test_unknown_fields_change_nothing(self):
+        plain = self.read(self.make_dat("Game"))[1]
+        text = self.make_dat("Game", header="<new>x</new>").replace("<category>", '<piracy a="b"><c>x</c></piracy><category>')
+        self.assertEqual(self.read(text.replace("<rom ", '<rom serial="123" '))[1], plain)
+
+    def test_several_files_in_one_entry(self):
+        _header, games = self.read(self.make_dat(
+            '<game name="Game" cloneofid="0007"><release name="Game" region="USA"/><release name="Game" region="EUR"/>'
+            '<release name="Other" region="USA"/><rom name="a" size="1" crc="00000001" status="baddump"/>'
+            '<rom name="b" size="2" crc="00000002" merge="b"/></game>'))
+        self.assertEqual([(rom.name, rom.size, rom.status, rom.merge) for rom in games[0].roms],
+                         [("a", 1, "baddump", None), ("b", 2, None, "b")])
+        self.assertEqual((games[0].clone_of, games[0].releases), ("0007", ["USA", "EUR"]))
+
+    def test_names_with_umlauts_and_japanese(self):
+        names = ["Größe & Übel", "ゲーム"]
+        text = self.make_dat(*(name.replace("&", "&amp;") for name in names))
+        self.assertEqual([game.name for game in self.read(text)[1]], names)
+        latin = self.make_dat("Größe").replace("UTF-8", "ISO-8859-1").encode("latin-1")
+        self.assertEqual([game.name for game in self.read(latin)[1]], ["Größe"])
+
+    def test_a_cut_off_file_keeps_the_old_list(self):
+        self.take(self.file(self.make_dat("Old")))
+        new = self.make_dat(*(f"New {number}" for number in range(9000)), version="20261225-000000")
+        for text in (new[:-20], new[:len(new) // 2], self.make_dat(version="20261225-000000")):  # the last one is empty
+            with self.assertRaisesRegex(self.dat.DatError, "incomplete"):
+                self.take(self.file(text))
+            self.assertEqual(self.rows("SELECT name FROM dat_games"), [("Old",)])
+            self.assertEqual(self.rows("SELECT version FROM dat_lists"), [("20261220-010203",)])
+
+    def test_a_broken_list_does_not_hold_up_the_pack(self):
+        good = self.make_dat("Game", name="Nintendo - Game Boy", number=46)
+        outcome = self.take(self.pack(self.make_dat("One")[:-20], good))
+        self.assertEqual((outcome.taken, len(outcome.broken)), (["Nintendo - Game Boy"], 1))
+        self.assertIn("list 0.dat is incomplete", outcome.message())
+
+    def test_refuses_entities_and_oversized_files(self):
+        entities = self.make_dat("Game").replace("<datafile>", '<!DOCTYPE datafile [<!ENTITY a "aaaa">]><datafile>')
+        with self.assertRaisesRegex(self.dat.DatError, "not a list"):
+            self.read(entities)
+        path = self.pack(self.make_dat("Game"))
+        with mock.patch.object(self.dat, "MAX_LIST", 100):
+            with self.assertRaisesRegex(self.dat.DatError, "too large"):
+                self.take(self.file(self.make_dat("Game")))
+            self.assertIn("too large", self.take(path).broken[0])
+        for limit in ("MAX_PACK", "MAX_FILES"):
+            with mock.patch.object(self.dat, limit, 0), self.assertRaisesRegex(self.dat.DatError, "too large"):
+                self.take(path)
+
+    def test_text_format_and_database_export_get_their_own_message(self):
+        export = self.make_dat('<game name="Game"><archive name="Game" region="USA"/></game>')
+        for text, words in (('clrmamepro (\n\tname "List"\n)\n', "old text format"), (export, "Daily"),
+                            ("just words", "not a list"), ("", "not a list"), ("<mame><machine/></mame>", "not a list"),
+                            ("<datafile><game name='a'/></datafile>", "not a list")):
+            with self.assertRaisesRegex(self.dat.DatError, words):
+                self.take(self.file(text))
+
+    def test_a_damaged_or_empty_zip_is_named(self):
+        with self.assertRaisesRegex(self.dat.DatError, "pack.zip cannot be read"):
+            self.take(self.file(b"no zip", "pack.zip"))
+        with self.assertRaisesRegex(self.dat.DatError, "not a list"):
+            self.take(self.pack())
+        with self.assertRaisesRegex(self.dat.DatError, "cannot be read"):
+            self.take(self.files / "missing.dat")
+
+
+class DatStoreTests(DatBase):
+
+    def test_every_platform_of_the_lists_is_known(self):
+        import workbench_platforms
+
+        for system, _name in self.dat.LIST_SYSTEMS.values():
+            self.assertEqual(workbench_platforms.system_of(system), system)
+
+    def test_a_list_finds_its_platform_by_number_and_by_name(self):
+        for name, number, system in (
+                (self.NES, 45, "nes"), ("Renamed", 45, "nes"), (self.NES, None, "nes"),
+                (self.NES, 46, "nes"),  # the numbers have moved: the name counts
+                ("Nintendo - Nintendo 64 (BigEndian)", None, "n64"), ("Atari - Atari 7800 (A78)", None, "atari7800"),
+                ("Atari - 7800", None, "atari7800"), ("NEC - PC Engine - TurboGrafx-16", None, "pcengine"),
+                ("Nintendo - Game Boy (Parent-Clone)", None, "gb"),
+                ("Nintendo - Nintendo 64 (Tapes)", None, None), ("Source Code - Nintendo - Game Boy", 175, None),
+                ("Nintendo - Nintendo DS (Decrypted)", 28, None)):
+            header, _games = self.read(self.make_dat("Game", name=name, number=number))
+            self.assertEqual(header.system, system, (name, number))
+        self.assertIsNone(self.read(self.make_dat("Game", homepage="Somebody else"))[0].system)
+
+    def test_a_newer_list_replaces_the_old_one(self):
+        self.take(self.file(self.make_dat("Old", "Both")))
+        outcome = self.take(self.file(self.make_dat("New", "Both", version="20261225-000000")))
+        self.assertEqual((outcome.taken, outcome.newer), ([self.NES], 1))
+        self.assertEqual(self.rows("SELECT name FROM dat_games ORDER BY name"), [("Both",), ("New",)])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM dat_roms"), [(2,)])
+        self.assertEqual(self.rows("SELECT version FROM dat_lists"), [("20261225-000000",)])
+
+    def test_an_older_list_asks_first(self):
+        self.take(self.file(self.make_dat("New")))
+        older = self.file(self.make_dat("Old", version="20261201-000000"))
+        outcome = self.take(older)
+        self.assertEqual((outcome.taken, outcome.older), ([], [(self.NES, "20261220-010203")]))
+        self.assertIn("1 list is older", outcome.message())
+        self.assertEqual(self.rows("SELECT name FROM dat_games"), [("New",)])
+        self.assertEqual(self.take(older, older=True).taken, [self.NES])
+        self.assertEqual(self.rows("SELECT name FROM dat_games"), [("Old",)])
+
+    def test_standard_and_parent_clone_lie_side_by_side(self):
+        self.take(self.file(self.make_dat("Game")))
+        self.take(self.file(self.make_dat("Game"), "NES (Parent-Clone) (20261220-010203).dat"))
+        self.take(self.file(self.make_dat("Game", name=self.NES + " (Parent-Clone)")))
+        self.assertEqual(self.rows("SELECT kind, COUNT(*) FROM dat_lists GROUP BY kind ORDER BY kind"),
+                         [("parent_clone", 1), ("standard", 1)])
+
+    def test_titles_are_kept_as_the_collection_compares_them(self):
+        self.take(self.file(self.make_dat("Legend, The (USA) (Rev 1)", "Tales Vol.2", "Pac-Man (Japan)")))
+        for title in ("The Legend.nes", "Tales Vol.2 (Europe).nes", "Pac Man.nes"):
+            key = rf.game_key(rf.parse_tag_groups(title)[0])
+            self.assertEqual(self.open()._db.execute("SELECT COUNT(*) FROM dat_games WHERE title_key = ?",
+                                                     (key,)).fetchone(), (1,), title)
+
+    def test_stopping_keeps_what_is_there(self):
+        self.take(self.file(self.make_dat("Old")))
+        stop = threading.Event()
+        other = self.make_dat("Game", name="Nintendo - Game Boy", number=46)
+        path = self.pack(other, self.make_dat("New", version="20261225-000000"))
+        outcome = self.take(path, stop=stop, progress=lambda *_values: stop.set())
+        self.assertEqual((outcome.stopped, outcome.taken), (True, ["Nintendo - Game Boy"]))
+        with mock.patch.object(self.dat, "_BATCH", 1):  # in the middle of a list
+            outcome = self.take(self.file(self.make_dat("New", "More", version="20261225-000000")), stop=mock.Mock(
+                is_set=mock.Mock(side_effect=[False, True])))
+        self.assertEqual((outcome.stopped, outcome.taken), (True, []))
+        self.assertEqual(self.rows("SELECT dat_games.name FROM dat_games ORDER BY name"), [("Game",), ("Old",)])
+
+    def test_removing_a_list_takes_its_entries_along(self):
+        self.take(self.file(self.make_dat("Game")))
+        collection = self.open()
+        self.assertTrue(self.dat.has_lists(collection))
+        store = self.dat.DatStore(collection)
+        [(list_id, header)] = store.lists()
+        self.assertEqual((header.name, header.system), (self.NES, "nes"))
+        store.remove(list_id)
+        self.assertEqual(self.rows("SELECT (SELECT COUNT(*) FROM dat_games) + (SELECT COUNT(*) FROM dat_roms)"), [(0,)])
+        self.assertFalse(self.dat.has_lists(collection))
+
+    def test_an_older_program_opens_the_database(self):
+        import workbench_db
+
+        self.take(self.file(self.make_dat("Game")))
+        self.assertEqual(self.rows("SELECT version FROM schema_info"), [(workbench_db.SCHEMA_VERSION,)])
+        self.assertEqual(workbench_db.SCHEMA_VERSION, 18)  # higher only where an older program must not open it
+
+    def test_without_an_import_there_are_no_tables(self):
+        self.take(self.pack(self.make_dat("Game", name="Somebody - Unknown", number=9999)))  # nothing for us in it
+        self.assertFalse(self.dat.has_lists(self.open()))
+        self.assertEqual(self.rows("SELECT name FROM sqlite_master WHERE name LIKE 'dat%'"), [])
+
+    def test_the_collection_stays_unchanged(self):
+        self.write("nes", "Game.nes")
+        before = CollectionSnapshot(self.roms)
+        self.take(self.file(self.make_dat("Game")))
+        assert_collection_unchanged(self, before)
+
+    def test_the_finished_programs_have_the_module(self):
+        for name in ("RomCleanupWorkbench.spec", "rom-cleanup-workbench-linux.spec"):
+            self.assertIn('"workbench_dat"', (Path(rf.__file__).parent / "installer" / name).read_text(encoding="utf-8"))
