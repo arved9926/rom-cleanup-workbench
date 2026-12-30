@@ -4,7 +4,7 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 
 | Nr. | Eingetragen | Projekt | Stand |
 | --- | --- | --- | --- |
-| P1 | 2026-12-20 | [Prüfung gegen DAT-Dateien](#p1-prüfung-gegen-dat-dateien) | auf der Roadmap für 0.60, zuerst nur No-Intro (User 2026-12-21); Konzept fertig, für 0.60 entschieden (2026-12-29); Schritte 1 bis 6 von 7 (einlesen, prüfen, Seite, Filter und Spielansicht, geprüfte Dateien bevorzugen, Gerät nur mit geprüften Spielen) gebaut 2026-12-30 im Zweig `development` |
+| P1 | 2026-12-20 | [Prüfung gegen DAT-Dateien](#p1-prüfung-gegen-dat-dateien) | auf der Roadmap für 0.60, zuerst nur No-Intro (User 2026-12-21); Konzept fertig, für 0.60 entschieden (2026-12-29); alle 7 Schritte gebaut 2026-12-30 im Zweig `development`, Anleitung und Referenz auf Deutsch; die übrigen Sprachen der Anleitungen folgen vor 0.60 |
 | P2 | 2026-12-20 | [Karte mit Medien auffüllen, bis sie voll ist](#p2-karte-mit-medien-auffüllen-bis-sie-voll-ist) | Idee |
 | P3 | 2026-12-26 | [Testsuite für alle wesentlichen Plattformen](#p3-testsuite-für-alle-wesentlichen-plattformen) | Idee, Konzept fehlt noch |
 | P4 | 2026-12-26 | [Spiele in der ganzen Sammlung suchen](#p4-spiele-in-der-ganzen-sammlung-suchen) | gebaut 2026-12-27 im Zweig `new-interface` (P6, Schritt 2) |
