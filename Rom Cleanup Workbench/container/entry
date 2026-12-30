@@ -1,0 +1,36 @@
+#!/bin/sh
+# What the container starts with. Without a word of its own: the terminal version, as before.
+#   wait   the container waits for "docker exec -it NAME workbench" until it is stopped (compose file)
+#   once   the same, but it ends as soon as the program has been closed (workbench-docker.sh)
+set -eu
+
+session() { tmux -L rcw has-session -t rcw 2>/dev/null; }
+
+stop() {  # docker stop: the program is told, not killed after ten seconds
+    tmux -L rcw kill-server 2>/dev/null || true
+    exit 0
+}
+
+case "${1:-}" in
+    wait | once)
+        trap stop TERM INT HUP
+        echo "Rom Cleanup Workbench is waiting. Start it with: docker exec -it NAME workbench"
+        seconds=0
+        if [ "$1" = once ]; then
+            until session; do
+                seconds=$((seconds + 1))
+                [ "$seconds" -le 60 ] || exit 0
+                sleep 1
+            done
+            while session; do sleep 1; done
+            exit 0
+        fi
+        while :; do
+            sleep 3600 &
+            wait $! || true
+        done
+        ;;
+    *)
+        exec python /app/rom_cleanup_workbench.py --tui "$@"
+        ;;
+esac

@@ -3,6 +3,7 @@
 #
 #   sh start-container.sh [-m FOLDER]... [FOLDER]
 #
+# For the image built here with rebuild-container.sh; workbench-docker.sh alone takes the ready-made one.
 # The options are those of workbench-docker.sh: FOLDER is the folder to open (a game repository or a
 # collection), -m FOLDER one more folder the container may see. Without options the script takes them
 # from start-container.conf next to it, if there is one: one option or folder per line, # starts a
@@ -37,4 +38,6 @@ if ! $SUDO docker image inspect "$IMAGE" >/dev/null 2>&1; then
     echo "The image $IMAGE is missing: run sh rebuild-container.sh first." >&2
     exit 2
 fi
-exec $SUDO sh "$HERE/workbench-docker.sh" "$@"
+# sudo drops the variables: without them the script would take the ready-made image, not the own one
+[ -z "${WORKBENCH_CONFIG:-}" ] || SUDO="$SUDO env WORKBENCH_CONFIG=$WORKBENCH_CONFIG"
+exec $SUDO env WORKBENCH_IMAGE="$IMAGE" LANG="${LANG:-}" sh "$HERE/workbench-docker.sh" "$@"

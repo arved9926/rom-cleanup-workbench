@@ -20,7 +20,8 @@ if [ ! -f Dockerfile ]; then
     exit 2
 fi
 echo "Building the image $IMAGE in $HERE ..."
-$SUDO docker build -t "$IMAGE" .
+# BuildKit: the old way of building, still the default of Docker 20.10, knows no secret files
+$SUDO env DOCKER_BUILDKIT=1 docker build -t "$IMAGE" .
 # the old image lost its name to the new one: without a name it only takes room
 $SUDO docker image prune -f >/dev/null
 echo "Done. Start the program with: sh start-container.sh"

@@ -28,6 +28,12 @@ from pathlib import Path
 from translations import tr
 
 CONFIG_FOLDER_VARIABLE = "ROM_CLEANUP_WORKBENCH_CONFIG"
+CONTAINER_VARIABLE = "ROM_CLEANUP_WORKBENCH_CONTAINER"  # set by the Dockerfile
+
+
+def in_container() -> bool:
+    """Whether this is the program of our container image. The image says so itself: nothing is guessed."""
+    return os.environ.get(CONTAINER_VARIABLE, "").strip() == "1"
 
 
 APP_DATA_NAME = "Rom Cleanup Workbench"

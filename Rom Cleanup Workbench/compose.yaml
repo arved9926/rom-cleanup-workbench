@@ -1,0 +1,33 @@
+# Rom Cleanup Workbench on a NAS, set up in its interface (Synology: Container Manager, Project).
+# Change the user, the time zone, the language and the three folders. Then start the program in an SSH session:
+#   sudo docker exec -it rcw workbench
+# or in the terminal of the interface with the command: workbench
+services:
+  rcw:
+    image: ghcr.io/arved9926/rom-cleanup-workbench:0.55.1
+    container_name: rcw
+    hostname: rcw
+    command: wait
+    init: true
+    restart: unless-stopped
+    user: "1000:1000"        # your own numbers: the command id shows them (uid:gid)
+    # group_add: ["100"]     # further groups of yours, if a folder is open to one of them only
+    environment:
+      TZ: Europe/Berlin
+      LANG: de_DE.UTF-8
+    volumes:
+      # A folder has the same path on both sides. create_host_path: false reports a folder that is not there,
+      # instead of making an empty one.
+      - type: bind
+        source: /volume1/docker/rcw
+        target: /config
+        bind: {create_host_path: false}
+      - type: bind
+        source: /volume1/games/Collection
+        target: /volume1/games/Collection
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /volume1/games/Game-Repository
+        target: /volume1/games/Game-Repository
+        bind: {create_host_path: false}

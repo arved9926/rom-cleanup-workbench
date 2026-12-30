@@ -20318,25 +20318,102 @@ class DockerContainerTests(unittest.TestCase):
         self.assertEqual(Path(config), self.HERE / "redundanz_config.json")
         self.assertEqual(Path(settings), self.HERE / "rom_cleanup_workbench_settings.json")
 
-    def test_the_image_leaves_out_nothing_the_program_needs(self):
-        """.dockerignore keeps tests, documents and this computer's settings out of the image; no module
-        the program imports may be among them."""
-        ignored = {line.strip() for line in (self.HERE / ".dockerignore").read_text(encoding="utf-8").splitlines()
-                   if line.strip() and not line.startswith("#")}
-        for name in ("rom_cleanup_workbench_settings.json", "redundanz_config.json", "docs/"):
-            self.assertIn(name, ignored)
-        program = [path for path in self.HERE.glob("*.py") if path.name not in ignored]
-        for path in program:
-            for module in re.findall(r"^\s*(?:from|import) (\w+)", path.read_text(encoding="utf-8"), re.M):
-                self.assertNotIn(f"{module}.py", ignored, f"{path.name} imports {module}")
+    def test_the_image_takes_the_program_and_nothing_of_this_computer(self):
+        """.dockerignore names what goes in; tests, settings and the access of this computer stay out."""
+        lines = [line.strip() for line in (self.HERE / ".dockerignore").read_text(encoding="utf-8").splitlines()
+                 if line.strip() and not line.startswith("#")]
+        self.assertEqual(lines[0], "*")
+        for name in ("*.py", "icon.png", "fonts/", "container/", "installer/developer_access.py"):
+            self.assertIn(f"!{name}", lines)
+        after = lines[lines.index("!*.py"):]
+        for name in ("test_rom_cleanup_workbench.py", "run_tests.py", "workbench_access.py"):
+            self.assertIn(name, after)
+        self.assertFalse([line for line in lines if line.startswith("!") and ("json" in line or "docs" in line)])
         dockerfile = (self.HERE / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("ROM_CLEANUP_WORKBENCH_CONFIG=/config", dockerfile)
-        self.assertIn('"/app/rom_cleanup_workbench.py", "--tui"', dockerfile)
+        self.assertIn("ROM_CLEANUP_WORKBENCH_CONTAINER=1", dockerfile)
         # the container runs with the starting user's ID; files from a Synology share may be the owner's only
         self.assertIn("chmod -R a+rX /app", dockerfile)
-        # the NAS's time zone, so that scan times are not in UTC
+        # the access to ScreenScraper never as an argument: those stay readable in the history of the image
+        self.assertIn("--mount=type=secret,id=screenscraper", dockerfile)
+        self.assertNotRegex(dockerfile, r"(?i)ARG \w*(devid|devpassword)")
+        for name in ("entry", "workbench"):
+            self.assertNotIn(b"\r", (self.HERE / "container" / name).read_bytes(), name)
+            self.assertIn("/app/rom_cleanup_workbench.py --tui", (self.HERE / "container" / name).read_text("utf-8"))
+
+    def test_the_start_script_names_this_version_and_the_time_zone(self):
+        from workbench_version import VERSION
+
         script = (self.HERE / "workbench-docker.sh").read_text(encoding="utf-8")
-        self.assertIn("-v /etc/localtime:/etc/localtime:ro", script)
+        self.assertRegex(script, rf"(?m)^VERSION={re.escape(VERSION)} ")
+        self.assertIn(f"rom-cleanup-workbench:{VERSION}\n", (self.HERE / "compose.yaml").read_text(encoding="utf-8"))
+        self.assertIn("-v /etc/localtime:/etc/localtime:ro", script)  # else scan times are in UTC
+
+
+class NotMountedTests(unittest.TestCase):
+    """Merkliste 189: in the container, what is written outside the folders it was given is gone with it."""
+
+    MOUNTS = {"/": "overlay", "/config": "ext4", "/volume1/Games": "btrfs", "/dev/shm": "tmpfs", "/etc/hosts": "ext4"}
+
+    def inside(self, inside="1", mounts=None):
+        import workbench_devices
+
+        for patch in (mock.patch.dict(os.environ, {"ROM_CLEANUP_WORKBENCH_CONTAINER": inside}),
+                      mock.patch.object(workbench_devices, "_mounts",
+                                        return_value=self.MOUNTS if mounts is None else mounts)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return workbench_devices
+
+    @unittest.skipIf(os.name == "nt", "paths of Linux")
+    def test_only_what_the_container_was_given_counts(self):
+        devices = self.inside()
+        for folder in ("/volume1/Card/roms", "/volume1", "/tmp/x", "/dev/shm/x", "/volume1/Games/../Card"):
+            self.assertTrue(devices.not_mounted(Path(folder)), folder)
+            self.assertFalse(devices.reachable(Path(folder)), folder)
+        for folder in ("/volume1/Games", "/volume1/Games/Repository/Targets/New/deep", "/config/x"):
+            self.assertFalse(devices.not_mounted(Path(folder)), folder)
+
+    @unittest.skipIf(os.name == "nt", "paths of Linux")
+    def test_cards_of_a_nas(self):
+        devices = self.inside()
+        self.assertEqual(devices._mount_folder(Path("/volumeUSB1/usbshare/roms")), Path("/volumeUSB1/usbshare"))
+        self.assertEqual(devices._mount_folder(Path("/mnt/disks/CARD/roms")), Path("/mnt/disks/CARD"))
+        self.assertIsNone(devices._mount_folder(Path("/mnt/user/games")))
+
+    def test_never_outside_a_container_or_without_a_list_of_mounts(self):
+        self.assertFalse(self.inside(inside="").not_mounted(Path("/volume1/Card")))
+        self.assertFalse(self.inside(mounts={}).not_mounted(Path("/volume1/Card")))
+
+    def test_neither_repository_nor_export_go_there(self):
+        import workbench_db
+        import workbench_devices
+        import workbench_export
+        import workbench_setup
+
+        with tempfile.TemporaryDirectory() as folder:
+            roms = Path(folder) / "Roms"
+            roms.mkdir()
+            repository = Path(folder) / "Repository"
+            workbench_db.create_repository(repository, roms)
+            with mock.patch.object(workbench_devices, "not_mounted", return_value=True):
+                other = Path(folder) / "Other"
+                with self.assertRaisesRegex(ValueError, "container"):
+                    workbench_db.create_repository(other, roms)
+                self.assertFalse(other.exists())
+                self.assertEqual(workbench_setup.check_place(str(other), roms).state, workbench_setup.BAD)
+                plan = workbench_export.export_plan(roms, "batocera", rf.Config.load(None))
+                self.assertIn("container", plan.problem)
+
+    def test_a_release_never_goes_without_the_access(self):
+        import importlib.util
+
+        source = Path(__file__).parent / "installer" / "developer_access.py"
+        spec = importlib.util.spec_from_file_location("developer_access", source)
+        access = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(access)
+        with mock.patch.dict(os.environ, {access.VARIABLE: "", access.REQUIRED: "1"}):
+            self.assertRaises(SystemExit, access.module, "unused")
 
 
 class PackagedProgramTests(unittest.TestCase):

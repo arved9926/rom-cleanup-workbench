@@ -1,0 +1,102 @@
+# Builds the container image for amd64 and arm64 and tries it the way it is used on a NAS. Nothing becomes public
+# here: the image goes into the package rom-cleanup-workbench-staging, which stays private for good.
+#
+# A push to the branch container-test, or a start by hand, is a trial: its images are called <version>-test<number>.
+# The branch is built with an invented access to ScreenScraper: no log of a trial can give the real one away.
+name: Container image
+
+on:
+  push:
+    branches: [container-test]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  STAGING: ghcr.io/arved9926/rom-cleanup-workbench-staging
+  PROGRAM: Rom Cleanup Workbench
+
+jobs:
+  check:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: read}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      described: ${{ steps.version.outputs.described }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - id: version
+        shell: bash
+        run: |
+          cd "$PROGRAM"
+          version=$(python3 -c "import workbench_version as w; print(w.VERSION)")
+          grep -q "^VERSION=$version " workbench-docker.sh || { echo "workbench-docker.sh names another version"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag $GITHUB_REF_NAME does not fit the version $version"; exit 1
+          fi
+          [ "$GITHUB_REF_TYPE" = tag ] || version="$version-test$GITHUB_RUN_NUMBER"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "described=$(git describe --tags)" >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Image ${{ matrix.arch }}
+    needs: check
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    environment: release  # the access to ScreenScraper; the owner can ask there for an approval
+    permissions: {contents: read, packages: write}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: amd64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: License and build number
+        env: {DESCRIBED: "${{ needs.check.outputs.described }}"}
+        run: |
+          cp LICENSE "$PROGRAM/LICENSE"
+          printf '%s\n' "$DESCRIBED" > "$PROGRAM/build.txt"
+      - name: Build
+        env:
+          DEVID: ${{ github.ref_name == 'container-test' && 'a-trial' || secrets.SCREENSCRAPER_DEVID }}
+          DEVPASSWORD: ${{ github.ref_name == 'container-test' && 'no-real-one' || secrets.SCREENSCRAPER_DEVPASSWORD }}
+          TAG: ${{ needs.check.outputs.version }}-${{ matrix.arch }}
+        run: |
+          access="$RUNNER_TEMP/screenscraper.txt"
+          trap 'rm -f "$access"' EXIT
+          ( umask 077; printf 'devid = %s\ndevpassword = %s\n' "$DEVID" "$DEVPASSWORD" > "$access" )
+          unset DEVID DEVPASSWORD
+          # no cache: a changed secret would not be noticed; no provenance: a plain image is easier to put together
+          docker buildx build --no-cache --provenance=false --build-arg REQUIRE_ACCESS=1 \
+            --secret "id=screenscraper,src=$access" --tag "$STAGING:$TAG" --load "$PROGRAM"
+      - name: Try the image
+        run: sh "$PROGRAM/installer/smoke_container.sh" "$STAGING:${{ needs.check.outputs.version }}-${{ matrix.arch }}"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      - run: docker push "$STAGING:${{ needs.check.outputs.version }}-${{ matrix.arch }}"
+
+  together:
+    name: One image for both processors
+    needs: [check, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {packages: write}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      - env: {VERSION: "${{ needs.check.outputs.version }}"}
+        run: |
+          docker buildx imagetools create --tag "$STAGING:$VERSION" "$STAGING:$VERSION-amd64" "$STAGING:$VERSION-arm64"
+          docker buildx imagetools inspect "$STAGING:$VERSION"

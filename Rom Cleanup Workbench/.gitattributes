@@ -2,4 +2,6 @@
 *.sh text eol=lf
 Dockerfile text eol=lf
 .dockerignore text eol=lf
+compose.yaml text eol=lf
+container/* text eol=lf
 workbench_version.py export-subst

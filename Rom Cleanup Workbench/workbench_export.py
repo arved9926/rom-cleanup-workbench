@@ -578,6 +578,13 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     if golden is None:
         plan.problem = tr("repository.missing", roms=root)
         return plan
+    from workbench_devices import not_mounted
+
+    lost = next((folder for folder in ([plan.target] + ([plan.esde] if backend in (ANBERNIC_ANDROID, MUOS) else []))
+                 if not_mounted(folder)), None)
+    if lost is not None:
+        plan.problem = tr("export.not_mounted", folder=str(lost))
+        return plan
     # The folders of their own of lists (Merkliste 147): Anbernic's Linux and Onion show a platform's games in one
     # list, with the pictures beside it; there these games go into the platform folder.
     lists = _list_folders(root)

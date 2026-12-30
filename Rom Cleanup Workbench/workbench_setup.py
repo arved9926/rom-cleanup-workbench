@@ -104,11 +104,14 @@ def check_place(text: str, roms: Path | None = None) -> Checked:
 
 def _check_place(folder: Path, roms: Path | None) -> Checked:
     from workbench_db import _inside, _same_key, other_system, other_system_message, read_repository
+    from workbench_devices import not_mounted
 
     if not folder.is_absolute() or not Path(folder.anchor).is_dir():
         return Checked(BAD, tr("setup.no_drive"), folder)
     if roms is not None and _inside(folder, roms):
         return Checked(BAD, tr("setup.place_inside"), folder)
+    if not_mounted(folder):
+        return Checked(BAD, tr("repository.not_mounted", folder=folder), folder)
     if not folder.exists():
         return Checked(GOOD, tr("setup.place_new"), folder)
     if not folder.is_dir():

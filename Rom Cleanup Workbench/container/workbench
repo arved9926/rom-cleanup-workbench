@@ -1,0 +1,11 @@
+#!/bin/sh
+# docker exec -it NAME workbench [FOLDER]: the terminal version in a waiting container.
+# It runs in tmux: if the connection breaks, the program goes on, and the next call shows it again as it was.
+set -eu
+
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+    echo "The terminal version needs a terminal: docker exec -it NAME workbench" >&2
+    exit 2
+fi
+exec tmux -u -L rcw -f /app/container/tmux.conf new-session -A -D -s rcw \
+    python /app/rom_cleanup_workbench.py --tui "$@"

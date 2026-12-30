@@ -403,6 +403,10 @@ def create_repository(folder: Path, originals: Path, name: str | None = None) ->
         raise ValueError(tr_error("repository.inside_originals", folder=folder, originals=originals))
     if other_system(folder) is not None:
         raise ValueError(other_system_message(folder))  # its repository.json stays as it is
+    from workbench_devices import not_mounted
+
+    if not_mounted(folder):
+        raise ValueError(tr_error("repository.not_mounted", folder=folder))
     existing = read_repository(folder)
     if existing is not None and _same_key(existing.originals) != _same_key(originals):
         raise ValueError(tr_error("repository.other_originals", folder=folder, originals=existing.originals))

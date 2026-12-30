@@ -25,7 +25,8 @@ jobs:
       matrix:
         include:
           - {os: windows-latest, python: "3.14"}
-          - {os: ubuntu-22.04, python: "3.10"}
+          - {os: ubuntu-24.04, python: "3.10"}
+          - {os: ubuntu-24.04-arm, python: "3.14"}
     defaults:
       run:
         shell: bash

@@ -12,6 +12,7 @@ import secrets
 from pathlib import Path
 
 VARIABLE = "ROM_CLEANUP_WORKBENCH_SCREENSCRAPER"
+REQUIRED = "ROM_CLEANUP_WORKBENCH_REQUIRE_ACCESS"  # 1: a build without the access fails (container.yml)
 NAME = "workbench_access"  # imported by workbench_scrape_run.developer_login
 
 
@@ -20,6 +21,8 @@ def module(folder):
     variable: the package is then built without ScreenScraper."""
     named = os.environ.get(VARIABLE, "").strip()
     if not named:
+        if os.environ.get(REQUIRED, "").strip() == "1":
+            raise SystemExit(f"{VARIABLE} is missing: no release without access to ScreenScraper")
         print(f"No {VARIABLE}: this package cannot use ScreenScraper")
         return [], []
     values = {}

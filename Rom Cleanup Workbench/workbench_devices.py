@@ -62,12 +62,34 @@ def _mounts() -> dict[str, str]:
 
 _NETWORK_SYSTEMS = ("cifs", "smb", "nfs", "fuse.sshfs", "fuse.gvfs")
 _MOUNT_FOLDERS = (("run", "media"), ("media",), ("mnt",), ("Volumes",))
+_NAS_MOUNT_FOLDERS = (("run", "media"), ("media",), ("mnt", "disks"))  # /mnt/user and /mnt/tank are the NAS itself
+_USB_SHARE = re.compile(r"volumeUSB\d+", re.IGNORECASE)  # Synology: /volumeUSB1/usbshare
+_NO_PLACE = ("overlay", "tmpfs", "devtmpfs", "devpts", "proc", "sysfs", "mqueue", "cgroup", "cgroup2")
+
+
+def not_mounted(folder: Path) -> bool:
+    """In the container: whether folder lies in no folder the user gave it. What is written there is gone with the
+    container. /volume1 is there as soon as /volume1/Games is given, and /volume1/Card beside it is not."""
+    from workbench_state import in_container
+
+    if not in_container():
+        return False
+    mounts = _mounts()
+    if not mounts:
+        return False  # the system does not tell: better no refusal than a wrong one
+    path = Path(os.path.realpath(folder))
+    mount = next((str(parent) for parent in (path, *path.parents) if str(parent) in mounts), "/")
+    return mount == "/" or mounts[mount] in _NO_PLACE
 
 
 def _mount_folder(path: Path) -> Path | None:
     """The folder a card is mounted at on Linux and macOS: /media/me/CARD, /mnt/card, /Volumes/CARD."""
+    from workbench_state import in_container
+
     parts = path.parts[1:]
-    for start in _MOUNT_FOLDERS:
+    if len(parts) > 1 and _USB_SHARE.fullmatch(parts[0]):
+        return Path(path.anchor, *parts[:2])
+    for start in _NAS_MOUNT_FOLDERS if in_container() else _MOUNT_FOLDERS:
         if parts[:len(start)] == start:
             depth = len(start) + (2 if start[-1] == "media" and len(parts) > len(start) + 1 else 1)
             return Path(path.anchor, *parts[:depth]) if len(parts) >= len(start) + 1 else None
@@ -108,6 +130,8 @@ def _is_there(target: Path) -> bool:
     if os.name == "nt":
         _no_disk_question()
         return os.path.isdir(os.path.splitdrive(os.path.abspath(target))[0] + "\\")
+    if not_mounted(target):
+        return False
     folder = _mount_folder(Path(os.path.abspath(target)))
     if folder is None:
         # The export makes the folder with all above it; / alone is there for every wrong path.
