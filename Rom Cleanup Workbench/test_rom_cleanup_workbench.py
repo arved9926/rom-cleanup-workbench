@@ -24368,6 +24368,13 @@ class DatCheckTests(DatCheckBase):
             self.dat.run_check(plan)
         self.assertEqual((read.call_count, len(self.results())), (1, 5))  # Game 4 is in no list: read for its forms
 
+    def test_a_title_is_found_without_going_through_all_games(self):
+        with contextlib.closing(self.open()) as collection:
+            steps = [row[-1] for row in collection._db.execute(
+                "EXPLAIN QUERY PLAN " + self.dat.DatStore._TITLES, ("nes", "x"))]
+        self.assertFalse([step for step in steps if step.startswith("SCAN g")], steps)
+        self.assertTrue([step for step in steps if "dat_games_title" in step], steps)
+
     def test_a_damaged_zip_is_named(self):
         self.write("nes", "Broken.zip", b"no zip")
         self.scan()
@@ -24700,3 +24707,110 @@ class DatTerminalTests(DatPageBase, unittest.IsolatedAsyncioTestCase):
             app.go_station("collection")
             await pilot.pause()
             self.assertIsInstance(app.screen, self.tui.OverviewScreen)
+
+
+class DatShownTests(DatCheckBase):
+    """Step 4: the results in the filter of a platform's list and in the game view."""
+
+    analyze = OverviewTerminalBase.analyze
+
+    def setUp(self):
+        super().setUp()
+        for name, content in (("Good (USA).nes", b"good"), ("Good (Japan).nes", b"mine too"), ("Other Name (USA).nes", b"renamed"),
+                              ("Hack (USA).nes", b"changed"), ("Mine (USA).nes", b"mine"), ("Bad (USA).nes", b"bad"),
+                              ("Pack (USA).7z", b"archive")):
+            self.write("nes", name, content)
+        self.write("snes", "Other (USA).sfc", b"other")
+        self.scan()
+
+    def review(self, folder="nes"):
+        return self.analyze(self.roms / folder)
+
+    def with_lists(self, check=True):
+        self.lists(self.entry("Good (USA)", b"good"), self.entry("Real Name (Japan)", b"renamed"),
+                   self.entry("Hack (Europe)", b"the original"), self.entry("Bad (USA)", b"bad", status="baddump"))
+        if check:
+            self.check()
+
+    def shown(self, state, review=None):
+        import workbench_filter
+
+        review = review or self.review()
+        chosen = workbench_filter.ListFilter(workbench_filter.Filters(state=state))
+        chosen.read(review.results, {})
+        return sorted(result.title for result in chosen.visible(review, ""))
+
+    def states(self, review):
+        import workbench_filter
+
+        facts = [workbench_filter.facts_of(result, {}) for result in review.results]
+        return {value for value, _text in workbench_filter.choices("state", "list", facts)}
+
+    def view(self, title, review=None):
+        import workbench_gameview
+
+        review = review or self.review()
+        result = next(result for result in review.results if result.title == title)
+        entry = (result.keep or result.marked)[0]
+        blocks = workbench_gameview.game_view(result, entry, {}, lambda _entry: "1 KB", self.roms / "nes").blocks
+        return {block[1]: block[2] for block in blocks if block[0] == "field"}, \
+            [block[1] for block in blocks if block[0] in ("note", "heading")]
+
+    def test_the_filters_show_their_games(self):
+        self.with_lists()
+        for state, titles in (("checked", ["Good", "Other Name"]), ("known_name", ["Hack"]), ("unlisted", ["Mine"]),
+                              ("known_bad", ["Bad"])):
+            self.assertEqual(self.shown(state), titles, state)
+
+    def test_without_lists_the_filters_are_not_offered(self):
+        import workbench_filter
+
+        self.assertFalse(self.states(self.review()) & set(workbench_filter.CHECK_STATES))
+        self.with_lists()
+        self.assertTrue(self.states(self.review()) >= set(workbench_filter.CHECK_STATES))
+        self.assertFalse(self.states(self.review("snes")) & set(workbench_filter.CHECK_STATES))
+
+    def test_the_filter_follows_what_is_moved_by_hand(self):
+        self.with_lists()
+        review = self.review()
+        result = next(result for result in review.results if result.title == "Good")
+        japan = next(entry for entry in result.marked if "Japan" in entry.path.name)
+        usa = result.keep[0]
+        result.keep, result.marked = [japan], [usa]
+        self.assertEqual(self.shown("checked", review), ["Other Name"])
+        self.assertEqual(self.shown("unlisted", review), ["Mine"])  # "Good" is a known name
+
+    def test_the_game_view_tells_each_file(self):
+        self.with_lists()
+        files, texts = self.view("Good")
+        self.assertEqual((files["Good (USA).nes"], files["Good (Japan).nes"]), ("Verified", "Known name, other content"))
+        self.assertIn("No-Intro list", texts)
+        self.assertEqual(self.view("Other Name")[0]["Other Name (USA).nes"], "Verified; in the list: Real Name (Japan)")
+        self.assertEqual(self.view("Pack")[0]["Pack (USA).7z"], "Cannot be checked: RCW cannot read this archive")
+        self.assertEqual(self.view("Bad")[0]["Bad (USA).nes"], "Known as faulty: Bad (USA)")
+        self.assertTrue(any("normal for translations" in text for text in self.view("Mine")[1]))
+
+    def test_what_is_not_known_is_not_said(self):
+        self.assertNotIn("No-Intro list", self.view("Good")[1])
+        self.with_lists(check=False)
+        self.assertEqual(self.view("Good")[0]["Good (USA).nes"], "Not checked yet")
+        self.assertEqual(self.shown("unlisted"), [])
+
+    def test_no_decision_changes(self):
+        def decisions():
+            return [(result.title, [entry.path.name for entry in result.keep], [entry.path.name for entry in result.marked],
+                     [str(note) for entry in result.keep + result.marked for note in entry.notes])
+                    for result in self.review().results]
+
+        before = decisions()
+        self.with_lists()
+        self.assertEqual(decisions(), before)
+
+    def test_every_result_has_its_words(self):
+        for language in translations.LANGUAGES:
+            translations.set_language(language)
+            for result in (*self.dat.RESULTS, self.dat.OPEN):
+                for reason in self.dat.REASONS:
+                    text = self.dat.verdict_text(self.dat.Verdict(result, name="Name", reason=reason, part=(1, 2)))
+                    self.assertIn("2", text)
+        translations.set_language("en")

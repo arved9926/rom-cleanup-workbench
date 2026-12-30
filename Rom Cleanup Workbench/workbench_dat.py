@@ -523,9 +523,11 @@ class DatStore:
 
     def titles(self, system: str, key: str) -> list[tuple[str, int]]:
         """(name, size) of the files in the system's lists whose title is the same."""
-        return self._db.execute(
-            "SELECT g.name, r.size FROM dat_lists l JOIN dat_games g ON g.list_id = l.id "
-            "JOIN dat_roms r ON r.game_id = g.id WHERE l.system = ? AND g.title_key = ?", (system, key)).fetchall()
+        return self._db.execute(self._TITLES, (system, key)).fetchall()
+
+    # CROSS JOIN keeps this order: SQLite otherwise went through every game of every list for each file.
+    _TITLES = ("SELECT g.name, r.size FROM dat_lists l CROSS JOIN dat_games g ON g.list_id = l.id "
+               "JOIN dat_roms r ON r.game_id = g.id WHERE l.system = ? AND g.title_key = ?")
 
     def files(self, folder: str) -> list[tuple]:
         """(name, size, time, error of the ZIP file) of a folder's files at the last scan."""
@@ -780,6 +782,7 @@ def zip_sums(path: Path) -> list[tuple[str, int, str]]:
 
 GOOD, RENAMED, KNOWN_NAME, UNKNOWN, BAD, UNCHECKED = RESULTS = (
     "good", "renamed", "known_name", "unknown", "bad", "unchecked")
+OPEN = "open"  # not checked yet; never kept in the database
 # Why a file could not be checked.
 ARCHIVE, UNREADABLE, TRIMMED, FORMAT = REASONS = ("archive", "unreadable", "trimmed", "format")
 _ARCHIVES = frozenset({".7z", ".rar", ".gz", ".lzh", ".lha", ".xz", ".bz2", ".tar"})
@@ -1027,6 +1030,30 @@ def results_of(collection, folder: str) -> dict[str, Verdict]:
         return {}
     system = _systems(collection).get(folder)
     return DatStore(collection).results(folder, system) if system else {}
+
+
+def checked_of(collection, folder: str) -> dict[str, Verdict]:
+    """file -> its result, or OPEN where it was not checked yet; empty where no list belongs to the folder."""
+    system = _systems(collection).get(folder)
+    store = DatStore(collection)
+    if system is None or not store.lists_of(system):
+        return {}
+    results = store.results(folder, system)
+    return {name: results.get(name) or Verdict(OPEN) for name, (size, _mtime) in collection.file_stamps(folder).items()
+            if _counts(name, size)}
+
+
+def verdict_text(verdict: Verdict) -> str:
+    """The result in words, for the game view."""
+    if verdict.result == UNCHECKED:
+        text = tr("dat.result.unchecked", reason=tr(f"dat.reason.{verdict.reason}"))
+    elif verdict.result in (RENAMED, BAD):
+        text = tr(f"dat.result.{verdict.result}", name=verdict.name)
+    else:
+        text = tr(f"dat.result.{verdict.result}")
+    if verdict.part is not None:
+        text += " (" + tr("dat.result.part", done=verdict.part[0], total=verdict.part[1]) + ")"
+    return text
 
 
 def platform_counts(root: Path) -> list[PlatformCounts]:

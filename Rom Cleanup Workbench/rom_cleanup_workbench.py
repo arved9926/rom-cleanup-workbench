@@ -649,6 +649,8 @@ class Entry:
     zip_read: bool = False  # True once the ZIP contents (or its error) are known
     # The precedence of its collection on a tie: 0 the own one, then the included ones in their order (Merkliste 50).
     precedence: int = 0
+    # What the lists of known games say (workbench_dat.Verdict); None: no list, or no game file. Only shown.
+    checked: object = field(default=None, compare=False)
 
     def content_size(self) -> int | None:
         """Size of the content: For a ZIP the unpacked size, so that packing counts for nothing.

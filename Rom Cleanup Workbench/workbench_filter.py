@@ -31,7 +31,10 @@ GAME_KINDS = (GENRE, RATING, YEAR)
 # States of the games of a platform's list; the first two are what the views on 1 and 2 were.
 MARKED, REMOVED = "marked", "removed"
 PROBLEM, DIFFERS, MOVED = "problem", "differs", "moved"
-LIST_STATES = (MARKED, REMOVED, PROBLEM, DIFFERS, MOVED)
+# What the lists of known games say (P1); offered only where there is a list.
+CHECKED, KNOWN_NAME, UNLISTED, KNOWN_BAD = CHECK_STATES = ("checked", "known_name", "unlisted", "known_bad")
+_RESULTS = {CHECKED: ("good", "renamed"), KNOWN_NAME: ("known_name",), UNLISTED: ("unknown",), KNOWN_BAD: ("bad",)}
+LIST_STATES = (MARKED, REMOVED, PROBLEM, DIFFERS, MOVED, *CHECK_STATES)
 # The overview: two of its platforms, two of the games in them.
 NOT_SCANNED, CHANGED = "not_scanned", "changed"
 OVERVIEW_STATES = (NOT_SCANNED, CHANGED, PROBLEM, MOVED)
@@ -57,6 +60,7 @@ class Facts:
     rating: float | None = None  # 0 to 1
     year: int | None = None
     states: tuple = ()  # those of GAME_STATES that hold
+    listed: bool = False  # a list of known games belongs to it
 
 
 @dataclass
@@ -124,11 +128,16 @@ def facts_of(result, info) -> Facts:
     genre = next((number for entry in (*result.keep, *result.marked)
                   if (number := genre_number(info_of(info, entry.path) or {}))), None)
     states = [state for state in (PROBLEM, MOVED) if holds_state(result, state)]
-    return Facts(genre, values["rating"], values["year"], tuple(states))
+    return Facts(genre, values["rating"], values["year"], tuple(states),
+                 any(entry.checked is not None for entry in (*result.keep, *result.marked)))
 
 
 def holds_state(result, state: str) -> bool:
-    """Problematic, other content than the kept file, or changed by hand; the views on 1 and 2 are the Review's."""
+    """Problematic, other content than the kept file, or changed by hand; the views on 1 and 2 are the Review's.
+    What the lists say counts for the files that stay, for a game of which nothing stays for those that go."""
+    if state in CHECK_STATES:
+        return any(entry.checked is not None and entry.checked.result in _RESULTS[state]
+                   for entry in result.keep or result.marked)
     if state == PROBLEM:
         return bool(result.problems)
     if state == DIFFERS:
@@ -161,7 +170,7 @@ class ListFilter:
         for result in review.results:
             if not review.is_visible(result, state not in (MARKED,), pattern, state == REMOVED):
                 continue
-            if state in (PROBLEM, DIFFERS, MOVED) and not holds_state(result, state):
+            if state in (PROBLEM, DIFFERS, MOVED, *CHECK_STATES) and not holds_state(result, state):
                 continue
             facts = self._facts.get(id(result), Facts())
             if not filters.knows(facts):
@@ -204,7 +213,8 @@ def choices(kind: str, place: str, facts=(), platforms=()) -> list[tuple]:
     if kind == YEAR:
         found = {decade(item.year) for item in facts if item.year}
         return [(first, label(YEAR, first)) for first in sorted(found)]
-    return [(state, label(STATE, state)) for state in STATES[place]]
+    listed = any(item.listed for item in facts)
+    return [(state, label(STATE, state)) for state in STATES[place] if listed or state not in CHECK_STATES]
 
 
 def label(kind: str, value) -> str:

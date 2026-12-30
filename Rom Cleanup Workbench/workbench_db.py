@@ -2505,6 +2505,7 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
             if not entry.is_zip and entry._sha256 and (name := _name_in(directory, entry.path)) is not None})
     for directory, facts in parts:
         _apply_moves(collection, collection.key(directory), facts, results, config, directory)
+    _set_checked(collection, parts, results)
     from workbench_search import pack
 
     def name_of(path) -> tuple | None:
@@ -2519,6 +2520,21 @@ def _decide_members(collection: "Collection", root: Path, parts: list, config: C
                             key=members_summary_key(collection, folders, config),
                             found=pack([result for result in results if holds_game(result, info)], info, name_of))
     return results
+
+
+def _set_checked(collection: "Collection", parts: list, results: list[GroupResult]) -> None:
+    """What the lists of known games say about each file, for the filter and the game view; nothing is decided by it."""
+    from workbench_dat import checked_of, has_lists
+
+    if not has_lists(collection):
+        return
+    found = {}
+    for directory, _facts in parts:
+        for name, verdict in checked_of(collection, collection.key(directory)).items():
+            found[file_key(directory / name)] = verdict
+    for result in results:
+        for entry in (*result.keep, *result.marked):
+            entry.checked = found.get(file_key(entry.path))
 
 
 class ByFile(dict):
