@@ -11327,8 +11327,8 @@ class ExportTests(OverviewWindowBase):
         self.assertIn("Batocera/All/roms/snes/E (USA).sfc", self.exported())
 
 
-class ExportInformationTests(OverviewWindowBase):
-    """Game information and media go along in the form of the target, from the golden copy's gamelist.xml."""
+class ExportInformationBase(OverviewWindowBase):
+    """A golden copy with two SNES games, one with a description, two pictures and a video."""
 
     def setUp(self):
         super().setUp()
@@ -11348,6 +11348,10 @@ class ExportInformationTests(OverviewWindowBase):
         workbench_db.scan_all(self.roms)
         workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config))
         self.targets = self.repository.folder / "Targets"
+
+
+class ExportInformationTests(ExportInformationBase):
+    """Game information and media go along in the form of the target, from the golden copy's gamelist.xml."""
 
     def export(self, backend):
         import workbench_export
@@ -11546,6 +11550,194 @@ class ExportInformationTests(OverviewWindowBase):
         text = (self.targets / "Anbernic Android/ES-DE/gamelists/snes/gamelist.xml").read_text(encoding="utf-8")
         self.assertIn("<path>./C (USA).sfc</path>", text)
         self.assertNotIn("<image>", text)  # ES-DE finds the media by the ROM's name
+
+
+class ComposedPictureTests(ExportInformationBase):
+    """Merkliste 323: devices with one picture per game get the screenshot with stars, players and year below it."""
+
+    def setUp(self):
+        import workbench_composed
+
+        if not workbench_composed.can_compose():
+            self.skipTest("Pillow is not installed")
+        super().setUp()
+
+    def device(self, backend="rglauncher", **rules):
+        import workbench_profiles
+
+        return workbench_profiles.Profile("Card", backend, **rules)
+
+    def golden(self, *media, rating="0.7", players="1-2", date="19930101T000000"):
+        """C (USA) in the golden copy with these media: (category, size, colour)."""
+        from PIL import Image
+
+        folder = self.repository.folder / "Golden Copy" / "snes"
+        text = "<gameList><game><path>./C (USA).sfc</path><name>Cee</name>"
+        text += f"<rating>{rating}</rating><players>{players}</players><releasedate>{date}</releasedate>"
+        for category, size, colour in media:
+            path = folder / "Media" / f"C (USA)-{category}.png"
+            path.parent.mkdir(exist_ok=True)
+            Image.new("RGBA" if len(colour) == 4 else "RGB", size, colour).save(path)
+            text += f"<{category}>./Media/{path.name}</{category}>"
+        (folder / "gamelist.xml").write_text(text + "</game></gameList>", encoding="utf-8")
+
+    def go(self, profile, files=None):
+        """Exports; files: how many media the plan has to write."""
+        import workbench_export
+
+        plan = workbench_export.export_plan(self.roms, profile.backend, self.config, profile=profile)
+        self.assertIsNone(plan.problem)
+        if files is not None:
+            self.assertEqual(sum(len(platform.media) for platform in plan.platforms), files)
+        self.assertEqual(workbench_export.run_export(plan).errors, [])
+        return plan
+
+    def picture(self, plan):
+        from PIL import Image
+
+        found = [path for path in plan.target.rglob("*.png")]
+        self.assertEqual(len(found), 1, found)
+        with Image.open(found[0]) as opened:
+            return opened.convert("RGB")
+
+    def test_each_device_with_one_picture_gets_the_screenshot_with_its_line(self):
+        self.golden(("boxart", (300, 500), (0, 0, 255)), ("image", (800, 600), (0, 255, 0)),
+                    ("screenshot", (256, 224), (255, 0, 0)))
+        for backend in ("rglauncher", "anbernic_linux", "onion"):
+            with self.subTest(backend):
+                plan = self.go(self.device(backend), 1)
+                picture = self.picture(plan)
+                self.assertEqual(picture.size, (549, 480))  # the shape of the screenshot, as large as it can be
+                self.assertEqual(picture.getpixel((274, 200)), (255, 0, 0))
+                self.assertGreater(len(set(picture.crop((0, 420, 549, 480)).getdata())), 10)
+                self.assertIn("Each game gets one picture", plan.message())
+                self.go(self.device(backend), 0)  # a second export finds it as it is
+
+    def test_the_picture_is_made_again_only_when_something_in_it_changed(self):
+        shot = ("screenshot", (256, 224), (255, 0, 0))
+        self.golden(shot)
+        self.go(self.device(), 1)
+        for change in ({"rating": "0.9"}, {"players": "1-4"}, {"date": "19940101T000000"}):
+            with self.subTest(change):
+                self.golden(shot, **change)
+                self.go(self.device(), 1)
+                self.golden(shot, **change)
+                os.utime(self.repository.folder / "Golden Copy/snes/Media/C (USA)-screenshot.png", (1.7e9, 1.7e9))
+                self.go(self.device(), 1)  # another picture of the game
+                self.go(self.device(), 0)
+
+    def test_switched_off_the_picture_goes_along_as_it_is_and_back(self):
+        self.golden(("boxart", (300, 500), (0, 0, 255)), ("screenshot", (256, 224), (255, 0, 0)))
+        for backend in ("rglauncher", "anbernic_linux"):
+            with self.subTest(backend):
+                self.go(self.device(backend), 1)
+                plan = self.go(self.device(backend, composed=False), 1)
+                self.assertEqual(self.picture(plan).size, (300, 500))
+                self.assertNotIn("Each game gets one picture", plan.message())
+                self.go(self.device(backend, composed=False), 0)
+                self.assertEqual(self.picture(self.go(self.device(backend), 1)).size, (549, 480))
+
+    def test_a_drawn_picture_does_not_stay_where_a_converted_one_belongs(self):
+        from PIL import Image
+
+        self.golden(("screenshot", (256, 224), (255, 0, 0)))
+        folder = self.repository.folder / "Golden Copy" / "snes"
+        Image.new("RGB", (300, 500), (0, 0, 255)).save(folder / "Media" / "box.jpg")
+        path = folder / "gamelist.xml"
+        path.write_text(path.read_text(encoding="utf-8").replace("</game>", "<boxart>./Media/box.jpg</boxart></game>"),
+                        encoding="utf-8")
+        self.go(self.device("anbernic_linux"), 1)
+        plan = self.go(self.device("anbernic_linux", composed=False), 1)
+        self.assertEqual(self.picture(plan).size, (300, 500))
+        self.go(self.device("anbernic_linux", composed=False), 0)
+
+    def test_only_a_clean_screenshot_is_cut(self):
+        import workbench_composed as composed
+
+        source = self.repository.folder / "shot.png"
+
+        def size(picture, colour, clean):
+            from PIL import Image
+
+            Image.new("RGBA", picture, colour).save(source)
+            item = {"rating": "0.7", "players": "2", "release_date": "19930101T000000"}
+            return composed.compose(source, composed.composed(item, source, source.stat(), clean)).size
+
+        self.assertEqual(size((256, 224), (9, 9, 9, 255), None), (549, 480))  # the size of a console's screen
+        self.assertEqual(size((800, 600), (9, 9, 9, 255), None), (560, 480))  # put together already: whole
+        self.assertEqual(size((800, 600), (9, 9, 9, 255), True), (640, 479))
+        self.assertEqual(size((256, 224), (9, 9, 9, 128), None), (480, 480))  # transparent: no screenshot
+        self.assertEqual(size((300, 500), (9, 9, 9, 255), False), (420, 480))  # narrow: room for the line
+
+    def test_what_is_missing_is_left_out(self):
+        import workbench_composed as composed
+
+        source = self.repository.folder / "shot.png"
+        from PIL import Image
+
+        Image.new("RGB", (256, 224), (255, 0, 0)).save(source)
+
+        def parts(**item):
+            made = composed.composed(item, source, source.stat(), True)
+            return made.stars, made.players, made.year
+
+        self.assertEqual(parts(rating="0.85", players="1 - 4", release_date="1993-05-01"), (4.2, "1-4", "1993"))
+        self.assertEqual(parts(), (0, "", ""))
+        self.assertEqual(parts(rating="nan", players="many", release_date="unknown"), (0, "", ""))
+        self.assertEqual(parts(rating="7", players="0", release_date="00000000T000000"), (5, "", ""))
+        whole = composed.compose(source, composed.composed({}, source, source.stat(), True))
+        self.assertEqual(whole.size, (549, 480))  # nothing to say: no line, and nothing cut
+        self.assertEqual(set(whole.getdata()), {(255, 0, 0)})
+
+    def test_a_picture_that_cannot_be_read_goes_along_as_it_is(self):
+        plan = self.go(self.device(), 1)  # the golden copy's picture holds nothing but "png"
+        self.assertEqual((plan.target / "snes" / "images" / "C (USA).png").read_bytes(), b"png")
+        self.go(self.device(), 0)
+
+    def test_what_the_device_does_not_take_is_not_in_the_picture(self):
+        import workbench_export
+
+        self.golden(("screenshot", (256, 224), (255, 0, 0)))
+        plan = workbench_export.export_plan(self.roms, "rglauncher", self.config,
+                                            profile=self.device(leave_out=["rating", "details"]))
+        (_source, _target, drawn), = plan.platforms[0].media
+        self.assertEqual((drawn.stars, drawn.players, drawn.year), (0, "1-2", ""))
+
+    def test_the_room_is_counted_for_the_drawn_picture(self):
+        import workbench_composed
+        import workbench_profiles
+
+        sizes = [next(choice.size - choice.game_size for choice in workbench_profiles.select(self.roms, profile).choices
+                      if choice.rom == "C (USA).sfc") for profile in (self.device(), self.device(composed=False))]
+        self.assertEqual(sizes[0], workbench_composed.SIZE)
+        self.assertLess(sizes[1], 5000)
+
+    def test_without_pillow_the_pictures_go_along_and_the_plan_says_so(self):
+        import workbench_composed
+
+        self.golden(("screenshot", (256, 224), (255, 0, 0)))
+        with mock.patch.object(workbench_composed, "can_compose", return_value=False):
+            plan = self.go(self.device(), 1)
+        self.assertEqual(self.picture(plan).size, (256, 224))
+        self.assertIn("drawing them needs Pillow", plan.message())
+
+    def test_it_is_on_unless_switched_off_and_only_where_there_is_one_picture(self):
+        import workbench_db
+        import workbench_devices
+        import workbench_export
+        import workbench_profiles
+
+        for composed in (True, False):
+            workbench_profiles.save_profile(self.roms, self.device(composed=composed), old_name="Card")
+            self.assertEqual([profile.composed for profile in workbench_profiles.load_profiles(self.roms)], [composed])
+            self.assertEqual("Screenshot with rating" in workbench_devices.form_text(self.device(composed=composed),
+                                                                                     "transfer"), composed)
+        with workbench_db.Collection(self.roms) as collection, collection._db:  # one of before 0.60 does not say it
+            collection._db.execute("UPDATE profiles SET rules_json = '{}'")
+        self.assertTrue(workbench_profiles.load_profiles(self.roms)[0].composed)
+        self.assertEqual([backend for backend in ("batocera", "muos", "anbernic_android", "retropie", "rglauncher",
+                                                  "anbernic_linux", "onion") if workbench_export.composes(self.device(backend))],
+                         ["rglauncher", "anbernic_linux", "onion"])
 
 
 class ExportTerminalTests(OverviewTerminalBase):
@@ -16729,6 +16921,23 @@ class ProfilePageTests(GoldenViewTests):
         self.assertIs(window.profile_form, form)
         window.close_profile_form()
 
+    def test_the_form_offers_the_picture_with_its_line_for_a_device_with_one_picture(self):
+        """Merkliste 323: on from the start, and only where a game has a single picture."""
+        window = self.page()
+        window.new_profile()
+        form = window.profile_form
+        form.name.set("Card")
+        for backend, offered in (("batocera", False), ("onion", True), ("muos", False), ("rglauncher", True)):
+            form.backend.current(form.backends.index(backend))
+            form._other_device()
+            self.assertEqual([bool(widget.grid_info()) for widget in form.composed_row], [offered] * 2, backend)
+        self.assertTrue(form.profile().composed)
+        before = form.state()
+        form.composed.set(False)
+        self.assertNotEqual(form.state(), before)
+        self.assertFalse(form.profile().composed)
+        window.close_profile_form()
+
     @usual_font
     @unittest.skipIf(ON_GITHUB and sys.platform == "win32", "the screen is too low for the whole form")
     def test_the_form_scrolls_in_a_low_window_and_save_stays_visible(self):
@@ -17736,6 +17945,28 @@ class ProfilePageTerminalTests(OverviewTerminalBase):
             await pilot.pause()
         [profile] = workbench_profiles.load_profiles(self.roms)
         self.assertEqual((profile.games_dir, profile.esde_dir), (card, None))
+
+    async def test_the_picture_with_its_line_is_offered_for_a_device_with_one_picture(self):
+        """Merkliste 323: on from the start, and only where a game has a single picture."""
+        import workbench_profiles
+        from textual.widgets import Checkbox, Input, Select
+
+        app = self.app(self.roms)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await self.golden_page(app, pilot)
+            await pilot.press("plus")
+            await pilot.pause()
+            app.screen.query_one("#profile-name", Input).value = "Card"
+            row = app.screen.query_one("#profile-composed-row")
+            for backend, offered in (("batocera", False), ("onion", True), ("muos", False), ("rglauncher", True)):
+                app.screen.query_one("#profile-backend", Select).value = backend
+                await pilot.pause()
+                self.assertEqual(row.display, offered, backend)
+            self.assertTrue(app.screen.query_one("#profile-composed", Checkbox).value)
+            app.screen.query_one("#profile-composed", Checkbox).value = False
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+        self.assertFalse(workbench_profiles.load_profiles(self.roms)[0].composed)
 
     async def test_a_target_folder_is_chosen_with_the_folder_choice(self):
         """Merkliste 112: the button behind the field opens the program's folder choice at the typed folder; the

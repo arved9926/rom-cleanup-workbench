@@ -3259,12 +3259,19 @@ class ProfileForm:
                              else 0)
         self.checked.grid(row=8, column=1, sticky="w", padx=(12, 0), pady=3)
         entries.append(self.checked)
+        self.composed = tk.BooleanVar(frame, profile is None or profile.composed)  # one picture (323)
+        composed_label = ttk.Label(fields, text=tr("profile.field.composed"), wraplength=label_width)
+        composed_label.grid(row=9, column=0, sticky="w", pady=3)
+        composed_check = ttk.Checkbutton(fields, text=tr("profile.composed"), variable=self.composed)
+        composed_check.grid(row=9, column=1, sticky="w", padx=(12, 0), pady=3)
+        entries.append(composed_check)
+        self.composed_row = (composed_label, composed_check)
         # Where the export goes (Merkliste 35): empty for Targets; an SD card's ROMs, ES-DE's folder for Android
         self.games_dir = tk.StringVar(frame, (profile.games_dir or "") if profile is not None else "")
         self.esde_dir = tk.StringVar(frame, (profile.esde_dir or "") if profile is not None else "")
         for row, (key, variable, default) in enumerate((
                 ("profile.field.games_dir", self.games_dir, "Targets/…/ROMs"),
-                ("profile.field.esde_dir", self.esde_dir, f"Targets/…/{media_root(self.backends[self.backend.current()])}")), 9):
+                ("profile.field.esde_dir", self.esde_dir, f"Targets/…/{media_root(self.backends[self.backend.current()])}")), 10):
             label = ttk.Label(fields, text=tr(key, default=default), wraplength=label_width)
             label.grid(row=row, column=0, sticky="w", pady=3)
             place = ttk.Frame(fields)
@@ -3275,8 +3282,7 @@ class ProfileForm:
             ttk.Button(place, text=tr("profile.choose_folder"),
                        command=lambda variable=variable: self._choose_folder(variable)).pack(side="left", padx=(8, 0))
         self.esde_label = label  # the last one: its folder is another for muOS than for Android (Merkliste 193)
-        self.backend.bind("<<ComboboxSelected>>", lambda _event: self.esde_label.configure(text=tr(
-            "profile.field.esde_dir", default=f"Targets/…/{media_root(self.backends[self.backend.current()])}")))
+        self.backend.bind("<<ComboboxSelected>>", lambda _event: self._other_device())
         for widget in entries:  # what is typed stays text: the window's keys do not act here
             widget.bindtags((str(widget), widget.winfo_class(), "all"))
             widget.bind("<Escape>", lambda _event: window.leave_profile_form() or "break")
@@ -3299,9 +3305,21 @@ class ProfileForm:
         self.area.watch()
         self._labels = fields.grid_slaves(column=0)
         self._beside = fields.grid_slaves(column=1)
+        self._other_device()  # after the two lists above: a row that is hidden is in no list of the grid
         self.area.bind("<Configure>", lambda _event: self._wrap_labels(), add="+")
         entries[0].focus_set()
         self.saved = self.state()  # as the profile is stored: Cancel and Esc ask if it was changed (Merkliste 151)
+
+    def _other_device(self) -> None:
+        """What depends on the chosen device: ES-DE's folder is another for muOS, and only a device with a single
+        picture per game offers to put it together."""
+        from workbench_platforms import media_root
+        from workbench_profiles import one_picture
+
+        backend = self.backends[self.backend.current()]
+        self.esde_label.configure(text=tr("profile.field.esde_dir", default=f"Targets/…/{media_root(backend)}"))
+        for widget in self.composed_row:
+            widget.grid() if one_picture(backend) else widget.grid_remove()
 
     def _wrap_labels(self) -> None:
         """The labels get the room the fields beside them leave, so that a narrow window cuts no field off."""
@@ -3317,7 +3335,7 @@ class ProfileForm:
                                                   self.games_dir, self.esde_dir, *self.metadata.values(),
                                                   *self.transfer.values())),
                 self.backend.current(), self.doubles.current(), self.checked.current(),
-                frozenset(self.platforms.checked), frozenset(self.genres.checked))
+                self.composed.get(), frozenset(self.platforms.checked), frozenset(self.genres.checked))
 
     def _check_tree(self, frame, row: int, column: int, items, checked: set, heading: str = ""):
         """A list with a check mark per entry: a click or Space ticks or unticks it."""
@@ -3370,7 +3388,7 @@ class ProfileForm:
                                  self.stars.get(), self.games_dir.get(), self.esde_dir.get(),
                                  (None, *DOUBLES)[self.doubles.current()],
                                  [name for name, variable in self.transfer.items() if variable.get()],
-                                 (None, *CHECKED)[self.checked.current()])
+                                 (None, *CHECKED)[self.checked.current()], self.composed.get())
 
     def _choose_folder(self, variable) -> None:
         """The program's own folder choice for a target folder (an SD card's ROMs), in place of the form, as

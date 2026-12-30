@@ -29,7 +29,7 @@ a = Analysis(
         "rom_cleanup_workbench_window", "workbench_db", "workbench_dat", "workbench_setup", "workbench_view", "workbench_golden", "workbench_menu", "workbench_export",
         "workbench_profiles", "workbench_gamelist", "workbench_gameview", "workbench_genres", "workbench_platforms", "workbench_enrich",
         "workbench_distribute", "workbench_extension_table", "workbench_extensions", "workbench_keys",
-        "workbench_names", "workbench_names_texts", "workbench_numbers", "workbench_picture", "workbench_ports", "workbench_regions", "workbench_scrape", "workbench_scrape_run", "workbench_screenscraper", "workbench_lock", "workbench_state", "workbench_font", "workbench_way", "workbench_tooltip", "workbench_games_page", "workbench_devices", "workbench_cards", "workbench_version", "workbench_filter", "workbench_search", "translations", "make_tutorial_collection", "PIL.Image",
+        "workbench_names", "workbench_names_texts", "workbench_numbers", "workbench_picture", "workbench_ports", "workbench_regions", "workbench_scrape", "workbench_scrape_run", "workbench_screenscraper", "workbench_lock", "workbench_state", "workbench_font", "workbench_way", "workbench_tooltip", "workbench_games_page", "workbench_devices", "workbench_cards", "workbench_composed", "workbench_version", "workbench_filter", "workbench_search", "translations", "make_tutorial_collection", "PIL.Image", "PIL.ImageDraw", "PIL.ImageFont",
     ],
     # the terminal version and the tests stay out (the window does not need Textual)
     excludes=["rom_cleanup_workbench_tui", "textual", "rich", "test_rom_cleanup_workbench", "run_tests"],

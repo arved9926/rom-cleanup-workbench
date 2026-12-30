@@ -4238,7 +4238,7 @@ class ProfileScreen(Page):
         from workbench_genres import genre_name
         from workbench_export import backend_label
         from workbench_platforms import BACKENDS, media_root
-        from workbench_profiles import genre_items
+        from workbench_profiles import genre_items, one_picture
 
         profile = self.profile
         backend = profile.backend if profile is not None and profile.backend in BACKENDS else BACKENDS[0]
@@ -4253,7 +4253,7 @@ class ProfileScreen(Page):
             ("profile.field.name", ""), ("profile.field.backend", ""), ("profile.field.years", ""),
             ("profile.field.size", ""), ("profile.field.stars", ""), ("profile.field.metadata", ""),
             ("profile.field.transfer", ""), ("profile.field.doubles", ""),
-            ("profile.field.checked", ""),
+            ("profile.field.checked", ""), ("profile.field.composed", ""),
             ("profile.field.games_dir", "Targets/…/ROMs"), ("profile.field.esde_dir", f"Targets/…/{media_root(backend)}"))}
         from rich.cells import cell_len
 
@@ -4363,6 +4363,11 @@ class ProfileScreen(Page):
                             yield Checkbox(tr(f"profile.transfer.{name}"), profile is None or name not in profile.leave_out,
                                            id=f"profile-transfer-{name}", classes="profile-metadata", compact=True)
                     yield hint("profile.field.transfer")
+                with Horizontal(classes="edit-row", id="profile-composed-row") as row:  # one picture (323)
+                    row.display = one_picture(backend)
+                    yield label("profile.field.composed")
+                    yield Checkbox(tr("profile.composed"), profile is None or profile.composed,
+                                   id="profile-composed", compact=True)
             with Horizontal(id="edit-buttons"):
                 yield Button(tr("profile.save"), id="profile-save", compact=True)
                 yield Button(tr("settings.cancel"), id="profile-cancel", compact=True)
@@ -4410,6 +4415,7 @@ class ProfileScreen(Page):
                 self.query_one("#profile-checked", Select).value,
                 *(self.query_one(f"#profile-metadata-{name}").value for name in PROFILE_METADATA),
                 *(self.query_one(f"#profile-transfer-{name}").value for name in TRANSFERS),
+                self.query_one("#profile-composed").value,
                 *(frozenset(self.query_one(f"#profile-{name}", SelectionList).selected)
                   for name in ("platforms", "genres")))
 
@@ -4453,7 +4459,9 @@ class ProfileScreen(Page):
         self._show_groups()
         if event.select.id == "profile-backend":
             from workbench_platforms import media_root
+            from workbench_profiles import one_picture
 
+            self.query_one("#profile-composed-row").display = one_picture(event.value)
             self.query_one("#profile-esde-dir", Input).placeholder = split_hint(
                 tr("profile.field.esde_dir", default=f"Targets/…/{media_root(event.value)}"))[1]
 
@@ -4487,7 +4495,7 @@ class ProfileScreen(Page):
             self.query_one("#profile-stars", Input).value, self.query_one("#profile-games-dir", Input).value,
             self.query_one("#profile-esde-dir", Input).value, self.query_one("#profile-doubles", Select).value,
             [name for name in TRANSFERS if self.query_one(f"#profile-transfer-{name}").value],
-            self.query_one("#profile-checked", Select).value)
+            self.query_one("#profile-checked", Select).value, self.query_one("#profile-composed").value)
 
     def action_save(self) -> None:
         from workbench_profiles import save_profile

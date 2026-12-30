@@ -120,7 +120,8 @@ class ExportPlatform:
     renamed: list = field(default_factory=list)  # the copies whose name gets "[folder]": same name, other content
     size: int = 0  # bytes to copy
     names: dict = field(default_factory=dict)  # every game file's relative path -> its path in the target
-    media: list = field(default_factory=list)  # [(source path, target path, convert to PNG)]
+    # [(source path, target path, convert to PNG: True, or what is drawn of it: workbench_composed.Composed)]
+    media: list = field(default_factory=list)
     media_current: int = 0  # media the target holds already
     no_png: int = 0  # pictures for Anbernic Linux that are no PNG and cannot be converted here
     wanted: set = field(default_factory=set)  # every medium this export puts in place
@@ -171,6 +172,7 @@ class ExportPlan:
     claim: bool | None = None  # the user's word that a card of before the ID is this device's or not
     ident: str | None = None  # the target ID the export leaves there
     repository: str = ""
+    composed: bool | None = None  # one picture with stars, players and year (323): asked for; False: cannot be drawn
     going: tuple = (0, 0)  # games of the last export this one removes, of so many
     going_sizes: dict = field(default_factory=dict)  # {path: bytes} of the deletions
 
@@ -219,6 +221,8 @@ class ExportPlan:
                         gamelists=len(self.gamelists)))
         if self.texts:
             lines.append(tr("export.texts", count=len(self.texts)))
+        if self.composed is not None:
+            lines.append(tr("export.composed" if self.composed else "export.not_composed"))
         if self.foreign_subfolders:
             lines.append(tr("export.foreign_subfolders", count=sum(self.foreign_subfolders.values()),
                             folders=", ".join(sorted(self.foreign_subfolders, key=str.casefold))))
@@ -547,6 +551,10 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
     plan = ExportPlan(golden or root, backend, target or root, [], [])
     plan.profile = profile.name if profile is not None else None
     plan.leave_out = profile.leave_out if profile is not None else []
+    if profile is not None and composes(profile):
+        from workbench_composed import can_compose
+
+        plan.composed = can_compose()
     plan.fresh = fresh
     if selection is not None:
         plan.selection = selection
@@ -739,8 +747,8 @@ def _check_space(plan: ExportPlan, listings: _Listings, offer: bool = False, pro
     for platform in plan.platforms:
         jobs = [(plan.root / platform.folder / relative, plan.target / platform.target / destination)
                 for relative, destination in platform.copies]
-        for source, target in jobs + [(source, target) for source, target, _convert in platform.media]:
-            size = size_of(source)
+        for source, target, convert in [(*job, False) for job in jobs] + platform.media:
+            size = on_disk(convert.SIZE, cluster) if _is_composed(convert) else size_of(source)
             used += size - freed(target)
             copied += size
             plan.needed = max(plan.needed, used)
@@ -1247,6 +1255,18 @@ def can_convert() -> bool:
     return True
 
 
+def composes(profile) -> bool:
+    """Whether the profile's device gets one picture with the stars, players and year (Merkliste 323): only where a
+    game has a single picture."""
+    from workbench_profiles import one_picture
+
+    return profile.composed and one_picture(profile.backend)
+
+
+def _is_composed(convert) -> bool:
+    return convert is not True and bool(convert)
+
+
 def _source_of(root: Path, folder: str, path: str) -> Path:
     from workbench_db import folder_path
 
@@ -1293,11 +1313,11 @@ def _plan_information(plan: ExportPlan, infos: dict, listings: _Listings, progre
                             target.relative_to(plan.target / platform.target).as_posix())
                 gamelists.setdefault(plan.target / platform.target / "gamelist.xml", []).append(entry)
             elif base_backend(plan.backend) == ANBERNIC_LINUX:
-                _anbernic_picture(plan, platform, rom, media, converting, listings)
+                _anbernic_picture(plan, platform, rom, media, item, converting, listings)
             elif plan.backend == MUOS:
                 _muos_media(plan, platform, rom, media, item, converting, listings)
             elif plan.backend == RGLAUNCHER:
-                picture = _launcher_picture(plan, platform, rom, media, converting, used, listings)
+                picture = _launcher_picture(plan, platform, rom, media, item, converting, used, listings)
                 gamelists.setdefault(plan.target / platform.target / "gamelist.xml", []).append({
                     "kind": item["kind"], "rom": rom, "name": item.get("name"), "description": item.get("description"),
                     "media": {"image": [picture]} if picture else {}})
@@ -1320,8 +1340,9 @@ def _plan_information(plan: ExportPlan, infos: dict, listings: _Listings, progre
 
 
 def _add_medium(platform: ExportPlatform, source: Path, target: Path, used: dict, listings: _Listings,
-                convert: bool = False) -> Path:
-    """Plans one medium; a target name another source has taken gets the platform folder's name."""
+                convert=False) -> Path:
+    """Plans one medium; a target name another source has taken gets the platform folder's name. convert: True for a
+    PNG of it, or what is drawn of it (workbench_composed.Composed)."""
     if used.get(target) not in (None, source):
         target = target.with_name(f"{target.stem} [{platform.folder}]{target.suffix}")
     if used.get(target) == source:
@@ -1332,12 +1353,17 @@ def _add_medium(platform: ExportPlatform, source: Path, target: Path, used: dict
     if not convert and _unchanged(source, target, listings):
         platform.media_current += 1
         return target
-    if convert and listings.is_file(target):
-        platform.media_current += 1  # a converted picture: kept once written
-        return target
+    if convert:
+        from workbench_composed import is_composed
+
+        there = listings.stat(target) if listings.is_file(target) else None
+        # a drawn picture: right as long as its time says so; a converted one: kept once written
+        if there is not None and (convert.is_at(there) if _is_composed(convert) else not is_composed(there)):
+            platform.media_current += 1
+            return target
     platform.media.append((source, target, convert))
     stat = listings.stat(source)
-    platform.size += stat.st_size if stat is not None else 0
+    platform.size += convert.SIZE if _is_composed(convert) else stat.st_size if stat is not None else 0
     return target
 
 
@@ -1377,12 +1403,12 @@ def esde_media(media: dict) -> list:
     return chosen
 
 
-def exported_media(backend: str, media: dict) -> list:
+def exported_media(backend: str, media: dict, composed: bool = False) -> list:
     """The paths of a game's media ({category: [path]}) an export for backend writes: Knulli and Batocera
     all, Anbernic Linux and the RGLauncher one picture, Android (ES-DE) one per ES-DE folder. A profile's size limit counts only
-    these (Merkliste 81)."""
+    these (Merkliste 81). composed: the one picture is drawn (323), from this one."""
     if base_backend(backend) in (ANBERNIC_LINUX, RGLAUNCHER):
-        picture = anbernic_picture(media)
+        picture = _one_picture(media, composed)[0]
         return [picture] if picture is not None else []
     if backend == ANBERNIC_ANDROID:
         return [path for _folder, path in esde_media(media)]
@@ -1462,18 +1488,39 @@ def _muos_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dic
         plan.texts.append((path, description))
 
 
-def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, converting: bool,
+def _one_picture(media: dict, composed: bool | None) -> tuple[str | None, bool | None]:
+    """(path, whether it is a clean screenshot) of the one picture a game gets."""
+    if not composed:
+        return anbernic_picture(media), False
+    from workbench_composed import picture
+
+    return picture(media, anbernic_picture)
+
+
+def _drawn(plan: ExportPlan, item: dict, source: Path, clean: bool | None, listings: _Listings):
+    """What is drawn of the source: the picture with stars, players and year, if the device wants it; else False."""
+    if not plan.composed:
+        return False
+    from workbench_composed import composed
+
+    return composed(item, source, listings.stat(source), clean)
+
+
+def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, item: dict, converting: bool,
                       listings: _Listings) -> None:
     """Anbernic's stock Linux: one picture per game, Imgs/<ROM name>.png; a picture in another format is
     converted if Pillow is there, else counted as left out."""
-    path = anbernic_picture(media)
+    path, clean = _one_picture(media, plan.composed)
     if path is None:
         return
     source = _source_of(plan.root, platform.folder, path)
     target = plan.target / platform.target / "Imgs" / (PurePosixPath(rom).stem + ".png")
     if (source.suffix.casefold() == ".png" or converting) and not _first(plan, target):
         return
-    if source.suffix.casefold() == ".png":
+    drawn = _drawn(plan, item, source, clean, listings)
+    if drawn:
+        _add_medium(platform, source, target, {}, listings, convert=drawn)
+    elif source.suffix.casefold() == ".png":
         _add_medium(platform, source, target, {}, listings)
     elif converting:
         _add_medium(platform, source, target, {}, listings, convert=True)
@@ -1484,16 +1531,16 @@ def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, medi
 _LAUNCHER_PICTURES = (".png", ".jpg", ".jpeg")
 
 
-def _launcher_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, converting: bool, used: dict,
-                      listings: _Listings) -> str | None:
+def _launcher_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, item: dict, converting: bool,
+                      used: dict, listings: _Listings) -> str | None:
     """Anbernic's RGLauncher: one picture per game, images/<ROM name>.<png or jpg>, as its gamelist.xml names it; a
     picture in another format is converted if Pillow is there, else counted as left out (Merkliste 311)."""
-    path = anbernic_picture(media)
+    path, clean = _one_picture(media, plan.composed)
     if path is None:
         return None
     source, game = _source_of(plan.root, platform.folder, path), PurePosixPath(rom)
     suffix = source.suffix.casefold()
-    convert = suffix not in _LAUNCHER_PICTURES
+    convert = _drawn(plan, item, source, clean, listings) or suffix not in _LAUNCHER_PICTURES
     if convert and not converting:
         platform.no_png += 1
         return None
@@ -1732,12 +1779,18 @@ def _copy_export(plan: ExportPlan, outcome: ExportOutcome, progress, now: Export
                 if target.exists():
                     target.unlink()  # an older copy: replaced, never written into
                 if convert:
-                    from PIL import Image
+                    if _is_composed(convert):
+                        from workbench_composed import write
 
-                    with Image.open(source) as picture:
-                        put_in_place(target, lambda part, picture=picture: picture.save(part, "PNG"))
+                        put_in_place(target, lambda part, source=source, convert=convert: write(source, part, convert))
+                        size = convert.SIZE  # as planned
+                    else:
+                        from PIL import Image
+
+                        with Image.open(source) as picture:
+                            put_in_place(target, lambda part, picture=picture: picture.save(part, "PNG"))
+                        size = source.stat().st_size  # as planned: the size of the source
                     outcome.converted += 1
-                    size = source.stat().st_size  # as planned: the size of the source
                     left.add(size, files=1)
                     written(size)
                     continue

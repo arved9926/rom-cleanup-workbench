@@ -90,6 +90,9 @@ class Profile:
     # x and k on the golden copy's page (Merkliste 153): "nes/Contra.nes" -> brought in (True) or left out (False)
     # whatever the rules say. None: not asked for (a form does not know them), saving keeps the stored ones.
     by_hand: dict | None = None
+    # Where a game has a single picture: with the stars, players and year below it (workbench_composed, 323). A profile
+    # stored before does not say it and gets it too.
+    composed: bool = True
     leave_out: list = field(default_factory=list)  # of TRANSFERS: what the target does not get (Merkliste 164)
     # The ID its exports leave on the card (workbench_cards, Merkliste 264); the first export gives it. None: a form
     # does not know it, saving keeps the stored one.
@@ -100,6 +103,7 @@ class Profile:
                 "genres": self.genres, "max_bytes": self.max_bytes, "metadata": self.metadata,
                 "min_stars": self.min_stars, "games_dir": self.games_dir, "esde_dir": self.esde_dir,
                 "doubles": self.doubles, "checked": self.checked, "by_hand": self.by_hand or {}, "leave_out": self.leave_out,
+                "composed": self.composed,
                 "target_id": self.target_id}
 
 
@@ -159,7 +163,8 @@ def name_problem(name: str) -> str | None:
 
 def profile_from_form(name: str, backend: str, platforms, year_from: str, year_to: str, size_gb: str,
                       genres, metadata=(), stars: str = "", games_dir: str = "", esde_dir: str = "",
-                      doubles: str | None = None, transfer=TRANSFERS, checked: str | None = None) -> Profile:
+                      doubles: str | None = None, transfer=TRANSFERS, checked: str | None = None,
+                      composed: bool = True) -> Profile:
     """The profile as a form (window or terminal) has it filled in: years and size as typed; transfer: what is ticked
     to go along. ValueError with a message for the user if a value is wrong."""
     from translations import tr
@@ -198,7 +203,15 @@ def profile_from_form(name: str, backend: str, platforms, year_from: str, year_t
                    games_dir=folders[0], esde_dir=folders[1] if backend in ("anbernic_android", "muos") else None,
                    doubles=doubles if doubles in DOUBLES else None,
                    checked=checked if checked in CHECKED else None,
+                   composed=bool(composed),
                    leave_out=[name for name in TRANSFERS if name not in set(transfer)])
+
+
+def one_picture(backend: str) -> bool:
+    """Whether the device shows a single picture per game: only then the form offers to put it together (323)."""
+    from workbench_platforms import ANBERNIC_LINUX, RGLAUNCHER, base_backend
+
+    return base_backend(backend) in (ANBERNIC_LINUX, RGLAUNCHER)
 
 
 def genre_items() -> list[tuple[int, int | None]]:
@@ -225,6 +238,7 @@ def load_profiles(root: Path) -> list[Profile]:
     for name, backend, rules in rows:
         values = json.loads(rules or "{}")
         profiles.append(Profile(name, backend, by_hand=values.get("by_hand") or {},
+                                composed=values.get("composed") is not False,
                                 **{key: values.get(key) or ([] if key in lists else None) for key in keys}))
     return sorted(profiles, key=lambda profile: profile.name.casefold())
 
@@ -697,13 +711,15 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
     counts the platform folders read (Merkliste 88). infos: takes the gamelist entries read, per platform
     folder, so that the export does not read them again (Merkliste 119)."""
     from translations import tr
+    from workbench_composed import SIZE as COMPOSED_SIZE, can_compose
     from workbench_db import Collection, has_metadata
-    from workbench_export import _golden_info, emulator_file, exported_media, foreign_subfolders
+    from workbench_export import _golden_info, composes, emulator_file, exported_media, foreign_subfolders
     from workbench_gamelist import is_bios
     from workbench_golden import GAMELIST, MEDIA_FOLDER, golden_folder
     from workbench_platforms import release_year
     from workbench_ports import ports_folder
 
+    drawn = composes(profile) and can_compose()
     golden = golden_folder(Path(root))
     with Collection(root) as collection:
         files = collection.golden_files()
@@ -762,7 +778,8 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
                            for category, paths in (item.get("media") or {}).items()}
             media = [path for paths in by_category.values() for path in paths]
             # what the target gets (Merkliste 81, 164)
-            exported = set(exported_media(profile.backend, transferred({"media": by_category}, profile.leave_out)["media"]))
+            exported = set(exported_media(profile.backend, transferred({"media": by_category}, profile.leave_out)["media"],
+                                          drawn))
             claimed.update(game_files)
             claimed.update(media)
             rating = item.get("rating")
@@ -771,7 +788,8 @@ def select(root: Path, profile: Profile, only_taken: bool = False, progress=None
             except ValueError:
                 rating = None
             choice = Choice(name, rom, game_files, sorted(set(media)),
-                            sum(own[relative] for relative in game_files) + sum(own[path] for path in exported),
+                            sum(own[relative] for relative in game_files) + (
+                                COMPOSED_SIZE * len(exported) if drawn else sum(own[path] for path in exported)),
                             rating or None, genre_number(item))
             choice.game_size = sum(own[relative] for relative in game_files)
             titles[name, rom] = item.get("name") or ""

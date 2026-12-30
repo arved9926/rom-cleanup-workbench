@@ -667,12 +667,16 @@ def gigabytes(size: int) -> str:
 
 def rules(profile, device: Device) -> list[tuple[str, str]]:
     """What goes along, one line for each rule the device has."""
+    from workbench_export import composes
+
     everything = tr("devices.rule.all")
     lines = [(tr("devices.rule.platforms"), ", ".join(profile.platforms) or everything), *_rules_besides(profile)]
     lines.insert(-1 if profile.metadata else len(lines), (tr("devices.rule.rating"), tr(
         "devices.rule.stars", stars=f"{profile.min_stars:g}") if profile.min_stars else everything))
     lines += _checked(profile)
     lines.append((tr("devices.rule.transfer"), _transferred(profile)))
+    if composes(profile):
+        lines.append((tr("profile.field.composed"), tr("profile.composed")))
     if profile.max_bytes:
         lines.append((tr("devices.rule.size"), gigabytes(profile.max_bytes)))
     if any(device.by_hand):
@@ -716,7 +720,9 @@ def _transferred(profile) -> str:
 def form_text(profile, group: str) -> str:
     """What is chosen in a closed part of the terminal's form, "more" or "transfer"."""
     if group == "transfer":
-        return _transferred(profile)
+        from workbench_export import composes
+
+        return _transferred(profile) + (" · " + tr("profile.composed") if composes(profile) else "")
     lines = _rules_besides(profile)
     if profile.platforms:
         lines.insert(0, (tr("devices.rule.platforms"), ", ".join(profile.platforms)))
