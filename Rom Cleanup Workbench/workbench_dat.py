@@ -1558,7 +1558,7 @@ class _Check:
                 if name not in known and not _is_read({name: sums}):
                     self.keep(task, name, sums)
                 verdict = hit or match(self.store, task.system, sums, title)
-                if verdict.result == UNKNOWN and PurePosixPath(name).suffix.casefold() in _OTHER_FORMATS:
+                if verdict.result in (UNKNOWN, KNOWN_NAME) and PurePosixPath(name).suffix.casefold() in _OTHER_FORMATS:
                     verdict = Verdict(UNCHECKED, reason=FORMAT)
                 verdicts.append(verdict)
         return together(verdicts)

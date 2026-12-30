@@ -24158,6 +24158,17 @@ class DatFormTests(DatCheckBase):
         self.assertEqual(self.results("n64"), {"Game.z64": "good"})
         self.assertEqual(self.verdict("Game.z64", "n64").form, "big_endian")
 
+    def test_another_format_in_a_zip_cannot_be_checked(self):
+        """A Mega Drive game as .smd in a ZIP file was said to have other content, as its name is in the list."""
+        (self.roms / "megadrive").mkdir()
+        self.write_zip("megadrive", "Game (USA).zip", {"Game (USA).smd": b"turned round"})
+        self.write_zip("megadrive", "Plain (USA).zip", {"Plain (USA).smd": b"plain"})
+        self.lists(self.entry("Game (USA)", b"game"), self.entry("Plain (USA)", b"plain"),
+                   name="Sega - Mega Drive - Genesis", number=32)
+        self.scan()
+        self.check()
+        self.assertEqual(self.results("megadrive"), {"Game (USA).zip": "unchecked", "Plain (USA).zip": "good"})
+
     def test_the_same_in_a_zip(self):
         self.write_zip("nes", "Game.zip", {"Game.nes": b"NES\x1a".ljust(16, b"\1") + self.BODY, "read me.txt": b"text"})
         self.lists(self.entry("Game", self.BODY))
