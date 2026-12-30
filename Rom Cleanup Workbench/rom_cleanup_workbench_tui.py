@@ -2216,6 +2216,7 @@ class GoldenScreen(PlatformFilter, Page):
         self.start_at = None  # the game of the search the list opens at
         self.from_hit = False  # its view lies on top: Esc there leads straight back to the search (Merkliste 253)
         self.games = {f"{game.folder}/{game.file}": game for game in page.games}
+        self._marks_shown = not self.device and any(game.verified is not None for game in page.games)
         self.sort_column, self.sort_descending = "name", False
         self.order: list = []
         self.chosen: list = []  # several games chosen together, in the order shown; else the cursor counts
@@ -2372,7 +2373,12 @@ class GoldenScreen(PlatformFilter, Page):
     def _game_name(self, game, marked: bool) -> str:
         from workbench_devices import goes_along
 
-        goes = ("" if not self.device else ("+ " if getattr(self.app, "ascii", False) else "✓ ") if goes_along(game) else "  ")
+        if self.device:
+            goes = ("+ " if getattr(self.app, "ascii", False) else "✓ ") if goes_along(game) else "  "
+        elif self._marks_shown:  # as in a platform's list
+            goes = ("v " if getattr(self.app, "ascii", False) else "✓ ") if game.verified else "  "
+        else:
+            goes = ""
         return ("  " if self._several else "") + (self.MARK if marked else "") + goes + game.name
 
     # Several games chosen together ------------------------------------------------------------------
@@ -5948,16 +5954,22 @@ class WorkbenchApp(App):
             host.filters_changed()
 
         def opener(kind):
-            def values() -> None:
+            def show() -> None:
                 if kind == workbench_filter.PLATFORM and place == "list":
                     again([(label, arrow, lambda rows=rows: again([
                         (_platform_heading(row), "", lambda folder=row.folder: self.jump_to(folder)) for row in rows]))
                         for label, rows in self._other_platforms()])
                     return
                 now = getattr(filters, kind)
-                again([(text, "*" if value == now else "", lambda value=value: choose(kind, value))
-                       for value, text in [(None, tr("filter.all")), *self.filter_choices(kind, page)]])
-            return values
+                values = []
+                for heading, items in workbench_filter.menu_groups(kind, place, self.filter_choices(kind, page)):
+                    if heading:
+                        values.append((heading, "", None, False))
+                    indent = "  " if heading else ""
+                    values += [(indent + text, "*" if value == now else key, lambda value=value: choose(kind, value))
+                               for value, text, key in items]
+                again(values)
+            return show
 
         entries = []
         for kind in workbench_filter.KINDS:

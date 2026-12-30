@@ -2398,8 +2398,13 @@ class _GameGrid(ttk.Frame):
         else:
             self._spots.setdefault(key, []).append((top, middle))
         grey = "#bbbbbb" if chosen else _LINE_COLOR
-        canvas.create_text(inner, bottom + 5, anchor="nw", font=self.font, text=self._cut(game.name, self.font, room),
-                           fill=grey if out else _WHITE)
+        beside = 0
+        if game.verified and not self.panel.device:  # beside its name, not on its picture
+            mark = self.window.check_mark()
+            beside = mark.width()
+            canvas.create_image(inner, bottom + 5 + line // 2, anchor="w", image=mark)
+        canvas.create_text(inner + beside, bottom + 5, anchor="nw", font=self.font,
+                           text=self._cut(game.name, self.font, room - beside), fill=grey if out else _WHITE)
         facts, players = card_facts(game)
         below = bottom + 7 + line
         if players:  # "1-2 players", in a small card only the number
@@ -2546,7 +2551,10 @@ class GoldenGamesPanel:
         tree = self.tree = ttk.Treeview(frame, columns=self._COLUMNS, selectmode="extended")
         font = tkfont.nametofont("TkDefaultFont")
         names = [game.name for game in page.games] or [""]
-        tree.column("#0", width=min(max(font.measure(name) for name in names) + 48, 520), minwidth=160, stretch=True)
+        self._marks_shown = not self.device and any(game.verified is not None for game in page.games)
+        room = window.check_mark(False).width() if self._marks_shown else 0
+        tree.column("#0", width=min(max(font.measure(name) for name in names) + 48 + room, 520), minwidth=160,
+                    stretch=True)
         tree.heading("#0", anchor="w", command=lambda: self.sort_by("name"))
         sample = {"media": "999", "desc": "✓", "size": "999.999 KB", "rating": "★★★★½", "players": "1-4",
                   "year": "1999", "on_device": max((tr(f"devices.game.{name}") for name in (
@@ -2579,6 +2587,10 @@ class GoldenGamesPanel:
                 widget.bind(f"<Control-{key}>", lambda _event: self.choose_all())
         self.show_view(self.view)
         self.show()
+
+    def mark_of(self, game):
+        """Before a game of the golden copy: the mark of a verified one, its room, or nothing without a list."""
+        return self.window.check_mark(bool(game.verified)) if self._marks_shown else ""
 
     # Pictures or list -----------------------------------------------------------------------------
 
@@ -2819,7 +2831,7 @@ class GoldenGamesPanel:
                 on_device, goes = game_text(game), goes_along(game)
                 name = ("✓ " if goes else "    ") + name
                 tags = () if goes and not game.on_device else ("new",) if goes else tags
-            tree.insert(parents.get(game.folder, ""), "end", item, text=name, tags=tags,
+            tree.insert(parents.get(game.folder, ""), "end", item, text=name, tags=tags, image=self.mark_of(game),
                         values=(_count(game.media_count) if game.media_count else "–", "✓" if game.described else "",
                                 format_kb(game.size) + _CELL_GAP, facts["rating"] + _CELL_GAP, facts["players"],
                                 facts["year"] + _CELL_GAP, on_device))
@@ -3914,11 +3926,15 @@ class _FilterBar(ttk.Frame):
             return
         chosen = getattr(self.filters, kind)
         marked = self._chosen[kind] = tk.StringVar(self, repr(chosen))
-        menu.add_radiobutton(label=tr("filter.all"), variable=marked, value="None",
-                             command=lambda: window.set_filter(kind, None))
-        for value, text in window.filter_choices(kind):
-            menu.add_radiobutton(label=text, variable=marked, value=repr(value),
-                                 command=lambda value=value: window.set_filter(kind, value))
+        groups = workbench_filter.menu_groups(kind, self.place_shown, window.filter_choices(kind))
+        for number, (heading, items) in enumerate(groups):
+            if number:
+                menu.add_separator()
+            if heading:
+                menu.add_command(label=heading, state="disabled", font=window.bold_font)
+            for value, text, key in items:
+                menu.add_radiobutton(label=text, variable=marked, value=repr(value), accelerator=key,
+                                     command=lambda value=value: window.set_filter(kind, value))
 
     def menu(self, kind: str | None = None) -> tk.Menu:
         """One filter's choices, or all filters with theirs below them."""
@@ -5408,6 +5424,9 @@ class ReviewWindow:
             self.dat_panel.fit_columns()
         page = getattr(self.info_panel, "back", None) or self.info_panel
         if page is not None and page.kind == "golden":
+            for item, game in page.games.items():
+                if page.tree.exists(item):
+                    page.tree.item(item, image=page.mark_of(game))
             page.grid.later()
         self._fit_folder_text()
 

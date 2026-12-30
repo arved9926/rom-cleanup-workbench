@@ -1325,7 +1325,7 @@ def _settled(collection, root: Path, golden: Path, config, rows, own_files: dict
     folder of the golden copy, no scraper wrote there, and none of the others shares it. None where nothing is out
     of date, after an update that writes something else (LAYOUT) or of a golden copy from an older version: then every file is compared,
     which also finds what changed there without leaving a trace."""
-    from workbench_db import NO_GAMES, daphne_folder, folder_path, golden_state, golden_target
+    from workbench_db import NO_GAMES, OMITTED, daphne_folder, folder_path, golden_state, golden_target
 
     if collection.stamp(FOLDER_TIMES) is None or collection.stamp(PROGRAM) != LAYOUT:
         return set()
@@ -1340,8 +1340,18 @@ def _settled(collection, root: Path, golden: Path, config, rows, own_files: dict
     if not touched and not any(state in (GOLDEN_MISSING, GOLDEN_OUTDATED) for state in states.values()) \
             and not places.keys() - current - whole:
         return set()
-    busy = touched | {name for folder, names in places.items() if folder not in current for name in names} \
-        | {golden_target(row).casefold() for row in rows if row.folder not in current}
+    busy = touched | {name for folder, names in places.items() if folder not in current for name in names}
+    wanted = {golden_target(row).casefold() for row in rows if row.folder in current} - busy
+    for row in rows:
+        target = golden_target(row).casefold()
+        if row.folder in current or target in busy or target not in wanted:
+            continue
+        # An empty folder of the same system in an included collection brings nothing, and nothing in the golden
+        # copy comes from it: it must not have the platform looked at every time (user test 2026-12-30).
+        # The same goes for a folder left out by hand, once nothing of it lies there any more.
+        if row.folder in places or row.state != OMITTED and (
+                row.folder in whole or row.has_games or row.sources or _real_game_files(folder_path(root, row.folder))):
+            busy.add(target)
     return {row.folder for row in rows if row.folder in current and golden_target(row).casefold() not in busy
             and not any(places.get(folder, set()) & busy for folder in (row.folder, *row.sources))}
 
@@ -1873,6 +1883,7 @@ class GoldenGame:
     scraped: str | None = None  # when something of it came from ScreenScraper ("": not known), None: nothing did
     boxes: set = field(default_factory=set)  # media named <image> that were box art in the collection
     origins: dict = field(default_factory=dict)  # path of a medium in its entry -> the collection it comes from
+    verified: bool | None = None  # whether No-Intro's lists hold its file; None: no list for its platform (P1)
 
     @property
     def source_rom(self) -> str:
@@ -2010,6 +2021,7 @@ def golden_page(root: Path, platform: str | None, state: str | None = None, sele
     its gamelist.xml; changes nothing."""
     from translations import tr
     from workbench_db import Collection, media_origin, scraped_on, split_key
+    from workbench_dat import GOOD, RENAMED, golden_results
     from workbench_gamelist import is_box_art
 
     root = Path(root)
@@ -2026,6 +2038,7 @@ def golden_page(root: Path, platform: str | None, state: str | None = None, sele
         scraper_days = collection.scraper_days()
         discarded = {folder: {rom for rom, (_size, _mtime, decision) in collection.moves(folder).items()
                               if decision == "delete"} for folder in edited}
+        checked = golden_results(collection, files)
     names = sorted({path.split("/", 1)[0] for path in files}, key=str.casefold)
     source, name = split_key(platform) if platform is not None else (None, "")  # "+Backup|SFC": never shown so
     shown = names[0] if source is not None and names else name
@@ -2086,6 +2099,9 @@ def golden_page(root: Path, platform: str | None, state: str | None = None, sele
             game.rom = source_roms.rom(source_folder, source)
             game.edited = set(edited.get(source_folder, {}).get(game.source_rom, set()))
             game.leaving = game.source_rom in discarded.get(source_folder, ())
+            if name in checked.listed:
+                verdict = checked.results.get(path)
+                game.verified = verdict is not None and verdict.result in (GOOD, RENAMED)
             sources = {medium: files.get(f"{name}/{medium.removeprefix('./')}", (None, None))[1]
                        for paths in game_media.values() for medium in paths}
             game.origins = {medium: media_origin(source, root) for medium, source in sources.items()}

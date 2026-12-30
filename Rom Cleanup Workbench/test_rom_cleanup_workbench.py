@@ -5189,8 +5189,14 @@ class ReviewWindowTests(RedundanzTestCase):
         self.assertEqual(str(bar.buttons["state"].cget("style")), "Set.Filter.TButton")
         self.assertTrue(bar.reset_button.winfo_manager())
         menu = bar.menu("state")
-        self.assertEqual(menu.entrycget(0, "label"), "All")
-        menu.invoke(0)
+        shown = [(menu.entrycget(index, "label"), menu.entrycget(index, "state")) if menu.type(index) != "separator"
+                 else None for index in range(menu.index("end") + 1)]
+        self.assertEqual(shown, [
+            ("Priorities", "disabled"), ("Discarded alternatives", "normal"), ("Game not included", "normal"),
+            ("All", "normal"), None, ("More", "disabled"), ("problematic", "normal"), ("content differs", "normal"),
+            ("changed by hand", "normal")])  # User 2026-12-30: in groups; without lists none for them
+        self.assertEqual([menu.entrycget(index, "accelerator") for index in (1, 2, 3)], ["1", "2", "3"])
+        menu.invoke(3)
         self.assertIsNone(window.filters["list"].state)
         self.assertEqual(bar.buttons["state"].cget("text"), "State ▾")
         self.assertFalse(bar.reset_button.winfo_manager())
@@ -6773,8 +6779,11 @@ class TerminalVersionTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.press("end", "enter")
             await pilot.pause()
-            self.assertEqual([entry[0] for entry in app.screen.entries][:2], ["All", "Discarded alternatives"])
-            await pilot.press("down", "enter")
+            self.assertEqual([entry[0] for entry in app.screen.entries],
+                             ["Priorities", "  Discarded alternatives", "  Game not included", "  All", "More",
+                              "  problematic", "  content differs", "  changed by hand"])
+            self.assertEqual(app.screen.query_one("#menu").highlighted, 1)  # a heading cannot be chosen
+            await pilot.press("enter")
             await pilot.pause()
             self.assertEqual(self.titles(app), ["Clear", "Zelda"])
             self.assertIs(app.focused, app.query_one("#games"))
@@ -15956,6 +15965,26 @@ class OnlyOutdatedTests(CollectionDatabaseBase):
         self.assertTrue((self.golden / "gb" / "New (USA).gb").is_file())
         self.assertEqual(self.both()[1:], ([], []))
 
+    def test_an_empty_folder_of_the_same_system_does_not_count(self):
+        """User test 2026-12-30: with included collections, F12 looked at every platform that had an empty folder of
+        its system in one of them, though only three were out of date."""
+        import workbench_db
+
+        apart = tempfile.TemporaryDirectory()
+        self.addCleanup(apart.cleanup)
+        other = Path(apart.name)
+        for name in ("snes", "megadrive", "gb"):
+            (other / name).mkdir()
+        with workbench_db.Collection(self.roms) as collection:
+            collection.add_source("Other", other)
+        self.build()
+        self.write("gb", "New (USA).gb", b"new")
+        self.assertEqual(self.both()[0], ["gb"])
+        (other / "snes" / "Late (USA).sfc").write_bytes(b"late")  # now it holds a game: looked at
+        seen, jobs, _gone = self.both()
+        self.assertNotIn("megadrive", seen)
+        self.assertIn("snes/Late (USA).sfc", jobs)
+
     def test_folders_without_games_are_not_counted(self):
         """Merkliste 309: "5 of 194" for a handful of platforms and many empty folders."""
         for number in range(5):
@@ -24832,7 +24861,11 @@ class DatShownTests(DatCheckBase):
         import workbench_filter
 
         facts = [workbench_filter.facts_of(result, {}) for result in review.results]
-        return {value for value, _text in workbench_filter.choices("state", "list", facts)}
+        offered = workbench_filter.choices("state", "list", facts)
+        groups = dict(workbench_filter.menu_groups("state", "list", offered))
+        self.assertEqual([value for value, _text, _key in groups.get("No-Intro lists", ())],
+                         [value for value, _text in offered if value in workbench_filter.CHECK_STATES])
+        return {value for value, _text in offered}
 
     def view(self, title, review=None):
         import workbench_gameview
@@ -24871,9 +24904,11 @@ class DatShownTests(DatCheckBase):
     def test_the_game_view_tells_each_file(self):
         self.with_lists()
         files, texts = self.view("Good")
-        self.assertEqual((files["Good (USA).nes"], files["Good (Japan).nes"]), ("Verified", "Known name, other content"))
+        self.assertEqual((files["Good (USA).nes"], files["Good (Japan).nes"]), ("Verified: the content matches the list.", "Known name, other content"))
         self.assertIn("No-Intro list", texts)
-        self.assertEqual(self.view("Other Name")[0]["Other Name (USA).nes"], "Verified; in the list: Real Name (Japan)")
+        self.assertTrue(any("not its name" in text for text in texts))
+        self.assertTrue(any("but with other content" in text for text in texts))  # what the other file's result means
+        self.assertEqual(self.view("Other Name")[0]["Other Name (USA).nes"], "Verified: the content matches the list. There the file is called Real Name (Japan).")
         self.assertEqual(self.view("Pack")[0]["Pack (USA).7z"], "Cannot be checked: RCW cannot read this archive")
         self.assertEqual(self.view("Bad")[0]["Bad (USA).nes"], "Known as faulty: Bad (USA)")
         self.assertTrue(any("normal for translations" in text for text in self.view("Mine")[1]))
@@ -25292,6 +25327,57 @@ class DatMarkTests(DatCheckBase):
         return rom_cleanup_workbench_window._check_png(size)
 
 
+class DatGoldenMarkTests(DatCheckBase):
+    """The check mark in the golden copy: for the version that lies there, not for one that was discarded."""
+
+    analyze = OverviewTerminalBase.analyze
+
+    def setUp(self):
+        import workbench_golden
+
+        super().setUp()
+        for name, content in (("Good (USA).nes", b"good"), ("Mine (USA).nes", b"mine"),
+                              ("Two (USA).nes", b"changed"), ("Two (Japan).nes", b"listed")):
+            self.write("nes", name, content)
+        self.write("snes", "Other (USA).sfc", b"other")
+        self.scan()
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        self.assertFalse((self.repository.folder / "Golden Copy" / "nes" / "Two (Japan).nes").exists())
+
+    def verified(self, platform):
+        import workbench_golden
+
+        return {game.file: game.verified for game in workbench_golden.golden_page(self.roms, platform).games}
+
+    def with_list(self):
+        self.lists(self.entry("Good (USA)", b"good"), self.entry("Two (Japan)", b"listed"))
+        self.check()
+
+    def test_only_the_chosen_version_counts(self):
+        self.assertEqual(set(self.verified("nes").values()), {None})
+        self.with_list()
+        self.assertEqual(self.verified("nes"), {"Good (USA).nes": True, "Mine (USA).nes": False, "Two (USA).nes": False})
+        self.assertEqual(self.verified("snes"), {"Other (USA).sfc": None})
+
+    def test_the_window_shows_it_in_the_list_and_on_the_cards(self):
+        self.with_list()
+        window = OverviewWindowBase.make_window(self, self.roms)
+        window.open_folder(self.roms)
+        window.open_golden_view("nes")
+        panel, mark = window.info_panel, window.check_mark()
+        self.assertEqual({item: "".join(panel.tree.item(item, "image")) for item in panel.order},
+                         {"nes/Good (USA).nes": str(mark), "nes/Mine (USA).nes": str(window.check_mark(False)),
+                          "nes/Two (USA).nes": str(window.check_mark(False))})
+        panel.show_view("pictures")
+        window.root.deiconify()
+        window.root.geometry("900x600")
+        window.root.update()
+        panel.grid.draw()
+        canvas = panel.grid.canvas
+        self.assertEqual([canvas.itemcget(item, "image") for item in canvas.find_all()
+                          if canvas.type(item) == "image"], [str(mark)])
+
+
 class DatMarkTerminalTests(DatCheckBase, unittest.IsolatedAsyncioTestCase):
 
     app, settle, analyze = OverviewTerminalBase.app, OverviewTerminalBase.settle, OverviewTerminalBase.analyze
@@ -25323,6 +25409,21 @@ class DatMarkTerminalTests(DatCheckBase, unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await self.settle(app, pilot)
             self.assertIn("Good (USA).nes: ✓ Verified", app.screen.text().plain)
+        import workbench_golden
+
+        workbench_golden.run_golden(workbench_golden.golden_plan(self.roms, self.config, scan=True))
+        app = self.app(self.roms)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press("g")
+            await self.settle(app, pilot)
+            table = app.screen.query_one("#golden-table")
+            table.move_cursor(row=table.get_row_index("nes"))
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            table = app.screen.query_one("#golden-games")
+            self.assertEqual([str(table.get_row(key)[0]).strip() for key in ("nes/Good (USA).nes", "nes/Mine (USA).nes")],
+                             ["✓ Good", "Mine"])
         first, second = _hanging(_cell("    + ✓ A Long Name of a Game (USA).nes"), 26).plain.split("\n")[:2]
         self.assertEqual(first.index("A Long"), len(second) - len(second.lstrip()))
 

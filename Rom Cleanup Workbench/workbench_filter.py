@@ -217,6 +217,24 @@ def choices(kind: str, place: str, facts=(), platforms=()) -> list[tuple]:
     return [(state, label(STATE, state)) for state in STATES[place] if listed or state not in CHECK_STATES]
 
 
+VIEW_KEYS = {MARKED: "1", REMOVED: "2", None: "3"}  # the views of a platform's list
+
+
+def menu_groups(kind: str, place: str, offered: list[tuple]) -> list[tuple]:
+    """(heading, [(value, text, key)]) for a filter's menu, "All" among them. The states of a platform's list stand
+    in groups: what the priorities made of the games, what No-Intro's lists say, the rest. The others: one group
+    without a heading."""
+    everything = (None, tr("filter.all"))
+    if kind != STATE or place != "list":
+        return [("", [(value, text, "") for value, text in (everything, *offered)])]
+    views = [item for item in offered if item[0] in VIEW_KEYS]
+    listed = [item for item in offered if item[0] in CHECK_STATES]
+    rest = [item for item in offered if item not in views and item not in listed]
+    groups = (("filter.group.priorities", [*views, everything]), ("dat.title", listed), ("filter.group.more", rest))
+    return [(tr(heading), [(value, text, VIEW_KEYS.get(value, "")) for value, text in items])
+            for heading, items in groups if items]
+
+
 def label(kind: str, value) -> str:
     if kind == GENRE:
         from workbench_genres import short_name

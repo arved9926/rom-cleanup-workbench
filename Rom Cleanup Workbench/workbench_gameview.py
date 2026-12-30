@@ -141,20 +141,19 @@ def file_lines(result, entry, size_text, directory=None) -> list:
 
 
 def list_lines(result, entry, directory=None) -> list:
-    """What the lists of known games say about each of the game's files (P1), and what that means for the one shown;
-    nothing where no list belongs to the platform."""
-    from workbench_dat import KNOWN_NAME, UNKNOWN, is_verified, verdict_text
+    """What the lists of known games say about each of the game's files (P1), a line for each, with what is compared
+    before and what the results mean below; nothing where no list belongs to the platform."""
+    from workbench_dat import BAD, KNOWN_NAME, UNKNOWN, is_verified, verdict_text
     from workbench_view import shown_name
 
     files = [item for item in (*result.keep, *result.marked) if item.checked is not None]
     if not files:
         return []
-    blocks = [("heading", tr("dat.view_title"))]
+    blocks = [("heading", tr("dat.view_title")), ("note", tr("dat.view_intro"))]
     blocks += [("field", shown_name(item, directory), verdict_text(item.checked),
                 *(("verified",) if is_verified(item) else ())) for item in files]
-    if entry.checked is not None and entry.checked.result in (KNOWN_NAME, UNKNOWN):
-        blocks.append(("note", tr(f"dat.hint.{entry.checked.result}")))
-    return blocks
+    found = {item.checked.result for item in files}
+    return blocks + [("note", tr(f"dat.hint.{result}")) for result in (KNOWN_NAME, UNKNOWN, BAD) if result in found]
 
 
 def _media_lines(media: dict, origin) -> list:
