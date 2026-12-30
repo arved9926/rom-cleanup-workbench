@@ -24087,6 +24087,11 @@ class DatCheckBase(DatBase):
     def lists(self, *entries, **values):
         self.take(self.file(self.make_dat(*entries, **values)))
 
+    def elsewhere(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name)
+
     def scan(self):
         import workbench_db
 
@@ -24238,11 +24243,6 @@ class DatCheckTests(DatCheckBase):
             self.write("nes", f"Game {number}.nes", b"x" * (number + 1))
         self.lists(*(self.entry(f"Game {number}", b"x" * (number + 1)) for number in range(4)))
         self.scan()
-
-    def elsewhere(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        return Path(folder.name)
 
     def reads(self):
         """Counts the contents read."""
@@ -24404,3 +24404,299 @@ class DatCheckTests(DatCheckBase):
         before = CollectionSnapshot(self.roms)
         self.check()
         assert_collection_unchanged(self, before)
+
+
+class DatPageBase(DatCheckBase):
+    """A collection with a scanned platform and a file with its list."""
+
+    def setUp(self):
+        super().setUp()
+        for number in range(3):
+            self.write("nes", f"Game {number}.nes", b"x" * (number + 1))
+        self.write("snes", "Other.sfc", b"other")
+        self.scan()
+        self.pack_file = self.file(self.make_dat(*(self.entry(f"Game {number}", b"x" * (number + 1))
+                                                   for number in range(2))))
+        # the choice of the file begins in an empty folder, not in the user's downloads
+        patcher = mock.patch.object(self.dat, "first_folder", return_value=self.elsewhere())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class DatWindowTests(DatPageBase):
+
+    analyze = OverviewTerminalBase.analyze
+
+    def open_page(self, check=False, answers=()):
+        """The page over the overview; answers: what the questions get, in this order."""
+        window = OverviewWindowBase.make_window(self, self.roms)
+        self.asked, answers = [], list(answers)
+
+        def ask(_kind, _title, message, _buttons, _default, *_rest):
+            self.asked.append(message)
+            return answers.pop(0) if answers else None
+
+        patcher = mock.patch.object(window, "ask", side_effect=ask)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        window.open_folder(self.roms)
+        window.open_dat(check)
+        return window, window.dat_panel
+
+    def finish(self, window):
+        deadline = time.monotonic() + 20
+        while (window._busy is not None or window.dat_panel.stop is not None) and time.monotonic() < deadline:
+            window.root.update()
+            time.sleep(0.01)
+        self.assertIsNone(window._busy)
+
+    def test_from_the_file_to_the_numbers(self):
+        window, panel = self.open_page(answers=["all"])
+        self.assertEqual(panel.tree.item("nes", "values")[-1].strip(), "no list")
+        self.assertTrue(panel.remove_button.instate(["disabled"]))
+        panel.read(self.pack_file)
+        self.assertFalse(panel.stop_button in panel.buttons.hidden)
+        self.assertTrue(panel.check_button.instate(["disabled"]))
+        self.finish(window)
+        self.assertIn("3 files are not checked yet", self.asked[0])
+        self.assertIn("1 list", self.asked[0])
+        self.assertIn("2 verified", self.asked[-1])
+        self.assertEqual([str(value).strip() for value in panel.tree.item("nes", "values")],
+                         ["2026-12-20", "2", "0", "1", "0", "0", self.NES])
+        self.assertTrue(panel.stop_button in panel.buttons.hidden)
+
+    def test_the_overview_comes_back(self):
+        window, panel = self.open_page()
+        overview = window.overview_panel
+        self.assertFalse(window._overview_keys_work())
+        window.toggle_keys()
+        window.toggle_settings()
+        self.assertEqual((window.keys_panel, window.settings_panel), (None, None))
+        panel.choose()
+        self.assertIsNotNone(panel.choosing)
+        window._on_escape()
+        self.assertEqual((panel.choosing, window.dat_panel), (None, panel))
+        window._on_escape()
+        self.assertIsNone(window.dat_panel)
+        self.assertIs(window.overview_panel, overview)
+        self.assertTrue(window._overview_keys_work())
+        window.open_dat()
+        window.dat_panel.choose()
+        window.go_station("golden")
+        self.assertEqual((window.dat_panel, window.golden_panel is None), (None, False))
+
+    def test_the_choice_takes_files_only(self):
+        window, panel = self.open_page()
+        folder = self.pack_file.parent
+        (folder / "picture.png").write_bytes(b"x")
+        with mock.patch.object(self.dat, "first_folder", return_value=folder), \
+                mock.patch.object(panel, "read") as read:
+            panel.choose()
+            choice = panel.choosing
+            names = {path.name for path in choice.paths.values()}
+            self.assertIn(self.pack_file.name, names)
+            self.assertNotIn("picture.png", names)
+            choice.choose()  # a folder is no file
+            read.assert_not_called()
+            choice.path.set(str(self.pack_file))
+            choice.choose()
+        read.assert_called_once_with(self.pack_file)
+        self.assertIsNone(panel.choosing)
+
+    def test_stopping_in_the_middle(self):
+        self.take(self.pack_file)
+        window, panel = self.open_page(answers=["all"])
+        real = self.dat.read_sums
+
+        def slow(*values):
+            panel.stop.set()
+            return real(*values)
+
+        with mock.patch.object(self.dat, "read_sums", side_effect=slow):
+            panel.check()
+            window._on_escape()  # does not leave while it runs
+            self.assertIsNotNone(window.dat_panel)
+            self.finish(window)
+        self.assertIn("Stopped", self.asked[-1])
+        self.assertLess(len(self.results()), 3)
+
+    def test_closing_the_window_stops_the_check(self):
+        self.take(self.pack_file)
+        window, panel = self.open_page(answers=["all"])
+        with mock.patch.object(self.dat, "run_check", side_effect=lambda _plan, _progress, stop: stop.wait(10)):
+            panel.check()
+            stop = panel.stop
+            window.root.destroy()
+        self.assertTrue(stop.is_set())
+
+    def test_the_menu_entry_checks_at_once(self):
+        window, _panel = self.open_page(check=True)
+        self.assertIn("There are no lists yet", self.asked[0])
+        window.close_dat()
+        entries = {entry[0]: entry for entry in window.overview_panel.more_entries() if entry}
+        self.take(self.pack_file)
+        entries["Check against the lists..."][2]()
+        self.assertIn("3 files are not checked yet", self.asked[1])
+
+    def test_only_one_platform(self):
+        self.take(self.pack_file)
+        self.lists(self.entry("Other", b"other"), name="Nintendo - Super Nintendo Entertainment System", number=49)
+        window, panel = self.open_page(answers=["one"])
+        panel.tree.selection_set("snes")
+        panel.check()
+        self.finish(window)
+        self.assertEqual((self.results("snes"), self.results("nes")), ({"Other.sfc": "good"}, {}))
+
+    def test_an_older_file_asks(self):
+        self.take(self.file(self.make_dat(self.entry("Game 2", b"xxx"), version="20271230-000000"), "new.dat"))
+        window, panel = self.open_page(answers=[False])
+        panel.read(self.pack_file)
+        self.finish(window)
+        self.assertIn("anyway?", self.asked[0])
+        self.assertEqual((panel.rows["nes"].version, len(self.asked)), ("20271230", 1))
+        window.ask.side_effect = [True, None]
+        panel.read(self.pack_file)
+        self.finish(window)
+        self.finish(window)
+        self.assertEqual(panel.rows["nes"].version, "20261220")
+
+    def test_a_file_that_is_no_list_is_named(self):
+        window, panel = self.open_page()
+        panel.read(self.file("just a text", "notes.dat"))
+        self.finish(window)
+        self.assertIn("notes.dat is not a list", self.asked[0])
+
+    def test_removing_lists(self):
+        self.take(self.pack_file)
+        self.check()
+        window, panel = self.open_page(answers=[None, "one"])
+        panel.tree.selection_set("nes")
+        panel.remove()
+        self.assertTrue(panel.has_lists)
+        panel.remove()
+        self.assertFalse(panel.has_lists)
+        self.assertEqual(self.results(), {})
+
+    def test_the_page_opens_in_every_language(self):
+        self.take(self.pack_file)
+        for language in translations.LANGUAGES:
+            translations.set_language(language)
+            window, panel = self.open_page()
+            self.assertEqual(panel.tree.heading("list", "text").strip(), translations.tr("dat.column.list"))
+            window.change_font_size(1)
+        translations.set_language("en")
+
+    def test_without_a_browser_the_address_is_told(self):
+        _window, panel = self.open_page()
+        with mock.patch("webbrowser.open", return_value=False) as opened:
+            panel.open_page()
+        opened.assert_called_once_with(self.dat.ADDRESS)
+        self.assertIn(self.dat.ADDRESS, self.asked[0])
+
+
+class DatTerminalTests(DatPageBase, unittest.IsolatedAsyncioTestCase):
+
+    def setUp(self):
+        super().setUp()
+        try:
+            import rom_cleanup_workbench_tui as tui
+        except ImportError as error:
+            self.skipTest(f"Textual missing: {error}")
+        self.tui = tui
+        self.settings = self.roms.parent / "settings.json"
+
+    app = OverviewTerminalBase.app
+    settle = OverviewTerminalBase.settle
+    analyze = OverviewTerminalBase.analyze
+
+    def cells(self, app, folder="nes"):
+        return [str(cell).strip() for cell in app.screen.query_one("#golden-table").get_row(folder)]
+
+    async def page(self, app, pilot, check=False):
+        await self.settle(app, pilot)
+        app.screen.action_lists(check)
+        await self.settle(app, pilot)
+        return app.screen
+
+    async def test_from_the_file_to_the_numbers(self):
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            page = await self.page(app, pilot)
+            self.assertIsInstance(page, self.tui.DatScreen)
+            self.assertIn("no list", self.cells(app))
+            await pilot.click("#dat-choose")
+            await self.settle(app, pilot)
+            self.assertIsInstance(app.screen, self.tui.FolderScreen)
+            app.screen.reveal(self.pack_file.parent)
+            await pilot.pause()
+            app.screen.action_choose()  # a folder is no file
+            await pilot.pause()
+            self.assertIn("Please choose a file", app.screen.message)
+            await pilot.press("enter")
+            app.screen.query_one("#folder-path").value = str(self.pack_file)
+            app.screen.action_choose()
+            await self.settle(app, pilot)
+            self.assertIn("3 files are not checked yet", app.screen.message)
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertIn("2 verified", app.screen.message)
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIs(app.screen, page)
+            self.assertEqual(self.cells(app), ["nes", "2026-12-20", "2", "0", "1", "0", "0", self.NES])
+            self.assertFalse(app.deleting)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.OverviewScreen)
+
+    async def test_the_choice_lists_files_of_the_lists_only(self):
+        (self.pack_file.parent / "picture.png").write_bytes(b"x")
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.settle(app, pilot)
+            screen = self.tui.FolderScreen(self.pack_file.parent, files=self.dat.FILES)
+            app.push_screen(screen)
+            await self.settle(app, pilot)
+            names = {str(node.label) for node in screen._node(self.pack_file.parent).children}
+            self.assertIn(self.pack_file.name, names)
+            self.assertNotIn("picture.png", names)
+
+    async def test_stopping_and_the_menu(self):
+        self.take(self.pack_file)
+        app = self.app(self.roms)
+        async with app.run_test(size=(80, 24)) as pilot:
+            page = await self.page(app, pilot, check=True)
+            page = page if isinstance(page, self.tui.DatScreen) else app.screen_stack[-2]
+            started = threading.Event()
+
+            def wait(_plan, _progress, stop):
+                started.set()
+                stop.wait(20)
+                return self.dat.CheckOutcome(stopped=True)
+
+            with mock.patch.object(self.dat, "run_check", side_effect=wait):
+                await pilot.press("enter")
+                while not started.is_set():
+                    await pilot.pause(0.05)
+                await pilot.press("escape")
+                self.assertIs(app.screen, page)  # does not leave while it runs
+                self.assertTrue(app.deleting)
+                await pilot.click("#dat-stop")
+                await self.settle(app, pilot)
+            self.assertIn("Stopped", app.screen.message)
+            self.assertFalse(app.deleting)
+
+    async def test_removing_and_the_way(self):
+        self.take(self.pack_file)
+        app = self.app(self.roms)
+        async with app.run_test(size=(140, 40)) as pilot:
+            page = await self.page(app, pilot)
+            page.action_remove()
+            await pilot.pause()
+            self.assertIn(self.NES, app.screen.message)
+            await pilot.click("#question-0") if app.screen.query("#question-0") else app.screen.dismiss("one")
+            await self.settle(app, pilot)
+            self.assertFalse(page.has_lists())
+            app.go_station("collection")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, self.tui.OverviewScreen)

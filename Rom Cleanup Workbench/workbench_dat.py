@@ -159,7 +159,8 @@ class ImportOutcome:
     stopped: bool = False
 
     def message(self) -> str:
-        lines = [tr("dat.imported_one" if len(self.taken) == 1 else "dat.imported", taken=len(self.taken),
+        lines = [tr("dat.import_stopped")] if self.stopped else []
+        lines += [tr("dat.imported_one" if len(self.taken) == 1 else "dat.imported", taken=len(self.taken),
                     newer=self.newer, other=self.other)]
         if self.older:
             lines.append(tr("dat.older_left_one" if len(self.older) == 1 else "dat.older_left",
@@ -921,6 +922,7 @@ class PlatformCounts:
     """A platform on the page: its lists and how many of its files have which result."""
 
     folder: str
+    folders: list[str] = field(default_factory=list)  # it and those that go into it
     lists: list[str] = field(default_factory=list)  # their names
     version: str | None = None  # the newest one's day as "20261220"
     results: dict[str, int] = field(default_factory=dict)
@@ -933,6 +935,80 @@ class PlatformCounts:
     @property
     def not_listed(self) -> int:
         return self.results.get(UNKNOWN, 0) + self.results.get(BAD, 0)
+
+
+# The page, for the window and the terminal --------------------------------------------------------------
+
+ADDRESS = "https://datomatic.no-intro.org"
+FILES = (".zip", ".dat", ".xml")
+# The list's long name last: a narrow terminal cuts off nothing else.
+COLUMNS = ("version", "verified", "known_name", "not_listed", "unchecked", "open", "list")
+NUMBERS = COLUMNS[1:-1]
+
+
+def cells(row: PlatformCounts, count) -> list[str]:
+    """A platform's cells below COLUMNS; count: how a number is written."""
+    if not row.lists:
+        return [*[""] * (len(COLUMNS) - 1), tr("dat.no_list")]
+    day = f"{row.version[:4]}-{row.version[4:6]}-{row.version[6:]}" if row.version else ""
+    numbers = (row.verified, row.results.get(KNOWN_NAME, 0), row.not_listed, row.results.get(UNCHECKED, 0), row.open)
+    return [day, *map(count, numbers), ", ".join(row.lists)]
+
+
+def first_folder() -> Path:
+    """Where the choice of the file begins: where a browser puts what it downloads."""
+    downloads = Path.home() / "Downloads"
+    return downloads if downloads.is_dir() else Path.home()
+
+
+def open_address() -> bool:
+    """No-Intro's page in the user's browser; False where there is none (Docker, a terminal over SSH)."""
+    import os
+    import webbrowser
+
+    from workbench_menu import system_environment
+
+    packed = os.environ.pop("LD_LIBRARY_PATH", None)  # of the AppImage: the browser must not load its libraries
+    try:
+        if packed is not None and (own := system_environment().get("LD_LIBRARY_PATH")):
+            os.environ["LD_LIBRARY_PATH"] = own
+        return webbrowser.open(ADDRESS)
+    except (webbrowser.Error, OSError):
+        return False
+    finally:
+        if packed is not None:
+            os.environ["LD_LIBRARY_PATH"] = packed
+
+
+def import_work(root: Path, path: Path, stop, older: bool = False):
+    """work(report) for the background: reads the file's lists."""
+    def work(report) -> ImportOutcome:
+        return import_lists(root, path, lambda done, total, name: report(
+            tr("dat.importing", done=done, total=total, name=name), done, total), stop, older)
+    return work
+
+
+def check_work(plan: CheckPlan, stop):
+    """work(report) for the background: checks the plan's files."""
+    def work(report) -> CheckOutcome:
+        from workbench_db import shown_key
+        from workbench_golden import megabytes
+
+        return run_check(plan, lambda folder, done, total, left: report(
+            tr("dat.checking", platform=shown_key(folder), done=megabytes(done), total=megabytes(total)) + left,
+            done, total), stop)
+    return work
+
+
+def remove_lists(root: Path, names=None) -> None:
+    """Takes these lists out again, or all of them (None), with the results they gave."""
+    from workbench_db import Collection
+
+    with Collection(root) as collection:
+        store = DatStore(collection)
+        for list_id, header in store.lists():
+            if names is None or header.name in names:
+                store.remove(list_id)
 
 
 def _counts(name: str, size: int | None) -> bool:
@@ -954,7 +1030,7 @@ def results_of(collection, folder: str) -> dict[str, Verdict]:
 
 
 def platform_counts(root: Path) -> list[PlatformCounts]:
-    """The scanned platforms for the page, folders that go into another one counted with it."""
+    """The scanned platforms for the page, those with a list first; folders that go into another one counted with it."""
     from workbench_db import Collection
 
     found: dict[str, PlatformCounts] = {}
@@ -969,6 +1045,7 @@ def platform_counts(root: Path) -> list[PlatformCounts]:
                 continue
             target = collection.merge_target(folder) or folder
             row = found.setdefault(target, PlatformCounts(target))
+            row.folders.append(folder)
             system = systems.get(folder)
             lists = store.lists_of(system) if store and system else []
             if not lists:
@@ -1007,6 +1084,7 @@ class CheckPlan:
     root: Path
     tasks: list[Task] = field(default_factory=list)
     bytes: int = 0
+    reads: dict[tuple[str, str], int] = field(default_factory=dict)  # (folder, file) -> bytes, of those not known
     unreachable: list[str] = field(default_factory=list)  # folders not there now (a network drive that is off)
 
     def message(self) -> str:
@@ -1019,6 +1097,12 @@ class CheckPlan:
         if self.unreachable:
             lines.append(tr("dat.unreachable", names=", ".join(self.unreachable)))
         return "\n".join(lines)
+
+    def only(self, folders) -> "CheckPlan":
+        """The part of these folders; what is read of it counts anew where the run begins."""
+        tasks = [task for task in self.tasks if task.folder in folders]
+        return CheckPlan(self.root, tasks, sum(self.reads.get((task.folder, task.rom), 0) for task in tasks),
+                         self.reads)
 
 
 @dataclass
@@ -1066,8 +1150,9 @@ def check_plan(root: Path, folders=None, again: bool = False) -> CheckPlan:
                 continue
             known = store.known_sums(folder)
             plan.tasks += sorted(tasks, key=lambda task: task.rom.casefold())
-            plan.bytes += sum(task.size for task in tasks
-                              if not _is_read(known.get(task.rom)) and not _no_reading(task))
+            plan.reads |= {(folder, task.rom): task.size for task in tasks
+                           if not _is_read(known.get(task.rom)) and not _no_reading(task)}
+    plan.bytes = sum(plan.reads.values())
     return plan
 
 

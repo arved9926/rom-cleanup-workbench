@@ -61,7 +61,7 @@ from workbench_state import (
     SETTINGS_PATH, drives, format_kb, load_confirmed_saves, load_hide_empty,
     load_last_collection, load_list_sort, load_overview_sort, save_hide_empty, save_last_collection,
     save_list_sort, save_overview_sort, load_compact, save_compact,
-    subfolders, folder_line, scan_share, create_folder, folder_to_create,
+    files_in, subfolders, folder_line, scan_share, create_folder, folder_to_create,
 )
 
 APP_NAME = "Rom Cleanup Workbench"
@@ -995,20 +995,24 @@ class FolderScreen(Page):
 
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, start: Path | None):
+    def __init__(self, start: Path | None, files=()):
         super().__init__()
+        self.files = files  # suffixes: a file with one of them is chosen, no folder
+        self.title_text = tr("dat.choose_title" if files else "window.choose_folder")
         self.start = start if start is not None and start.is_dir() else Path.home()
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="folder-head"):
-            yield Static(tr("window.choose_folder"), id="folder-title", markup=False)
-            yield Button(tr("folder.new"), id="folder-new", compact=True)
-            yield Button(tr("folder.select"), id="folder-select", compact=True)
+            yield Static(self.title_text, id="folder-title", markup=False)
+            if not self.files:
+                yield Button(tr("folder.new"), id="folder-new", compact=True)
+            yield Button(tr("dat.choose_file" if self.files else "folder.select"), id="folder-select", compact=True)
             yield Button(tr("settings.cancel"), id="folder-cancel", compact=True)
         with Horizontal(id="folder-path-row"):
             yield Static(tr("folder.path"), id="folder-path-label", markup=False)
             yield Input(id="folder-path")
-        yield Static(tr("folder.tui_hint"), id="folder-hint", markup=False)  # above the list, where one begins
+        yield Static(tr("dat.choose_hint" if self.files else "folder.tui_hint"), id="folder-hint",
+                     markup=False)  # above the list, where one begins
         tree = FolderTree("", id="folder-tree")
         tree.show_root = False
         tree.auto_expand = False
@@ -1039,6 +1043,8 @@ class FolderScreen(Page):
         data["loaded"] = True
         for folder in subfolders(data["path"]):
             self._add(node, folder, folder.name)
+        for file in files_in(data["path"], self.files) if self.files else ():
+            node.add_leaf(Text(file.name), data={"path": file, "loaded": True})
         if not node.children:
             node.allow_expand = False  # no arrow any more
 
@@ -1134,6 +1140,12 @@ class FolderScreen(Page):
         """Takes the typed path, which follows the highlighted folder; quotes as in a copied path are dropped."""
         text = self.query_one("#folder-path", Input).value.strip().strip('"')
         folder = Path(text) if text else None
+        if self.files:
+            if folder is None or not folder.is_file():
+                self.app.show_message("info", self.title_text, tr("dat.not_a_file", path=text))
+            else:
+                self.dismiss(folder)
+            return
         if folder is None or not folder.is_dir():
             wanted = folder_to_create(text)
             if wanted is None:
@@ -1624,6 +1636,8 @@ class OverviewScreen(PlatformFilter, Page):
                    (tr("overview.rename"), "F2", self.action_rename,
                     getattr(row, "can_be_named", False), name_tip(row)),
                    (tr("overview.sources"), "", self.action_sources),
+                   (tr("dat.menu"), "", self.action_lists),
+                   (tr("dat.check_menu"), "", lambda: self.action_lists(True)),
                    (tr("keys.short.cleanup_all"), "F12", self.action_cleanup_all),
                    (tr("window.button.folder"), "f", self.action_folder)]
         if self.app.config_file is not None:
@@ -1761,6 +1775,13 @@ class OverviewScreen(PlatformFilter, Page):
         if self.clear_filters():
             return
         await self.run_action("app.quit")
+
+    def action_lists(self, check: bool = False) -> None:
+        """No-Intro's lists over the overview (P1); check: asks at once whether to check the files."""
+        from workbench_dat import platform_counts
+
+        if not self._waiting():
+            self.app.push_screen(DatScreen(self.root_folder, platform_counts(self.root_folder), check))
 
     def action_sources(self) -> None:
         """Collections...: include another roms folder, only in the database, or take one out (Merkliste 50)."""
@@ -3739,6 +3760,222 @@ class DevicesScreen(StationPage):
                         else tr("golden.view.opened", folder=folder), timeout=4)
 
 
+class DatScreen(Page):
+    """No-Intro's lists (P1) over the overview, as in the window: read them, check the files, see the numbers."""
+
+    BINDINGS = [Binding("escape,q,Q", "close", show=False)]
+    BUTTONS = {"dat-choose": "choose", "dat-stop": "stop", "dat-check": "check", "dat-remove": "remove",
+               "dat-back": "close"}
+
+    def __init__(self, root: Path, rows, check: bool = False):
+        super().__init__()
+        self.root_folder = root
+        self.rows = {row.folder: row for row in rows}
+        self.check_at_once = check
+        self.stop_event = None  # set while something runs: the button stops it
+
+    def compose(self) -> ComposeResult:
+        import workbench_dat
+
+        yield from page_top(self.app, workbench_way.COLLECTION)
+        with Horizontal(id="keys-head"):
+            yield Static(Text(tr("dat.title"), style=f"bold {_green(self.app)}"), id="keys-title")
+            yield Static(tr("dat.tui_hint"), id="keys-hint", markup=False)
+        yield Static(_plain(self.app, tr("dat.intro", address=workbench_dat.ADDRESS)), id="dat-intro", markup=False)
+        with Horizontal(id="golden-buttons"):
+            for ident, key in (("dat-choose", "dat.choose"), ("dat-stop", "dat.stop"), ("dat-check", "dat.check"),
+                               ("dat-remove", "dat.remove"), ("dat-back", "dat.back")):
+                yield Button(tr(key), id=ident, compact=True)
+        yield Table(id="golden-table", cursor_type="row", zebra_stripes=False)
+        yield Static("", id="status", markup=False)
+
+    def on_mount(self) -> None:
+        self.fill()
+        self.query_one("#golden-table", DataTable).focus()
+        self._set_busy(None)
+        if self.check_at_once:
+            self.call_after_refresh(self.action_check)
+
+    def on_resize(self, _event) -> None:
+        self.call_after_refresh(self._wrap_buttons)
+
+    def _wrap_buttons(self) -> None:
+        OverviewScreen.wrap(self.query("#golden-buttons"))
+
+    def fill(self) -> None:
+        import workbench_dat
+        from workbench_db import shown_key
+
+        table = self.query_one("#golden-table", DataTable)
+        chosen = _cursor_key(table)
+        table.clear(columns=True)
+        for column in ("platform", *workbench_dat.COLUMNS):
+            table.add_column(tr(f"dat.column.{column}"), key=column)
+        for row in self.rows.values():
+            style = "" if row.lists else "#888888"
+            cells = [_padded(text, justify="right") if column in workbench_dat.NUMBERS else _padded(text, style=style)
+                     for column, text in zip(workbench_dat.COLUMNS, workbench_dat.cells(row, _count))]
+            table.add_row(_padded(shown_key(row.folder), style=style), *cells, key=row.folder)
+        if chosen in self.rows:
+            table.move_cursor(row=table.get_row_index(chosen))
+
+    def selected(self):
+        return self.rows.get(_cursor_key(self.query_one("#golden-table", DataTable)))
+
+    def has_lists(self) -> bool:
+        return any(row.lists for row in self.rows.values())
+
+    def _set_busy(self, stop) -> None:
+        self.stop_event = stop
+        self.app.deleting = stop is not None  # nothing closes the program or changes the collection meanwhile
+        for ident in self.BUTTONS:
+            button = self.query_one(f"#{ident}", Button)
+            if ident == "dat-stop":
+                button.display, button.disabled = stop is not None, False
+            else:
+                button.disabled = stop is not None
+        self.query_one("#dat-check", Button).display = stop is None  # Stop stands in its place
+        self.call_after_refresh(self._wrap_buttons)
+
+    def _status(self, text: str) -> None:
+        if self.is_attached:
+            status = self.query_one("#status", Static)
+            status.set_class(self.stop_event is not None, "working")
+            status.update(_plain(self.app, text))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        action = self.BUTTONS.get(event.button.id)
+        if action is not None:
+            event.stop()
+            getattr(self, f"action_{action}")()
+
+    def _run(self, work, finished, banner: str) -> None:
+        """work(stop) gives what runs in a thread; afterwards the numbers are read anew."""
+        import workbench_dat
+
+        app, stop, last = self.app, threading.Event(), 0.0
+        self._set_busy(stop)
+        self._status(banner)
+        self.set_focus(self.query_one("#dat-stop", Button))
+
+        def report(text: str, done: int, total: int) -> None:
+            nonlocal last
+            now = time.monotonic()
+            if now - last >= DELETE_REDRAW and not stop.is_set():
+                last = now
+                app.call_from_thread(self._status, text)
+
+        def run() -> None:
+            result, error, rows = None, None, None
+            try:
+                result = work(stop)(report)
+            except Exception as problem:  # noqa: BLE001 - the page must not stay locked, whatever happens
+                error = str(problem) or type(problem).__name__
+            try:
+                rows = workbench_dat.platform_counts(self.root_folder)
+            except Exception as problem:  # noqa: BLE001
+                error = error or str(problem) or type(problem).__name__
+            app.call_from_thread(done, result, error, rows)
+
+        def done(result, error, rows) -> None:
+            self._set_busy(None)
+            self._status("")
+            if rows is not None:
+                self.rows = {row.folder: row for row in rows}
+                self.fill()
+            self.set_focus(self.query_one("#golden-table", DataTable))
+            if error is not None:
+                app.show_message("error", tr("dat.title"), error)
+            else:
+                finished(result)
+
+        app.run_worker(run, thread=True, group="dat", exit_on_error=False)
+
+    def action_stop(self) -> None:
+        if self.stop_event is not None:
+            self.stop_event.set()
+            self.query_one("#dat-stop", Button).disabled = True
+            self._status(tr("dat.stopping"))
+
+    def action_close(self) -> None:
+        if self.stop_event is None:
+            self.dismiss(None)
+
+    def action_choose(self) -> None:
+        import workbench_dat
+
+        if self.stop_event is None:
+            self.app.push_screen(FolderScreen(workbench_dat.first_folder(), files=workbench_dat.FILES),
+                                 lambda path: self.read(Path(path)) if path is not None else None)
+
+    def read(self, path: Path, older: bool = False) -> None:
+        import workbench_dat
+
+        title = tr("dat.title")
+
+        def go_on(outcome, text: str) -> None:
+            if outcome.taken and not outcome.stopped and self.has_lists():
+                self.action_check(text)
+            elif text:
+                self.app.show_message("info", title, text)
+
+        def finished(outcome) -> None:
+            text = outcome.message()
+            if outcome.older and not outcome.stopped:
+                self.app.ask("question", title, text + "\n\n" + tr("dat.import_older"),
+                             then=lambda yes: self.read(path, older=True) if yes else go_on(outcome, ""))
+            else:
+                go_on(outcome, text)
+
+        self._run(lambda stop: workbench_dat.import_work(self.root_folder, path, stop, older), finished,
+                  tr("dat.reading"))
+
+    def action_check(self, before: str = "") -> None:
+        """Asks, then checks what has no result yet: all platforms or the highlighted one."""
+        import workbench_dat
+        from workbench_db import shown_key
+
+        if self.stop_event is not None:
+            return
+        title = tr("dat.title")
+        if not self.has_lists():
+            self.app.show_message("info", title, tr("dat.no_lists" if self.rows else "dat.no_platforms"))
+            return
+        plan = workbench_dat.check_plan(self.root_folder)
+        text = "\n\n".join(filter(None, (before, plan.message())))
+        if not plan.tasks:
+            self.app.show_message("info", title, text)
+            return
+        row = self.selected()
+        one = plan.only(row.folders) if row is not None else None
+        buttons = [("dat.check_start", "all"), ("settings.cancel", None)]
+        if one is not None and one.tasks and len(one.tasks) < len(plan.tasks):
+            buttons.insert(1, (tr("dat.check_only", platform=shown_key(row.folder)), "one"))
+
+        def answered(answer) -> None:
+            if answer is not None:
+                self._run(lambda stop: workbench_dat.check_work(one if answer == "one" else plan, stop),
+                          lambda outcome: self.app.show_message("info", title, outcome.message()), tr("dat.patience"))
+
+        self.app.ask("question", title, text, buttons, "all", answered)
+
+    def action_remove(self) -> None:
+        import workbench_dat
+
+        row = self.selected()
+        if self.stop_event is not None or row is None or not row.lists:
+            return
+
+        def answered(answer) -> None:
+            if answer is not None:
+                workbench_dat.remove_lists(self.root_folder, row.lists if answer == "one" else None)
+                self.rows = {row.folder: row for row in workbench_dat.platform_counts(self.root_folder)}
+                self.fill()
+
+        self.app.ask("warning", tr("dat.title"), tr("dat.remove_question", names=", ".join(row.lists)),
+                     (("dat.remove_one", "one"), ("dat.remove_all", "all"), ("settings.cancel", None)), None, answered)
+
+
 class ProfileScreen(Page):
     """A device's form (+ or e on the page Devices): name, system, stars, size and folders; the other rules and what
     is transferred open below their buttons, beside which stands what is chosen (Merkliste 218). Ctrl+S saves (the
@@ -4743,7 +4980,9 @@ class WorkbenchApp(App):
     #status.golden-bar { background: #e3b341; color: #000000; }
     #status.devices-bar { background: #58a6ff; color: #000000; }
     #status.working { background: #b00020; color: #ffffff; text-style: bold; }
-    StationPage > #status { height: 1; }
+    StationPage > #status, DatScreen > #status { height: 1; }
+    #dat-intro { height: auto; margin: 0 1 1 1; }
+    DatScreen > #golden-buttons { margin: 0 1 1 1; }
     #device-details { height: auto; margin: 0 1 0 1; border-top: solid #444444; }  /* a line between the groups */
     #device-details > Static { width: 1fr; height: auto; margin-right: 2; }
     #device-bar { height: auto; margin: 0 1 0 1; border-top: solid #444444; }
@@ -6875,7 +7114,8 @@ class WorkbenchApp(App):
         """A click on the way: from the page shown to the one of the station."""
         if self.collection_root is None or self.deleting or self._batch is not None:
             return
-        while isinstance(self.screen, (GoldenScreen, InfoScreen)):  # what lies on top closes first, as in the window
+        # what lies on top closes first, as in the window
+        while isinstance(self.screen, (GoldenScreen, InfoScreen, DatScreen)):
             self.screen.action_close()
         screen, devices = self.screen, station == workbench_way.DEVICES
         if isinstance(screen, StationPage):

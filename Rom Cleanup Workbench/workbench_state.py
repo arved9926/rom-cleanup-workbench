@@ -335,6 +335,18 @@ def drives() -> list[Path]:
     return [Path(f"{letter}:\\") for letter in string.ascii_uppercase if Path(f"{letter}:\\").exists()]
 
 
+def files_in(folder: Path, suffixes) -> list[Path]:
+    """The files with one of these suffixes (".zip"), sorted by name; an unreadable folder has none."""
+    try:
+        with os.scandir(folder) as entries:
+            found = [Path(entry.path) for entry in entries
+                     if Path(entry.name).suffix.casefold() in suffixes and not entry.name.startswith(".")
+                     and entry.is_file()]
+    except OSError:
+        return []
+    return sorted(found, key=lambda path: path.name.casefold())
+
+
 def subfolders(folder: Path) -> list[Path]:
     """The visible subfolders, sorted like Windows Explorer; an unreadable folder has none."""
     try:

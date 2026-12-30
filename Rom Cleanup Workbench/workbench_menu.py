@@ -107,19 +107,24 @@ def follow() -> bool:
     return True
 
 
+def system_environment() -> dict[str, str]:
+    """The environment for a program of the system: it must not load the libraries packed with this one."""
+    environment = dict(os.environ)
+    original = environment.pop("LD_LIBRARY_PATH_ORIG", None)
+    environment.pop("LD_LIBRARY_PATH", None)
+    if original:
+        environment["LD_LIBRARY_PATH"] = original
+    return environment
+
+
 def _tell_desktop() -> None:
     """Most desktops watch the folder themselves; update-desktop-database is asked where it exists. It must not
     load the libraries packed with this program."""
     tool = shutil.which("update-desktop-database")
     if tool is None:
         return
-    environment = dict(os.environ)
-    original = environment.pop("LD_LIBRARY_PATH_ORIG", None)
-    environment.pop("LD_LIBRARY_PATH", None)
-    if original:
-        environment["LD_LIBRARY_PATH"] = original
     try:
-        subprocess.run([tool, str(entry_file().parent)], env=environment, check=False, timeout=20,
+        subprocess.run([tool, str(entry_file().parent)], env=system_environment(), check=False, timeout=20,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         pass

@@ -50,6 +50,7 @@ from workbench_state import (  # noqa: F401  (SETTINGS_PATH belongs to this modu
     create_folder, folder_to_create, load_games_view, save_games_view,
 )
 from workbench_state import drives as _drives
+from workbench_state import files_in
 from workbench_state import subfolders as _subfolders
 
 _BLACK = "#000000"
@@ -162,8 +163,9 @@ class FolderPanel:
 
     _PLACEHOLDER = "…"
 
-    def __init__(self, window: "ReviewWindow", start: Path | None, on_chosen=None, on_close=None):
+    def __init__(self, window: "ReviewWindow", start: Path | None, on_chosen=None, on_close=None, files=()):
         self.window = window
+        self.files = files  # suffixes: a file with one of them is chosen, no folder
         # A form's own choice (Merkliste 112) hands the folder to on_chosen and closes with on_close; without them
         # the window opens the folder.
         self.on_chosen, self.on_close = on_chosen, on_close
@@ -173,9 +175,12 @@ class FolderPanel:
         heading = ttk.Frame(frame)
         heading.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
         ttk.Button(heading, text=tr("settings.cancel"), command=self.close).pack(side="right")
-        ttk.Button(heading, text=tr("folder.select"), command=self.choose).pack(side="right", padx=8)
-        ttk.Button(heading, text=tr("folder.new"), command=self.new_folder).pack(side="right")
-        ttk.Label(heading, text=tr("window.choose_folder"), font=window.bold_font).pack(side="left")
+        self.title = tr("dat.choose_title" if files else "window.choose_folder")
+        ttk.Button(heading, text=tr("dat.choose_file" if files else "folder.select"),
+                   command=self.choose).pack(side="right", padx=8)
+        if not files:
+            ttk.Button(heading, text=tr("folder.new"), command=self.new_folder).pack(side="right")
+        ttk.Label(heading, text=self.title, font=window.bold_font).pack(side="left")
 
         ttk.Label(frame, text=tr("folder.path")).grid(row=1, column=0, sticky="w", padx=(0, 8), pady=(0, 8))
         self.path = tk.StringVar(frame)
@@ -192,7 +197,7 @@ class FolderPanel:
         self.tree.bind("<<TreeviewSelect>>", lambda _event: self._show_selection())
         self.tree.bind("<Return>", lambda _event: self.choose())
         self.tree.bind("<Double-Button-1>", self._choose_clicked)
-        hint = ttk.Label(frame, text=tr("folder.hint"))
+        hint = ttk.Label(frame, text=tr("dat.choose_hint" if files else "folder.hint"))
         hint.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 8))  # above the list, where one begins
         hint.bind("<Configure>", lambda event: hint.configure(wraplength=max(event.width, 1)))
 
@@ -231,6 +236,10 @@ class FolderPanel:
         self.tree.delete(placeholder)
         for folder in _subfolders(self.paths[key]):
             self._insert(key, folder, folder.name)
+        for file in files_in(self.paths[key], self.files) if self.files else ():
+            name = self._key(file)
+            self.paths[name] = file
+            self.tree.insert(key, "end", name, text=file.name)
 
     def reveal(self, path: Path) -> None:
         """Opens the tree down to path and selects it, as far as the folders exist."""
@@ -266,11 +275,19 @@ class FolderPanel:
         self.tree.selection_set(key)
         self.tree.focus(key)
         self.path.set(str(self.paths[key]))
+        if self.files and self.paths[key].is_dir():
+            return None  # it only opens or closes
         return self.choose()  # "break": the tree does not open the folder as well
 
     def choose(self) -> str:
         text = self.path.get().strip().strip('"')
         folder = Path(text) if text else None
+        if self.files:
+            if folder is None or not folder.is_file():
+                messagebox.showinfo(self.title, tr("dat.not_a_file", path=text), parent=self.window.root)
+            else:
+                self.on_chosen(folder)
+            return "break"
         if folder is None or not folder.is_dir():
             wanted = folder_to_create(text)
             if wanted is None:
@@ -318,6 +335,207 @@ class FolderPanel:
         else:
             self.window.close_folder_panel()
         return "break"
+
+
+class DatPanel:
+    """No-Intro's lists (P1) in place of the overview: read them, check the collection's files against them, and how
+    many files of each platform are in them. Nothing here changes what stays or goes."""
+
+    def __init__(self, window: "ReviewWindow", rows):
+        import workbench_dat
+
+        self.window, self.dat, self.root = window, workbench_dat, window.collection_root
+        self.stop = None  # the event that stops what runs
+        self.choosing = None  # the choice of the file, in place of this page
+        frame = self.frame = ttk.Frame(window.middle, padding=(16, 8, 16, 8))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
+        heading = ttk.Frame(frame)
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        ttk.Label(heading, text=tr("dat.title"), font=window.bold_font).pack(side="left")
+        buttons = self.buttons = _FlowRow(heading)
+        buttons.pack(side="left", fill="x", expand=True)
+        self.stop_button = ttk.Button(buttons, text=tr("dat.stop"), command=self.stop_work)
+        self.page_button = ttk.Button(buttons, text=tr("dat.open_page"), command=self.open_page)
+        self.choose_button = ttk.Button(buttons, text=tr("dat.choose"), command=self.choose)
+        self.check_button = ttk.Button(buttons, text=tr("dat.check"), command=self.check)
+        self.remove_button = ttk.Button(buttons, text=tr("dat.remove"), command=self.remove)
+        self.back_button = ttk.Button(buttons, text=tr("dat.back"), command=window.close_dat)
+        self.controls = [self.page_button, self.choose_button, self.check_button, self.remove_button, self.back_button]
+        for widget in (self.page_button, self.choose_button, self.stop_button, self.check_button, self.remove_button,
+                       self.back_button):
+            buttons.add(widget)
+        buttons.show(self.stop_button, False)
+        intro = ttk.Label(frame, text=tr("dat.intro", address=self.dat.ADDRESS), justify="left")
+        intro.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        intro.bind("<Configure>", lambda event: intro.configure(wraplength=max(event.width, 1)))
+        tree = self.tree = ttk.Treeview(frame, columns=self.dat.COLUMNS, selectmode="browse")
+        tree.heading("#0", text=tr("dat.column.platform"), anchor="w")
+        for column in self.dat.COLUMNS:
+            anchor = "e" if column in self.dat.NUMBERS else "w"
+            tree.heading(column, text=(_CELL_GAP if column == "list" else "") + tr(f"dat.column.{column}"), anchor=anchor)
+            tree.column(column, anchor=anchor, stretch=column == "list")
+        tree.tag_configure("without", foreground=_LINE_COLOR)
+        tree.grid(row=2, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        scrollbar.grid(row=2, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+        window.bind_zoom(tree)
+        tree.bindtags((str(tree), tree.winfo_class(), str(window.root), "all"))
+        tree.bind("<<TreeviewSelect>>", lambda _event: self._refresh())
+        frame.bind("<Destroy>", lambda event: self.stop is not None and self.stop.set(), add="+")
+        self.set_rows(rows)
+
+    def set_rows(self, rows) -> None:
+        """The platforms with their numbers; the chosen one stays."""
+        chosen = self.selected()
+        self.rows = {row.folder: row for row in rows}
+        self.tree.delete(*self.tree.get_children())
+        for row in rows:
+            self.tree.insert("", "end", row.folder, text=_shown_key(row.folder), values=self._cells(row),
+                             tags=() if row.lists else ("without",))
+        self.fit_columns()
+        first = chosen.folder if chosen is not None and chosen.folder in self.rows else next(iter(self.rows), None)
+        if first is not None:
+            self.tree.selection_set(first)
+            self.tree.focus(first)
+            self.tree.see(first)
+        self._refresh()
+
+    def _cells(self, row) -> list[str]:
+        *numbers, lists = self.dat.cells(row, _count)
+        return [*numbers, _CELL_GAP + lists]
+
+    def fit_columns(self) -> None:
+        font = tkfont.nametofont("TkDefaultFont")
+        cells = [self._cells(row) for row in self.rows.values()]
+        names = [tr("dat.column.platform"), *map(_shown_key, self.rows)]
+        self.tree.column("#0", width=max(map(font.measure, names)) + 48, stretch=False)
+        for index, column in enumerate(self.dat.COLUMNS):
+            width = max(font.measure(text) for text in [tr(f"dat.column.{column}"), *(line[index] for line in cells)])
+            self.tree.column(column, width=width + 24, minwidth=120 if column == "list" else width + 24)
+
+    def selected(self):
+        chosen = self.tree.selection()
+        return self.rows.get(chosen[0]) if chosen and hasattr(self, "rows") else None
+
+    @property
+    def has_lists(self) -> bool:
+        return any(row.lists for row in self.rows.values())
+
+    def _refresh(self) -> None:
+        busy = self.stop is not None
+        row = self.selected()
+        for widget in self.controls:
+            free = not busy and not (widget is self.remove_button and not (row is not None and row.lists))
+            widget.state(["!disabled"] if free else ["disabled"])
+        self.buttons.show(self.stop_button, busy)  # in the place of Check
+        self.buttons.show(self.check_button, not busy)
+
+    def open_page(self) -> None:
+        if not self.dat.open_address():
+            messagebox.showinfo(tr("dat.title"), tr("dat.no_browser", address=self.dat.ADDRESS), parent=self.window.root)
+
+    def choose(self) -> None:
+        """The program's own choice, in place of this page: folders and the files that may be lists."""
+        if self.stop is not None or self.choosing is not None:
+            return
+
+        def back() -> None:
+            panel.frame.destroy()
+            self.choosing = None
+            self.frame.pack(fill="both", expand=True)
+            self.window._refresh_locks()
+            self.tree.focus_set()
+
+        def chosen(path: Path) -> None:
+            back()
+            self.read(path)
+
+        self.frame.pack_forget()
+        panel = self.choosing = FolderPanel(self.window, self.dat.first_folder(), on_chosen=chosen, on_close=back,
+                                            files=self.dat.FILES)
+        panel.frame.pack(fill="both", expand=True)
+        panel.tree.focus_set()
+
+    def _run(self, work, finished, banner: str) -> None:
+        """work(stop) gives what runs in the background; afterwards the numbers are read anew."""
+        stop = self.stop = threading.Event()
+        self.stop_button.state(["!disabled"])
+        self._refresh()
+        self.stop_button.focus_set()
+
+        def done(outcome, error) -> None:
+            self.stop = None
+            if not self.frame.winfo_exists():
+                return
+            self.window.status.set("")
+            self.set_rows(self.window._wait_for(lambda: self.dat.platform_counts(self.root)))
+            self.tree.focus_set()
+            if error is not None:
+                messagebox.showerror(tr("dat.title"), error, parent=self.window.root)
+            else:
+                finished(outcome)
+
+        self.window._in_background(work(stop), done, banner=banner)
+
+    def stop_work(self) -> None:
+        if self.stop is not None:
+            self.stop.set()
+            self.stop_button.state(["disabled"])
+            self.window.status.set(tr("dat.stopping"))
+
+    def read(self, path: Path, older: bool = False) -> None:
+        def finished(outcome) -> None:
+            text = outcome.message()
+            if outcome.older and not outcome.stopped:
+                if messagebox.askyesno(tr("dat.title"), text + "\n\n" + tr("dat.import_older"), parent=self.window.root):
+                    self.read(path, older=True)
+                    return
+                text = ""
+            if outcome.taken and not outcome.stopped and self.has_lists:
+                self.check(text)
+            elif text:
+                messagebox.showinfo(tr("dat.title"), text, parent=self.window.root)
+
+        self._run(lambda stop: self.dat.import_work(self.root, path, stop, older), finished, tr("dat.reading"))
+
+    def check(self, before: str = "") -> None:
+        """Asks, then checks what has no result yet: all platforms or the chosen one. before: what was just read."""
+        if self.stop is not None:
+            return
+        if not self.has_lists:
+            messagebox.showinfo(tr("dat.title"), tr("dat.no_lists" if self.rows else "dat.no_platforms"),
+                                parent=self.window.root)
+            return
+        plan = self.window._wait_for(lambda: self.dat.check_plan(self.root))
+        text = "\n\n".join(filter(None, (before, plan.message())))
+        if not plan.tasks:
+            messagebox.showinfo(tr("dat.title"), text, parent=self.window.root)
+            return
+        row = self.selected()
+        one = plan.only(row.folders) if row is not None else None
+        buttons = [("dat.check_start", "all"), ("settings.cancel", None)]
+        if one is not None and one.tasks and len(one.tasks) < len(plan.tasks):
+            buttons.insert(1, (tr("dat.check_only", platform=_shown_key(row.folder)), "one"))
+        answer = self.window.ask("question", tr("dat.title"), text, buttons, "all")
+        if answer is not None:
+            self._run(lambda stop: self.dat.check_work(one if answer == "one" else plan, stop),
+                      lambda outcome: messagebox.showinfo(tr("dat.title"), outcome.message(), parent=self.window.root),
+                      tr("dat.patience"))
+
+    def remove(self) -> None:
+        row = self.selected()
+        if self.stop is not None or row is None or not row.lists:
+            return
+        answer = self.window.ask("warning", tr("dat.title"), tr("dat.remove_question", names=", ".join(row.lists)),
+                                 (("dat.remove_one", "one"), ("dat.remove_all", "all"), ("settings.cancel", None)), None)
+        if answer is None:
+            return
+        names = row.lists if answer == "one" else None
+        self.set_rows(self.window._wait_for(lambda: (self.dat.remove_lists(self.root, names),
+                                                     self.dat.platform_counts(self.root))[1]))
+        self.tree.focus_set()
 
 
 # Every open window under the name of its Tk root, so that a question finds the window it belongs to.
@@ -3743,7 +3961,9 @@ class OverviewPanel:
         row = self.rows.get(self.selected())
         return [(tr("overview.merge"), "j", window._merge_key, True),
                 (tr("overview.rename"), "F2", window._rename_key, getattr(row, "can_be_named", False), name_tip(row)),
-                None, (tr("overview.sources"), "", window._sources_key, True), None,
+                None, (tr("overview.sources"), "", window._sources_key, True),
+                (tr("dat.menu"), "", window.open_dat, True),
+                (tr("dat.check_menu"), "", lambda: window.open_dat(check=True), True), None,
                 (tr("keys.short.cleanup_all"), "F12", window.confirm_delete, True),
                 *window.common_entries()]
 
@@ -4323,6 +4543,7 @@ class ReviewWindow:
         self._settings_from_overview = False  # s in the overview: closing the settings goes back there
         self.folder_panel = None
         self.keys_panel = None  # all keys, on F1 or ?
+        self.dat_panel = None  # No-Intro's lists, over the overview
         self.info_panel = None  # the game view (i) or the gamelist report (g)
         self.scrape_stop = None  # the event that stops a run with ScreenScraper, while one runs
         self._reopen_list = False  # what came from ScreenScraper was discarded behind the settings
@@ -4592,7 +4813,8 @@ class ReviewWindow:
         if self.config_loader is not None and self.overview_panel is None and self.review is not None:
             self.status.set(tr("folder.only_overview"))  # in a platform: Esc leads to the overview first
             return
-        if self.overview_panel is not None and (self._questions or self.folder_panel is not None):
+        if self.overview_panel is not None and (self._questions or self.folder_panel is not None
+                                                or self.dat_panel is not None):
             return
         if self._busy is not None or self._batch is not None:
             return  # nothing else while work runs in the background
@@ -5022,6 +5244,8 @@ class ReviewWindow:
             self.overview_panel._fit_columns(self.overview_panel.rows.values())
         if self.golden_panel is not None:
             self.golden_panel.fit_columns()
+        if self.dat_panel is not None:
+            self.dat_panel.fit_columns()
         page = getattr(self.info_panel, "back", None) or self.info_panel
         if page is not None and page.kind == "golden":
             page.grid.later()
@@ -5505,6 +5729,9 @@ class ReviewWindow:
 
     def _quit_key(self) -> None:
         """q goes one step back like Esc, but not while the settings, the folder choice or a question is open."""
+        if self.dat_panel is not None:
+            self.close_dat()
+            return
         if self.edit_panel is not None or (self._golden_busy() and not self._questions):
             return  # q in the form is a letter; outside the fields it does not throw the form away
         if self.info_panel is not None and not self._questions:
@@ -5516,7 +5743,7 @@ class ReviewWindow:
         """The overview is shown, nothing lies on top of it, and no merge, enrichment or cleanup is running."""
         return (self.overview_panel is not None and self.settings_panel is None and self.folder_panel is None
                 and self.keys_panel is None and self.info_panel is None and self.golden_panel is None
-                and not self._questions and self._busy is None)
+                and self.dat_panel is None and not self._questions and self._busy is None)
 
     def _g_key(self) -> None:
         """g: the golden copy, also from a platform and its games (Merkliste 259); in the golden copy one step back."""
@@ -5561,6 +5788,37 @@ class ReviewWindow:
         self._refresh_locks()
         golden.tree.focus_set()
 
+    def open_dat(self, check: bool = False) -> None:
+        """No-Intro's lists in place of the overview (P1); check: asks at once whether to check the files."""
+        from workbench_dat import platform_counts
+
+        if not self._overview_keys_work() or self._batch is not None:
+            return
+        root = self.collection_root
+        rows = self._wait_with_banner(tr("overview.loading"), lambda: platform_counts(root))
+        panel = self.dat_panel = DatPanel(self, rows)
+        self.overview_panel.frame.pack_forget()  # comes back when the page closes
+        panel.frame.pack(fill="both", expand=True)
+        self._refresh_locks()
+        self._grow_to_fit()
+        panel.tree.focus_set()
+        if check:
+            panel.check()
+
+    def close_dat(self) -> None:
+        panel = self.dat_panel
+        if panel is None or panel.stop is not None or self._questions or self._waiting:
+            return
+        if panel.choosing is not None:
+            panel.choosing.close()
+            return
+        self.dat_panel = None
+        panel.frame.destroy()
+        self.overview_panel.frame.pack(fill="both", expand=True)
+        self._refresh_locks()
+        self._fit_bottom_row()
+        self.overview_panel.tree.focus_set()
+
     def _golden_bars(self, golden: bool) -> None:
         """The status bar in the color of the station: yellow on the golden copy's page, blue for the devices, green
         elsewhere."""
@@ -5602,6 +5860,8 @@ class ReviewWindow:
         if not self._way_open():
             return
         self.close_keys()
+        self.close_dat()  # the choice of a file, if it is open
+        self.close_dat()
         while self.info_panel is not None:
             self.close_info()
         if station == workbench_way.COLLECTION:
@@ -6369,7 +6629,8 @@ class ReviewWindow:
         if self._filter_place() in ("games", "device"):
             context = GAMES if self.info_panel.page.selection is None else GAMES_PROFILE
         elif self.info_panel is not None or self.edit_panel is not None or self.profile_form is not None \
-                or self.settings_panel is not None or self.folder_panel is not None or self.keys_panel is not None:
+                or self.settings_panel is not None or self.folder_panel is not None or self.keys_panel is not None \
+                or self.dat_panel is not None:
             context = GAME  # these pages name their own keys
         elif self.golden_panel is not None:
             context = DEVICES if self.golden_panel.devices else GOLDEN
@@ -6412,7 +6673,7 @@ class ReviewWindow:
         if self.keys_panel is not None:
             self.close_keys()
         elif (not self._questions and self.settings_panel is None and self.folder_panel is None
-              and self.edit_panel is None):
+              and self.edit_panel is None and self.dat_panel is None):
             self.open_keys()
         return "break"
 
@@ -6748,7 +7009,8 @@ class ReviewWindow:
         if not self._list_locked():
             return "list"
         if (self.settings_panel is not None or self.folder_panel is not None or self.keys_panel is not None
-                or self.edit_panel is not None or self.profile_form is not None or self._questions):
+                or self.edit_panel is not None or self.profile_form is not None or self.dat_panel is not None
+                or self._questions):
             return None
         if self.info_panel is not None:
             if self.info_panel.kind != "golden":
@@ -8286,7 +8548,9 @@ class ReviewWindow:
             self._questions[-1][1].set(index)
 
     def _focus_after_question(self) -> None:
-        if self.folder_panel is not None:
+        if self.dat_panel is not None:
+            self.dat_panel.tree.focus_set()
+        elif self.folder_panel is not None:
             self.folder_panel.tree.focus_set()
         elif self.settings_panel is not None:
             self.settings_panel.frame.focus_set()
@@ -8303,6 +8567,8 @@ class ReviewWindow:
             self._answer(self._questions[-1][3])
         elif self._golden_busy():
             return
+        elif self.dat_panel is not None:
+            self.close_dat()
         elif self._merge_source is not None and self._overview_keys_work():
             self._merge_source = None
             self.status.set(tr("merge.cancelled"))
