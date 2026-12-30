@@ -562,12 +562,11 @@ class DatStore:
             found.setdefault(rom, {}).setdefault(member, []).append(Sum(*values))
         return found
 
-    def forget_sums(self, folders=None) -> None:
+    def forget_check(self, folder: str) -> None:
+        """For a check from the start: one that is stopped then goes on where it was."""
         with self._db:
-            if folders is None:
-                self._db.execute("DELETE FROM dat_sums")
-            else:
-                self._db.executemany("DELETE FROM dat_sums WHERE folder = ?", [(folder,) for folder in folders])
+            self._db.execute("DELETE FROM dat_sums WHERE folder = ?", (folder,))
+            self._db.execute("DELETE FROM dat_results WHERE folder = ?", (folder,))
 
     def begin(self, folder: str, system: str) -> None:
         """Before a folder is checked: results of other lists and those of files that are gone are dropped."""
@@ -1014,7 +1013,9 @@ def check_work(plan: CheckPlan, stop, load_config):
             tr("dat.checking", platform=shown_key(folder), done=megabytes(done), total=megabytes(total)) + left,
             done, total), stop)
         if not outcome.stopped and is_rule_on(plan.root):
-            outcome.preview = preview_work(plan.root, load_config, stop)(report)
+            found = preview_work(plan.root, load_config, stop, {task.folder for task in plan.tasks})(report)
+            outcome.preview_stopped = stop is not None and stop.is_set()
+            outcome.preview = [] if outcome.preview_stopped else found  # half of it would look like all of it
         return outcome
     return work
 
@@ -1198,8 +1199,9 @@ class PlatformChanges:
     changes: list[RuleChange]
 
 
-def preview(root: Path, config, progress=None, stop=None) -> list[PlatformChanges]:
-    """What the rule changes in every platform, on or off, without changing anything. progress(folder, done, total)."""
+def preview(root: Path, config, progress=None, stop=None, only=None) -> list[PlatformChanges]:
+    """What the rule changes in every platform, on or off, without changing anything. progress(folder, done, total).
+    only: just the platforms these folders belong to."""
     from workbench_db import Collection, folder_path, rule_changes
 
     found = []
@@ -1210,6 +1212,8 @@ def preview(root: Path, config, progress=None, stop=None) -> list[PlatformChange
             "SELECT folder FROM platforms WHERE last_scan IS NOT NULL AND no_games = 0 ORDER BY folder")]
         folders = [folder for folder in folders if (target := collection.merge_target(folder)) is None
                    or not folder_path(root, target).is_dir()]
+        if only is not None:
+            folders = [folder for folder in folders if not only.isdisjoint(collection.members(folder))]
         for done, folder in enumerate(folders):
             if stop is not None and stop.is_set():
                 break
@@ -1221,13 +1225,13 @@ def preview(root: Path, config, progress=None, stop=None) -> list[PlatformChange
     return found
 
 
-def preview_work(root: Path, load_config, stop):
+def preview_work(root: Path, load_config, stop, only=None):
     """work(report) for the background: the preview. load_config: gives the settings the rules go by."""
     def work(report) -> list[PlatformChanges]:
         from workbench_db import shown_key
 
         return preview(root, load_config(), lambda folder, done, total: report(
-            tr("dat.preview_reading", platform=shown_key(folder)), done, total), stop)
+            tr("dat.preview_reading", platform=shown_key(folder)), done, total), stop, only)
     return work
 
 
@@ -1331,6 +1335,7 @@ class CheckPlan:
     bytes: int = 0
     reads: dict[tuple[str, str], int] = field(default_factory=dict)  # (folder, file) -> bytes, of those not known
     unreachable: list[str] = field(default_factory=list)  # folders not there now (a network drive that is off)
+    again: bool = False  # read the files themselves, also where ScreenScraper read them before
 
     def message(self) -> str:
         from workbench_golden import megabytes
@@ -1349,7 +1354,37 @@ class CheckPlan:
 
     def _part(self, tasks: list[Task]) -> "CheckPlan":
         return CheckPlan(self.root, tasks, sum(self.reads.get((task.folder, task.rom), 0) for task in tasks),
-                         self.reads)
+                         self.reads, again=self.again)
+
+
+def check_question(plan: CheckPlan, row: PlatformCounts | None, before: str = "") -> tuple[str, list]:
+    """(what is asked, the choices) before a check: "all", "one" (the chosen platform's open files) or "again" (the
+    chosen platform from the start, once nothing of it is open). No choices: there is nothing to do."""
+    from workbench_db import shown_key
+
+    lines, buttons = [before], []
+    if plan.tasks:
+        buttons.append(("dat.check_start", "all"))
+    if row is not None and row.lists:
+        one = plan.only(row.folders)
+        name = shown_key(row.folder)
+        if one.tasks and len(one.tasks) < len(plan.tasks):
+            buttons.append((tr("dat.check_only", platform=name), "one"))
+        elif row.results and not row.open and not one.tasks:
+            buttons.append((tr("dat.check_again", platform=name), "again"))
+            if plan.tasks:
+                lines.append(tr("dat.platform_done", platform=name))
+    lines.append(plan.message())
+    if buttons:
+        buttons.append(("settings.cancel", None))
+    return "\n\n".join(filter(None, lines)), buttons
+
+
+def chosen_plan(plan: CheckPlan, row: PlatformCounts | None, answer: str) -> CheckPlan:
+    """What an answer to check_question checks."""
+    if answer == "again":
+        return check_plan(plan.root, row.folders, again=True)
+    return plan.only(row.folders) if answer == "one" else plan
 
 
 @dataclass
@@ -1358,7 +1393,8 @@ class CheckOutcome:
     changed: int = 0  # files that are no longer as the last scan saw them
     few: list[str] = field(default_factory=list)  # platforms almost nothing of which is in the list
     stopped: bool = False
-    preview: list = field(default_factory=list)  # PlatformChanges, while the rule is on
+    preview: list = field(default_factory=list)  # PlatformChanges of what was checked, while the rule is on
+    preview_stopped: bool = False  # everything is checked, only the look at the choice was stopped
 
     def message(self) -> str:
         count = self.results.get
@@ -1370,6 +1406,8 @@ class CheckOutcome:
         if self.changed:
             lines.append(tr("dat.changed_since", count=self.changed))
         lines += [tr("dat.few_matches", platform=folder) for folder in self.few]
+        if self.preview_stopped:
+            lines.append(tr("dat.preview_stopped", button=tr("dat.preview")))
         if self.preview:
             lines.append(tr("dat.preview_after_check", count=sum(len(item.changes) for item in self.preview)))
         return "\n".join(lines)
@@ -1377,16 +1415,14 @@ class CheckOutcome:
 
 def check_plan(root: Path, folders=None, again: bool = False) -> CheckPlan:
     """The files without a result, from the last scan: nothing is read. folders: only these; again: all files anew,
-    also those whose checksums are known."""
+    also those whose checksums are known; their results are forgotten at once."""
     from workbench_db import Collection, folder_path, shown_key
 
-    plan = CheckPlan(Path(root))
+    plan = CheckPlan(Path(root), again=again)
     with Collection(root) as collection:
         if not has_lists(collection):
             return plan
         store = DatStore(collection)
-        if again:
-            store.forget_sums(folders)
         for folder, system in sorted(_systems(collection).items(), key=lambda item: item[0].casefold()):
             if folders is not None and folder not in folders or not store.lists_of(system):
                 continue
@@ -1398,6 +1434,8 @@ def check_plan(root: Path, folders=None, again: bool = False) -> CheckPlan:
             if not folder_path(plan.root, folder).is_dir():
                 plan.unreachable.append(shown_key(folder))
                 continue
+            if again:
+                store.forget_check(folder)
             known = store.known_sums(folder)
             plan.tasks += sorted(tasks, key=lambda task: task.rom.casefold())
             plan.reads |= {(folder, task.rom): task.size for task in tasks
@@ -1521,7 +1559,7 @@ class _Check:
                 return None
             if path.suffix.casefold() == ".zip":
                 return self.check_zip(task, path, known)
-            if not _is_read(known) and (kept := self.store.scraper_sum(task)):
+            if not self.plan.again and not _is_read(known) and (kept := self.store.scraper_sum(task)):
                 known = {"": [kept]}  # ScreenScraper read it before; only the file as it is
                 hit = hit_of(self.store, task.system, known[""], _stem(task.rom))
                 if hit is not None:

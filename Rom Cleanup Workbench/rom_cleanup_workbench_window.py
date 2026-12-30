@@ -549,19 +549,16 @@ class DatPanel:
                                 parent=self.window.root)
             return
         plan = self.window._wait_for(lambda: self.dat.check_plan(self.root))
-        text = "\n\n".join(filter(None, (before, plan.message())))
-        if not plan.tasks:
+        row = self.selected()
+        text, buttons = self.dat.check_question(plan, row, before)
+        if not buttons:
             messagebox.showinfo(tr("dat.title"), text, parent=self.window.root)
             return
-        row = self.selected()
-        one = plan.only(row.folders) if row is not None else None
-        buttons = [("dat.check_start", "all"), ("settings.cancel", None)]
-        if one is not None and one.tasks and len(one.tasks) < len(plan.tasks):
-            buttons.insert(1, (tr("dat.check_only", platform=_shown_key(row.folder)), "one"))
-        answer = self.window.ask("question", tr("dat.title"), text, buttons, "all")
+        answer = self.window.ask("question", tr("dat.title"), text, buttons, "all" if plan.tasks else None)
         if answer is not None:
-            self._run(lambda stop: self.dat.check_work(one if answer == "one" else plan, stop,
-                                                       self.window.config_loader), self._checked, tr("dat.patience"))
+            chosen = self.window._wait_for(lambda: self.dat.chosen_plan(plan, row, answer))
+            self._run(lambda stop: self.dat.check_work(chosen, stop, self.window.config_loader), self._checked,
+                      tr("dat.patience"))
 
     def _checked(self, outcome) -> None:
         if not outcome.preview:

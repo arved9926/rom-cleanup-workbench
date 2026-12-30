@@ -24385,10 +24385,16 @@ class DatCheckTests(DatCheckBase):
             self.assertEqual(store.file_checksum("nes", "Game 1.nes", stat.st_size, stat.st_mtime_ns), own.sha256)
             self.assertEqual(store.checksums(own.sha256), own)
         # and the other way round: what ScreenScraper read is not read again where the list has it
-        plan = self.dat.check_plan(self.roms, again=True)
+        with contextlib.closing(self.open()) as collection:
+            self.dat.DatStore(collection).forget_check("nes")
+        with self.reads() as read:
+            self.dat.run_check(self.dat.check_plan(self.roms))
+        self.assertEqual((read.call_count, len(self.results())), (1, 5))  # Game 4 is in no list: read for its forms
+        plan = self.dat.check_plan(self.roms, again=True)  # from the start: every file itself
+        self.assertEqual(self.results(), {})
         with self.reads() as read:
             self.dat.run_check(plan)
-        self.assertEqual((read.call_count, len(self.results())), (1, 5))  # Game 4 is in no list: read for its forms
+        self.assertEqual((read.call_count, len(self.results())), (5, 5))
 
     def test_a_title_is_found_without_going_through_all_games(self):
         with contextlib.closing(self.open()) as collection:
@@ -24566,6 +24572,35 @@ class DatWindowTests(DatPageBase):
         self.take(self.pack_file)
         entries["Check against the lists..."][2]()
         self.assertIn("3 files are not checked yet", self.asked[1])
+
+    def test_a_checked_platform_can_be_checked_again(self):
+        """User test 2026-12-30: with nothing of it open, only "All platforms" was offered, without a word why."""
+        self.take(self.pack_file)
+        self.lists(self.entry("Other", b"other"), name="Nintendo - Super Nintendo Entertainment System", number=49)
+        window, panel = self.open_page(answers=["one"])
+        panel.tree.selection_set("nes")
+        panel.check()
+        self.finish(window)
+        self.assertEqual((panel.rows["nes"].open, panel.rows["snes"].open), (0, 1))
+        text, buttons = self.dat.check_question(self.dat.check_plan(self.roms), panel.rows["nes"])
+        self.assertIn("nes is checked completely", text)
+        self.assertEqual([value for _text, value in buttons], ["all", "again", None])
+        window.ask.side_effect = lambda *_values: "again" if _values[0] == "question" else None
+        with mock.patch.object(self.dat, "run_check", wraps=self.dat.run_check) as run:
+            panel.check()
+            self.finish(window)
+        self.assertEqual({task.folder for task in run.call_args[0][0].tasks}, {"nes"})
+        self.assertEqual(len(run.call_args[0][0].tasks), 3)
+        self.assertEqual((panel.rows["nes"].open, panel.rows["snes"].open), (0, 1))
+
+    def test_stopping_the_look_at_the_choice_says_the_check_is_complete(self):
+        self.take(self.pack_file)
+        window, panel = self.open_page(answers=["all"])
+        with mock.patch.object(self.dat, "preview", side_effect=lambda *_values: panel.stop.set() or ["half"]):
+            panel.check()
+            self.finish(window)
+        self.assertIn("The check is complete. Only the preview was stopped", self.asked[-1])
+        self.assertEqual(panel.rows["nes"].open, 0)
 
     def test_only_one_platform(self):
         self.take(self.pack_file)

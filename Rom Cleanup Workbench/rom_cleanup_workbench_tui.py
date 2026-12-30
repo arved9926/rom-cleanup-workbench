@@ -3962,7 +3962,6 @@ class DatScreen(Page):
     def action_check(self, before: str = "") -> None:
         """Asks, then checks what has no result yet: all platforms or the highlighted one."""
         import workbench_dat
-        from workbench_db import shown_key
 
         if self.stop_event is not None:
             return
@@ -3971,15 +3970,11 @@ class DatScreen(Page):
             self.app.show_message("info", title, tr("dat.no_lists" if self.rows else "dat.no_platforms"))
             return
         plan = workbench_dat.check_plan(self.root_folder)
-        text = "\n\n".join(filter(None, (before, plan.message())))
-        if not plan.tasks:
+        row = self.selected()
+        text, buttons = workbench_dat.check_question(plan, row, before)
+        if not buttons:
             self.app.show_message("info", title, text)
             return
-        row = self.selected()
-        one = plan.only(row.folders) if row is not None else None
-        buttons = [("dat.check_start", "all"), ("settings.cancel", None)]
-        if one is not None and one.tasks and len(one.tasks) < len(plan.tasks):
-            buttons.insert(1, (tr("dat.check_only", platform=shown_key(row.folder)), "one"))
 
         def checked(outcome) -> None:
             if outcome.preview:
@@ -3990,10 +3985,11 @@ class DatScreen(Page):
 
         def answered(answer) -> None:
             if answer is not None:
-                self._run(lambda stop: workbench_dat.check_work(one if answer == "one" else plan, stop,
-                                                                self.app.config_loader), checked, tr("dat.patience"))
+                chosen = workbench_dat.chosen_plan(plan, row, answer)
+                self._run(lambda stop: workbench_dat.check_work(chosen, stop, self.app.config_loader), checked,
+                          tr("dat.patience"))
 
-        self.app.ask("question", title, text, buttons, "all", answered)
+        self.app.ask("question", title, text, buttons, "all" if plan.tasks else None, answered)
 
     def action_remove(self) -> None:
         import workbench_dat
