@@ -21,7 +21,7 @@ Convierte varias colecciones de ROM en una sola copia limpia, la copia maestra, 
 
 ## Instalación
 
-Los paquetes listos están en la [última versión publicada](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), en **Assets**. No necesitas Python. `<Version>` es el número, por ejemplo `0.55`.
+Los paquetes listos están en la [última versión publicada](https://github.com/arved9926/rom-cleanup-workbench/releases/latest), en **Assets**. No necesitas Python. `<Version>` es el número, por ejemplo `0.55.1`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ No hacen falta derechos de administrador. También funciona sin el setup: descom
 
 ### Linux
 
-La AppImage es un solo archivo y funciona en PC x86_64, con las distribuciones habituales desde 2022 aproximadamente ([cuáles exactamente](docs/reference.md#installation), en inglés). Incluye tanto la ventana como la versión para terminal. Pon el archivo en una carpeta en la que pueda quedarse, abre allí un terminal e inícialo, aquí para la versión 0.55:
+La AppImage es un solo archivo y funciona en PC x86_64, con las distribuciones habituales desde 2022 aproximadamente ([cuáles exactamente](docs/reference.md#installation), en inglés). Incluye tanto la ventana como la versión para terminal. Pon el archivo en una carpeta en la que pueda quedarse, abre allí un terminal e inícialo, aquí para la versión 0.55.1:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.55-x86_64.AppImage
-./RomCleanupWorkbench-0.55-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55.1-x86_64.AppImage
+./RomCleanupWorkbench-0.55.1-x86_64.AppImage
 ```
 
 En el primer inicio el programa pregunta si debe añadirse al menú del escritorio.
@@ -108,8 +108,9 @@ La mejor forma de conocer el programa es el **tutorial**: la entrada `Rom Cleanu
 | **Onion (Miyoo Mini)** | `FC`, `PS` | una imagen por juego en `Imgs`; sin ports ni ScummVM |
 | **Anbernic Linux** (firmware de fábrica) | `SFC`, `MD`, `PS` | una imagen por juego en `Imgs` |
 | **Anbernic Android** | nombres de ES-DE: `snes`, `genesis` | `gamelists` y `downloaded_media` de ES-DE |
+| **Anbernic Android (RGLauncher)** | como Anbernic Android | `gamelist.xml` e `images` en la carpeta de la plataforma |
 
-Daijišhō y RGLauncher también aceptan las carpetas de Anbernic Android. Los detalles están en el [estudio de los sistemas de destino](docs/target-systems-research.md) y en la [tabla de extensiones](docs/extensions-table.md) (en inglés).
+Daijišhō también acepta las carpetas de Anbernic Android. Los detalles están en el [estudio de los sistemas de destino](docs/target-systems-research.md) y en la [tabla de extensiones](docs/extensions-table.md) (en inglés).
 
 Qué significan `[!]`, `(Rev A)` o una carpeta como `fbneo` se explica en [Qué significan los nombres de ROM y carpetas](docs/rom-names.es.md).
 

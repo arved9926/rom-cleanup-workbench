@@ -914,6 +914,49 @@ def _whole_folder_jobs(root: Path, folder: str, jobs: dict) -> str:
     return name
 
 
+def _daphne_list_job(name: str, jobs: dict) -> None:
+    """The gamelist.xml of a folder with Daphne's games (ace.daphne) goes without the games that are not there and
+    names each only once (Merkliste 315); the rest stays word for word. Its source stays the collection's list."""
+    job = jobs.get(f"{name}/gamelist.xml")
+    if job is None or job.source is None:
+        return
+    there = set()  # every file and folder of the golden folder, as an entry names it
+    for path in jobs:
+        if path.startswith(f"{name}/"):
+            rest = PurePosixPath(path.split("/", 1)[1].casefold())
+            there.update((str(rest), *map(str, rest.parents)))
+    if not any("/" not in path and path.endswith(".daphne") for path in there):
+        return
+    try:
+        text = job.source.read_text(encoding="utf-8-sig")  # one kind of line end, as _compare reads it
+    except (OSError, UnicodeDecodeError):
+        return  # it goes as it is
+    cleaned = _without_missing_games(text, there)
+    if cleaned != text:
+        job.text = cleaned
+
+
+def _without_missing_games(text: str, there: set[str]) -> str:
+    """The gamelist.xml without the entries of games not in there (paths, casefolded); of several for one game the
+    last stays, the one EmulationStation shows. An entry without a path of its own folder is left alone."""
+    from html import unescape
+
+    pattern = re.compile(r"[ \t]*<game(?:\s[^>]*)?>.*?</game>[ \t]*\n?", re.DOTALL)
+    comments = [match.span() for match in re.finditer(r"<!--.*?-->", text, re.DOTALL)]
+    found = []  # (start, end, path)
+    for match in pattern.finditer(text):
+        path = re.search(r"<path>\s*(.*?)\s*</path>", match[0], re.DOTALL)
+        path = unescape(path[1]).replace("\\", "/").removeprefix("./").rstrip("/").casefold() if path else ""
+        if path and not path.startswith(("/", "~")) and ":" not in path \
+                and not any(start < match.end() and match.start() < end for start, end in comments):
+            found.append((*match.span(), path))
+    last = {path: start for start, _end, path in found}
+    for start, end, path in reversed(found):
+        if path not in there or last[path] != start:
+            text = text[:start] + text[end:]
+    return text
+
+
 DONOR_MEDIA_FOLDER = "Donor Media"  # in the game repository: media enriching took from another collection
 SCRAPED_FOLDER = "Scraped"  # in the game repository: media a scraper put into the golden copy, kept for its builds
 
@@ -1312,9 +1355,16 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
     )
     from workbench_numbers import kept_numbers, kept_subfolders
 
-    for number, row in enumerate(rows, 1):
-        if progress:
-            progress(row.folder, number, len(rows))
+    # Only what holds games is counted: a collection can have many times as many folders without any, looked at
+    # quickly every time, and "5 of 194" read as if F12 went through every platform (Merkliste 309).
+    counted = [row for row in rows if row.state not in (OMITTED, NO_GAMES) and (row.holds_games or row.games)]
+    number = 0
+    whole: set[str] = set()  # the golden folders that go as they are
+    for row in rows:
+        if number < len(counted) and row is counted[number]:
+            number += 1
+            if progress:
+                progress(row.folder, number, len(counted))
         if row.state == OMITTED:  # left out (Merkliste 64): what an earlier build copied of it goes
             built.add(row.folder)
             continue
@@ -1323,6 +1373,7 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
             # names the folders: the folder goes as it is too (Merkliste 90)
             plan.platforms.append((row.folder, _whole_folder_jobs(root, row.folder, jobs)))
             built.add(row.folder)
+            whole.add(plan.platforms[-1][1])
             continue
         if not row.has_games and not row.sources and not _real_game_files(folder_path(root, row.folder)):
             # an empty folder or only side files: nothing to copy (game folders such as DOS's count). What an
@@ -1353,6 +1404,8 @@ def _plan_rows(plan: GoldenPlan, root: Path, config, rows, progress, jobs: dict,
             built.add(folder)
         with Collection(root) as collection:
             plan.keys[row.folder] = collection.members_golden_key(row.folder, effective)
+    for name in whole:
+        _daphne_list_job(name, jobs)
 
 
 class _Stamps:
@@ -1459,10 +1512,12 @@ def _compare(plan: GoldenPlan, jobs: dict, own_files: dict, built: set, progress
         plan.jobs.append(job)
         known = stamps.stamp(job.source) if job.text is None and job.source is not None else None
         plan.needed += known[0] if known is not None else job.size()  # from the listing: no question per file
+    # once per folder: asked for every file, a network drive took minutes with the bar at its end (Merkliste 314)
+    away = {folder for folder in {listed[0] for listed in own_files.values()} if source_unreachable(plan.root, folder)}
     for path, (folder, _source, _size, _mtime) in sorted(own_files.items()):
         if path in jobs:
             continue
-        if source_unreachable(plan.root, folder):
+        if folder in away:
             continue  # from an included collection that cannot be reached now: it stays
         if folder in built or not is_folder(folder):
             plan.deletions.append(path)

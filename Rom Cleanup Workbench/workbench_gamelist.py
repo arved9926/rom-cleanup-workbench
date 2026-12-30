@@ -685,12 +685,13 @@ def _link(path: str) -> str:
     return path if Path(path).is_absolute() else "./" + path
 
 
-def build_gamelist(entries: list[dict], provider: list | None, system: str) -> str:
+def build_gamelist(entries: list[dict], provider: list | None, system: str | None) -> str:
     """The text of a gamelist.xml: every game and folder of entries (workbench_db.game_info values).
 
     The <provider> block names RCW and our GitHub page; its other lines stay. Known fields, media
     by category (a file serving two categories is written twice), the id and every further field
     as they were read. Values that are the default are left out, as EmulationStation does.
+    Without a system there is no <provider> block.
     """
     root = ET.Element("gameList")
     lines = [list(item) for item in (provider or [])]
@@ -702,9 +703,10 @@ def build_gamelist(entries: list[dict], provider: list | None, system: str) -> s
         else:
             lines.append([tag, text])
     order = {"system": 0, "software": 1, "web": 2}
-    block = ET.SubElement(root, "provider")
-    for tag, text in sorted(lines, key=lambda line: order.get(line[0], 3)):
-        ET.SubElement(block, tag).text = text
+    if system is not None:
+        block = ET.SubElement(root, "provider")
+        for tag, text in sorted(lines, key=lambda line: order.get(line[0], 3)):
+            ET.SubElement(block, tag).text = text
     for entry in sorted(entries, key=lambda item: (item["kind"] != "folder", item["rom"].casefold())):
         if entry["kind"] not in ("game", "folder"):
             continue

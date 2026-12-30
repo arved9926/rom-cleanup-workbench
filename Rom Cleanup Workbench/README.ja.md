@@ -21,7 +21,7 @@
 
 ## インストール
 
-完成したパッケージは[最新リリース](https://github.com/arved9926/rom-cleanup-workbench/releases/latest)の **Assets** にあります。Python は必要ありません。`<Version>` は `0.55` のような番号を表します。
+完成したパッケージは[最新リリース](https://github.com/arved9926/rom-cleanup-workbench/releases/latest)の **Assets** にあります。Python は必要ありません。`<Version>` は `0.55.1` のような番号を表します。
 
 ### Windows
 
@@ -33,11 +33,11 @@
 
 ### Linux
 
-AppImage は 1 つのファイルで、x86_64 の PC で、2022 年ごろ以降の主なディストリビューションで動きます ([対応する版の詳細](docs/reference.md#installation)、英語)。ウィンドウ版とターミナル版の両方が入っています。ファイルをそのまま置いておけるフォルダーに入れ、そこでターミナルを開いて起動します。次はバージョン 0.55 の例です。
+AppImage は 1 つのファイルで、x86_64 の PC で、2022 年ごろ以降の主なディストリビューションで動きます ([対応する版の詳細](docs/reference.md#installation)、英語)。ウィンドウ版とターミナル版の両方が入っています。ファイルをそのまま置いておけるフォルダーに入れ、そこでターミナルを開いて起動します。次はバージョン 0.55.1 の例です。
 
 ```bash
-chmod +x RomCleanupWorkbench-0.55-x86_64.AppImage
-./RomCleanupWorkbench-0.55-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55.1-x86_64.AppImage
+./RomCleanupWorkbench-0.55.1-x86_64.AppImage
 ```
 
 初回の起動時に、デスクトップのメニューに項目を追加するかどうかをプログラムが尋ねます。
@@ -108,8 +108,9 @@ Windows では新しいセットアップを実行し、Linux では新しいフ
 | **Onion (Miyoo Mini)** | `FC`、`PS` | `Imgs` にゲームごとの画像 1 枚。ports と ScummVM は除く |
 | **Anbernic Linux** (純正ファームウェア) | `SFC`、`MD`、`PS` | `Imgs` にゲームごとの画像 1 枚 |
 | **Anbernic Android** | ES-DE の名前: `snes`、`genesis` | ES-DE の `gamelists` と `downloaded_media` |
+| **Anbernic Android (RGLauncher)** | Anbernic Android と同じ | プラットフォームフォルダー内の `gamelist.xml` と `images` |
 
-Anbernic Android のフォルダーは Daijišhō と RGLauncher でも使えます。詳しくは[ターゲットシステムの調査](docs/target-systems-research.md)と[拡張子の表](docs/extensions-table.md) (英語) にあります。
+Anbernic Android のフォルダーは Daijišhō でも使えます。詳しくは[ターゲットシステムの調査](docs/target-systems-research.md)と[拡張子の表](docs/extensions-table.md) (英語) にあります。
 
 `[!]` や `(Rev A)`、`fbneo` のようなフォルダーの意味は、[ROMとフォルダーの名前の意味](docs/rom-names.ja.md)で説明しています。
 

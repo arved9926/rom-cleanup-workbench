@@ -1592,7 +1592,7 @@ class OverviewScreen(PlatformFilter, Page):
 
     def _show_next_step(self) -> None:
         """The colored button: scan what is not up to date, else sync with the golden copy, else export."""
-        step, number = workbench_way.next_step(self.rows.values())
+        step, number = workbench_way.next_step(self.rows.values(), self.app.way_facts())
         button = self.query_one("#overview-next", Button)
         button.label = Text({
             workbench_way.COLLECTION: _plain(self.app, workbench_way.counted("way.scan", number)),
@@ -1605,7 +1605,7 @@ class OverviewScreen(PlatformFilter, Page):
         self.call_after_refresh(self._wrap_buttons)
 
     def action_next(self) -> None:
-        step, _number = workbench_way.next_step(self.rows.values())
+        step, _number = workbench_way.next_step(self.rows.values(), self.app.way_facts())
         if step == workbench_way.COLLECTION:
             if not self._waiting():
                 self.app.scan_all(self, False, outdated=True)
@@ -2964,6 +2964,10 @@ class GoldenOverviewScreen(StationPage):
     def _to_sync(self) -> int:
         return sum(row.state in ("outdated", "scraped") for row in self.rows.values())
 
+    def _waits_for_sync(self) -> bool:
+        """Every folder is up to date, but a collection only for information was just included (Merkliste 307)."""
+        return bool(self.rows) and not self._to_sync() and workbench_way.waiting(self.app.way_facts())
+
     def action_export(self) -> None:
         """b, p and the blue button: to the devices, and without one to the form that makes it (Merkliste 217)."""
         if self.busy or self.app.deleting:
@@ -3000,16 +3004,17 @@ class GoldenOverviewScreen(StationPage):
 
     def _show_next_step(self) -> None:
         """The colored button: sync what is not up to date, else export."""
-        number = self._to_sync()
+        number, waits = self._to_sync(), self._waits_for_sync()
         button = self.query_one("#golden-next", Button)
         button.label = Text(_with_key(_plain(self.app, workbench_way.counted("way.update", number)), "F12") if number
+                            else _with_key(tr("keys.short.cleanup_all"), "F12") if waits
                             else _with_key(tr("profile.export").rstrip("."), "b"))
-        button.set_class(bool(number), "next-golden")
-        button.set_class(not number, "next-devices")
+        button.set_class(bool(number) or waits, "next-golden")
+        button.set_class(not number and not waits, "next-devices")
         self.call_after_refresh(self._wrap_buttons)
 
     def action_next(self) -> None:
-        if self._to_sync():
+        if self._to_sync() or self._waits_for_sync():
             self.action_sync()
         else:
             self.action_export()
@@ -3146,7 +3151,7 @@ class GoldenOverviewScreen(StationPage):
                      lambda only: self._scrape(logins, only) if only is not None else None)
 
     def _scrape(self, logins, only: str) -> None:
-        from workbench_scrape_run import error_text, load_choice, prepare_run, run_scrape
+        from workbench_scrape_run import error_text, load_check, load_choice, prepare_run, run_scrape
         from workbench_screenscraper import LOGIN, Client
 
         app, title, root = self.app, "ScreenScraper", self.root_folder
@@ -3186,8 +3191,9 @@ class GoldenOverviewScreen(StationPage):
             else:
                 app.show_message("warning" if outcome.error or outcome.disk_error else "info", title, outcome.message())
 
+        check = load_check(app.settings_path)
         self._at_work(stop, tr("scrape.connecting"), lambda report: prepare_run(
-            root, config, client, wanted, language, only or None, report), planned)
+            root, config, client, wanted, language, only or None, report, check), planned)
 
     def _status_text(self) -> str:
         rows = list(self.rows.values())
@@ -3273,7 +3279,6 @@ class DevicesScreen(StationPage):
         self.found: dict = {}  # name -> the games of the device the search found
         self.now = None  # the export that runs or has just ended (workbench_export.ExportNow, Merkliste 287)
         self._seen = -1
-        self._step = 0  # where the moving bar stands
 
     def station(self) -> str:
         return workbench_way.DEVICES
@@ -3332,17 +3337,6 @@ class DevicesScreen(StationPage):
             self.fill()
         elif self.now is not None and not self.now.finished:
             self.show_chosen()
-        elif watch.comparing() and not self.busy and not self.app.deleting:
-            self._step += 1
-            self.show_status(self._status_text())
-
-    def _moving(self) -> str:
-        """The bar in the status line that moves while devices are compared (Merkliste 292)."""
-        room, full = 12, 4
-        at = self._step % (2 * (room - full))
-        at = min(at, 2 * (room - full) - at)  # to the right and back
-        mark, empty = ("#", ".") if getattr(self.app, "ascii", False) else ("█", "░")
-        return empty * at + mark * full + empty * (room - full - at)
 
     def follow(self, now) -> None:
         """An export begins: it is shown below the table until something else is done here; None: no more."""
@@ -3467,10 +3461,8 @@ class DevicesScreen(StationPage):
         if device is None:
             return "" if self.profiles else tr("way.profiles_none")
         if device.online is False or device.other:
-            text = _plain(self.app, f"{device.name}: {place_text(device)}")
-        else:
-            text = _plain(self.app, " · ".join(text for text in (status_text(device), place_text(device)) if text))
-        return f"{self._moving()}  {text}" if self.app.device_watch().comparing() else text
+            return _plain(self.app, f"{device.name}: {place_text(device)}")
+        return _plain(self.app, " · ".join(text for text in (status_text(device), place_text(device)) if text))
 
     def show_chosen(self) -> None:
         """Below the table and on the button: the device of the cursor."""
@@ -4130,7 +4122,8 @@ class ScreenScraperScreen(Page):
 
     def compose(self) -> ComposeResult:
         from workbench_scrape import FIELDS, MEDIA
-        from workbench_scrape_run import load_account, load_choice, shown_name
+        from workbench_picture import can_look, there
+        from workbench_scrape_run import load_account, load_check, load_choice, shown_name
 
         self.saved = load_account(self.app.settings_path)
         wanted, language = load_choice(self.app.settings_path)
@@ -4158,6 +4151,11 @@ class ScreenScraperScreen(Page):
                 for name in (*FIELDS, *MEDIA):
                     box = DotSwitch(shown_name(name), name in wanted, id=f"scraper-want-{name}", compact=True)
                     yield _plain_radio(box) if getattr(self.app, "ascii", False) else box
+            if there():
+                box = DotSwitch(tr("scrape.check_pictures"), load_check(self.app.settings_path),
+                                id="scraper-check-pictures", compact=True, disabled=not can_look())
+                yield _plain_radio(box) if getattr(self.app, "ascii", False) else box
+                yield Static(tr("scrape.check_note"), classes="scraper-text scraper-note", markup=False)
             yield Static(tr("scrape.language"), classes="scraper-text", markup=False)
             yield Select([(tr("scrape.language_program"), ""), *((name, code) for code, name in LANGUAGE_NAMES.items())],
                          value=language or "", allow_blank=False, id="scraper-language", compact=True)
@@ -4265,7 +4263,8 @@ class ScreenScraperScreen(Page):
             save_account(self.app.settings_path, account)  # both fields emptied: forgets the account
             save_choice(self.app.settings_path,
                         [name for name in (*FIELDS, *MEDIA) if self.query_one(f"#scraper-want-{name}").value],
-                        self.query_one("#scraper-language", Select).value or None)
+                        self.query_one("#scraper-language", Select).value or None,
+                        any(box.value for box in self.query("#scraper-check-pictures")))
         except OSError as error:
             self._show(str(error))
             return
@@ -5214,9 +5213,9 @@ class WorkbenchApp(App):
             self.call_after_refresh(self.action_choose_folder)  # as the window does at the start
         elif self.config_loader is not None and _is_collection(directory):
             self._set_status(tr("overview.loading"))  # shown before the reading begins, which takes seconds
-            self.call_after_refresh(self.open_folder, directory)  # the overview, once the list is built
+            self.call_after_refresh(self.open_folder, directory, True)  # the overview, once the list is built
         else:
-            self.open_folder(directory)  # at once, as before: the analysis starts right away
+            self.open_folder(directory, True)  # at once, as before: the analysis starts right away
 
     def on_unmount(self) -> None:
         if self.config_loader is not None:  # the roms folder in use opens again at the next start
@@ -5226,6 +5225,9 @@ class WorkbenchApp(App):
         if self._scrollbar_renderer is not None:
             ScrollBar.renderer = self._scrollbar_renderer
             self._scrollbar_renderer = None
+        import workbench_lock
+
+        workbench_lock.release()
 
     # Analysis ---------------------------------------------------------------------------------
 
@@ -5870,14 +5872,16 @@ class WorkbenchApp(App):
             return
         self.open_folder(folder)
 
-    def open_folder(self, folder: Path) -> None:
+    def open_folder(self, folder: Path, starting: bool = False) -> None:
         """A game repository or a roms folder opens its overview; any other folder is refused with a note.
 
         A roms folder without a game repository first gets one (a question). A platform folder of a
         collection opens as part of it, so that q and Esc lead to its overview. The next start without
         a folder opens the game repository (its overview).
         """
-        from workbench_db import collection_root, is_collection, originals_of, other_system_message, start_folder
+        from workbench_db import (
+            collection_root, in_use_message, is_collection, originals_of, other_system_message, start_folder,
+        )
 
         if self.config_loader is not None:
             refused = other_system_message(folder)  # created under the other operating system (Merkliste 98)
@@ -5898,6 +5902,12 @@ class WorkbenchApp(App):
             if not is_collection(folder) and collection_root(folder) is None:
                 self.show_message("info", tr("repository.title"), tr("folder.no_collection", folder=folder),
                                   then=lambda _answer: self._open_folder_choice())
+                return
+            in_use = in_use_message(folder)  # open in another program (Merkliste 313)
+            if in_use is not None:
+                # started twice by mistake: the first one is there, this one goes
+                self.show_message("error", tr("repository.title"), in_use, then=lambda _answer, starting=starting: (
+                    self.exit(return_code=1) if starting else self._open_folder_choice()))
                 return
             if self.config_file is not None:
                 self.config_file.follow(folder)  # the tutorial's settings, or one's own (Merkliste 157)
@@ -6841,6 +6851,13 @@ class WorkbenchApp(App):
 
     # The way: Collection, Golden Copy, Devices ------------------------------------------------
 
+    def way_facts(self) -> tuple | None:
+        """workbench_way.way_facts of the open collection; None where its drive is away."""
+        try:
+            return workbench_way.way_facts(self.collection_root) if self.collection_root is not None else None
+        except OSError:
+            return None
+
     def way_details(self) -> dict[str, str]:
         """What stands at each station; empty for a folder that belongs to no collection."""
         if self.collection_root is None:
@@ -6849,8 +6866,8 @@ class WorkbenchApp(App):
         if rows is None and self._overview_rows is not None and self._overview_rows[0] == self.collection_root:
             rows = self._overview_rows[1]
         try:
-            return workbench_way.details(rows, workbench_way.way_facts(self.collection_root) if rows is not None
-                                         else None, self.device_watch().outdated())
+            return workbench_way.details(rows, self.way_facts() if rows is not None else None,
+                                         self.device_watch().outdated())
         except OSError:  # the drive is away: the page says so itself
             return dict.fromkeys(workbench_way.STATIONS, "")
 

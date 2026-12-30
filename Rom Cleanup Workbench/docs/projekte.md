@@ -4,7 +4,7 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 
 | Nr. | Eingetragen | Projekt | Stand |
 | --- | --- | --- | --- |
-| P1 | 2026-12-20 | [Prüfung gegen DAT-Dateien](#p1-prüfung-gegen-dat-dateien) | auf der Roadmap für 0.60, zuerst nur No-Intro (User 2026-12-21), Konzept fehlt noch |
+| P1 | 2026-12-20 | [Prüfung gegen DAT-Dateien](#p1-prüfung-gegen-dat-dateien) | auf der Roadmap für 0.60, zuerst nur No-Intro (User 2026-12-21); Konzept fertig, für 0.60 entschieden (2026-12-29) |
 | P2 | 2026-12-20 | [Karte mit Medien auffüllen, bis sie voll ist](#p2-karte-mit-medien-auffüllen-bis-sie-voll-ist) | Idee |
 | P3 | 2026-12-26 | [Testsuite für alle wesentlichen Plattformen](#p3-testsuite-für-alle-wesentlichen-plattformen) | Idee, Konzept fehlt noch |
 | P4 | 2026-12-26 | [Spiele in der ganzen Sammlung suchen](#p4-spiele-in-der-ganzen-sammlung-suchen) | gebaut 2026-12-27 im Zweig `new-interface` (P6, Schritt 2) |
@@ -12,6 +12,7 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 | P6 | 2026-12-27 | [Neue Oberfläche: Weg, Suche, Filter](#p6-neue-oberfläche-weg-suche-filter) | beschlossen, wird vor der Beta gebaut (User 2026-12-28) |
 | P7 | 2026-12-28 | [Spiele und Angaben von einem Gerät übernehmen](#p7-spiele-und-angaben-von-einem-gerät-übernehmen) | Idee für später, nicht zum Launch (User 2026-12-28) |
 | P8 | 2026-12-28 | [Mehrere Geräte in einem Zug aktualisieren](#p8-mehrere-geräte-in-einem-zug-aktualisieren) | Idee |
+| P10 | 2026-12-29 | [Spiele auf zwei Speicher eines Geräts verteilen](#p10-spiele-auf-zwei-speicher-eines-geräts-verteilen) | Idee für später, nicht zum Go-Live (User 2026-12-29) |
 
 ## P1: Prüfung gegen DAT-Dateien
 
@@ -24,7 +25,7 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 - Spiele mit falschem Dateinamen sicher erkennen.
 - Auf Wunsch zeigen, was zu einem vollständigen Set fehlt.
 
-**Aussortieren beim Übertragen** (User 2026-12-27): Wenn das Programm weiß, welche Spiele Originale sind, kann es anbieten, alle anderen spätestens beim Übertragen auf das Handheld wegzulassen. Anlass: In vielen Sammlungen stehen bei `nes` zahlreiche Dateien mit „Super Mario“, dem Namen nach meist Hacks. Die Löschwörter (`Hack`, `Remix`) erkennen sie nicht, weil das Wort im Namen fehlt.
+**Aussortieren beim Übertragen** (User 2026-12-27): Wenn das Programm weiß, welche Spiele Originale sind, kann es anbieten, alle anderen spätestens beim Übertragen auf das Handheld wegzulassen. Die Löschwörter (`Hack`, `Remix`) erkennen Hacks nur, wenn das Wort im Namen steht.
 
 - **Drei Gruppen (Vorschlag):** geprüft (Inhalt steht in der Liste); bekannter Name, anderer Inhalt (vermutlich ein Original in schlechter oder veränderter Kopie); unbekannt (Hacks, Übersetzungen, Eigenentwicklungen).
 - **Auswahl im Profil (Vorschlag):** „nur geprüfte Spiele“ oder „ohne unbekannte“. In der Golden Copy bleibt alles, jeder entscheidet je Gerät.
@@ -37,6 +38,12 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 3. „Geprüft“ wird eine Regel bei der Auswahl, und die Golden Copy kann auf Wunsch den Namen aus der DAT-Datei nehmen.
 4. Bericht über fehlende Spiele.
 
+**Für später: Schalter für die geprüften Namen** (User 2026-12-29): Ein Schalter in den Einstellungen legt fest, ob die Golden Copy den Namen aus der Liste übernimmt. Vorgabe ist ja.
+
+- **An:** Eine Datei, deren Inhalt unter anderem Namen in der Liste steht, bekommt den Namen der Liste und heißt „Geprüft“.
+- **Aus:** Sie behält ihren Namen und heißt „Geprüft, anderer Name“.
+- **Vorher zu klären:** Emulatoren suchen Spielstände oft unter dem Namen der Spieldatei. Der Export muss Favorit und Spielzeit beim Umbenennen mitnehmen, und für Spielstände auf dem Gerät braucht es eine Lösung oder einen Hinweis.
+
 **Was dabei gilt**
 
 - Die Sammlung wird weiter nur gelesen. Umbenannt oder umgepackt wird höchstens in der Golden Copy.
@@ -48,7 +55,7 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 - **NES und andere mit Header:** Je nach DAT-Datei zählt der Vorspann der Datei mit oder nicht.
 - **CDs:** Redump prüft `.bin`/`.cue`; für `.chd` und `.pbp` braucht es einen eigenen Weg, oder sie bleiben ungeprüft.
 - **Arcade:** Die DAT-Datei muss zur MAME-Version des Zielgeräts passen, und ein Set besteht aus mehreren Dateien mit Abhängigkeiten. Vorschlag: mit Modulen anfangen, Arcade zuletzt.
-- **Rechte:** DAT-Dateien nicht mitliefern, bevor die Bedingungen der Projekte geklärt sind.
+- **Rechte:** entschieden (User 2026-12-29): Das Programm gibt keine DAT-Dateien weiter. Ein Hinweis, wo man sie bekommt, genügt.
 
 **Abgrenzung:** Kein Ersatz für RomVault. Das Reparieren und Vervollständigen ganzer Sets bleibt dort.
 
@@ -193,3 +200,25 @@ Backlog für größere Vorhaben nach der Public Beta. Hier stehen Ideen, keine Z
 - **Fehler:** Eine volle oder gezogene Karte hält nur den eigenen Export an, die anderen laufen weiter.
 - **Anzeige:** entschieden (User 2026-12-28): keine Gesamtübersicht. Die Seite Geräte bleibt, wie sie ist; wer ein Gerät in der Tabelle wählt, sieht darunter dessen Export.
 - **Sicherheit:** nie zwei Exporte auf dieselbe Karte; die Fragen zu fremden Karten und vielen entfallenden Spielen bleiben je Gerät.
+
+## P10: Spiele auf zwei Speicher eines Geräts verteilen
+
+**Idee** (User 2026-12-29): Manche Handhelds haben zwei Speicher, etwa einen internen und eine SD-Karte, oder zwei Kartenschächte. Das Programm soll die Spiele eines Geräts über beide verteilen, damit der ganze Platz genutzt wird. Nicht für den Go-Live, irgendwann später.
+
+**Wie es heute ist:** Ein Gerät hat ein Ziel. Wer beide Speicher füllen will, legt zwei Geräte an und teilt die Plattformen von Hand auf.
+
+**Vorschlag**
+
+- **Ein Gerät, mehrere Ziele:** Jedes Ziel hat seinen Ordner und eine Grenze, wie viel frei bleiben soll.
+- **Ganze Plattformen verteilen**, nicht einzelne Spiele: Ein Ordner bleibt mit gamelist.xml, Medien und Spielständen zusammen. Eine Plattform, die auf keinen Speicher ganz passt, wird vorher genannt.
+- **Verteilung mit Vorschau:** Das Programm schlägt vor, welche Plattform wohin kommt; jede lässt sich fest einem Speicher zuordnen.
+- **Stabil bleiben:** Beim nächsten Export bleibt jede Plattform, wo sie ist, auch wenn eine andere Aufteilung besser passte. Umziehen nur nach Rückfrage, und erst löschen, wenn die Kopie geprüft ist.
+
+**Vorher zu klären**
+
+- **Was die Geräte können:** Welche Systeme und Frontends lesen Spiele aus zwei Speichern, und wie heißen die Ordner dort? Können sie es nicht, nützt die Verteilung nichts.
+- **Erreichbarkeit:** Der interne Speicher eines Android-Geräts hat am USB-Kabel (MTP) keinen Laufwerksbuchstaben. Es braucht einen Weg dorthin, etwa über das Netzwerk.
+- **Nur ein Speicher ist da:** Ein Export muss auch mit einem der beiden laufen, ohne die Spiele auf dem anderen für gelöscht zu halten.
+- **Spielstände:** Zieht eine Plattform um, müssen Spielstände, Favoriten und Spielzeit mit.
+
+**Verwandt:** P2 (Karte mit Medien auffüllen) rechnet ebenfalls mit dem freien Platz, P8 (mehrere Geräte) ebenfalls mit mehreren Zielen.

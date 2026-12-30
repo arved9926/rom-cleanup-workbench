@@ -1875,7 +1875,7 @@ def _golden_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParse
         print(tr("golden.only_repository"), file=sys.stderr)  # a folder on its own
         return 1
     roms = collection_root(folder) or _collection_in_terminal(folder)
-    if roms is None:
+    if roms is None or _in_use_in_terminal(roms):
         return 1
     try:
         plan = golden_plan(roms, load_config(), scan=True)
@@ -1893,6 +1893,16 @@ def _golden_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentParse
     outcome = run_golden(plan)
     print(outcome.message(plan))
     return 1 if outcome.errors else 0
+
+
+def _in_use_in_terminal(folder: Path) -> bool:
+    """Whether another program has the game repository open; says so. Else it is this program's until the end."""
+    from workbench_db import in_use_message
+
+    message = in_use_message(folder)
+    if message is not None:
+        print(message, file=sys.stderr)
+    return message is not None
 
 
 def _collection_in_terminal(folder: Path) -> Path | None:
@@ -1925,7 +1935,7 @@ def _scan_all_in_terminal(args: argparse.Namespace, parser: argparse.ArgumentPar
     if args.directory is None:
         parser.error("--scan-all needs the game repository or the roms folder")
     roms = _collection_in_terminal(args.directory)
-    if roms is None:
+    if roms is None or _in_use_in_terminal(roms):
         return 1
     finished = scan_all(roms, full=args.full)
     for platform, files, read in finished:
@@ -2059,13 +2069,17 @@ def main(argv: list[str] | None = None) -> int:
         results = open_platform(root, directory, config, progress, rescan=rescan, full=full)
         return Review(results, config, source, collection_root=root, directory=directory)
 
-    if args.scan_all:
-        return _scan_all_in_terminal(args, parser)
-
-    if args.yes:
-        return _golden_in_terminal(args, parser, load_config)
-    if args.report_only:
+    if args.report_only:  # reads only, beside an open window too
         return _run_in_terminal(args, parser, analyze)
+    if args.scan_all or args.yes:
+        import workbench_lock
+
+        try:
+            if args.scan_all:
+                return _scan_all_in_terminal(args, parser)
+            return _golden_in_terminal(args, parser, load_config)
+        finally:
+            workbench_lock.release()
 
     scope = _REVIEW_SCOPES.get(args.review)
     if _use_terminal_version(args):

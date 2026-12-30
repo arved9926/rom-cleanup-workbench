@@ -235,6 +235,10 @@ class Client:
         self._alone: dict = {}  # what is being asked or loaded -> [its lock, how many threads want it]
         self._opener = urllib.request.build_opener(_SameHost, urllib.request.HTTPSHandler(context=secure_context()))
 
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
     def account(self) -> Limits:
         """Checks the credentials and asks what the account may do (ssuserInfos)."""
         self._ask("ssuserInfos.php", {})

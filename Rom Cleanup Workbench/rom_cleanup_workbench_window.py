@@ -680,7 +680,8 @@ class ScreenScraperPanel:
 
     def __init__(self, window: "ReviewWindow", note: str | None = None):
         from workbench_scrape import FIELDS, MEDIA
-        from workbench_scrape_run import load_account, load_choice, shown_name
+        from workbench_picture import can_look, there
+        from workbench_scrape_run import load_account, load_check, load_choice, shown_name
 
         self.window = window
         self.saved = load_account(window.settings_path)
@@ -730,6 +731,11 @@ class ScreenScraperPanel:
                 self.wanted[name] = tk.BooleanVar(frame, name in wanted)
                 ttk.Checkbutton(boxes, text=shown_name(name), variable=self.wanted[name]).grid(
                     row=row, column=column, sticky="w", padx=(0, 40), pady=2)
+        self.check_pictures = tk.BooleanVar(frame, load_check(window.settings_path))
+        if there():
+            ttk.Checkbutton(inner, text=tr("scrape.check_pictures"), variable=self.check_pictures,
+                            state="normal" if can_look() else "disabled").grid(column=0, sticky="w")
+            text(tr("scrape.check_note"), (4, 20), foreground=_LIGHT_GRAY)
         text(tr("scrape.language"), (0, 8))
         self.languages = {tr("scrape.language_program"): None, **{name: code for code, name in LANGUAGE_NAMES.items()}}
         self.language = tk.StringVar(frame, next(name for name, code in self.languages.items() if code == language))
@@ -794,7 +800,7 @@ class ScreenScraperPanel:
         try:
             save_account(self.window.settings_path, account)  # both fields emptied: forgets the account
             save_choice(self.window.settings_path, [name for name, tick in self.wanted.items() if tick.get()],
-                        self.languages[self.language.get()])
+                        self.languages[self.language.get()], self.check_pictures.get())
         except OSError as error:
             self._show(str(error), False)
             return
@@ -1099,6 +1105,9 @@ class GoldenPanel:
         number = sum(row.state in ("outdated", "scraped") for row in self.rows.values())
         if number:
             self.next_button.configure(text=_with_key(workbench_way.counted("way.update", number), "F12"),
+                                       style=_PRIMARY[workbench_way.GOLDEN], command=self.window.confirm_delete)
+        elif self.rows and workbench_way.waiting(self.window._way_facts):  # Merkliste 307
+            self.next_button.configure(text=_with_key(tr("keys.short.cleanup_all"), "F12"),
                                        style=_PRIMARY[workbench_way.GOLDEN], command=self.window.confirm_delete)
         else:
             self.next_button.configure(text=_with_key(tr("profile.export").rstrip("."), "b"),
@@ -1444,28 +1453,11 @@ class DevicesPanel:
         window._enable_gc_when_idle()
 
     def _closed(self) -> None:
-        self._stop_bar()
         self.watch.stop(2)
-
-    def _stop_bar(self) -> None:
-        window = self.window
-        if window._bar_owner is self:  # never the bar of other work
-            window.bottom_progress.stop()
-            window._hide_bar()
-
-    def _move_bar(self) -> None:
-        """The bar at the bottom moves while devices are compared: a minute over the network (Merkliste 292)."""
-        window = self.window
-        if not self.watch.comparing() or window._busy is not None:
-            self._stop_bar()
-        elif not window._bar_on and window.golden_panel is self:
-            window._place_bar()
-            window._bar_owner = self
 
     def _poll(self) -> None:
         if not self.frame.winfo_exists():
             return
-        self._move_bar()
         if self.watch.version != self._seen:
             self._seen = self.watch.version
             self.show()
@@ -3732,7 +3724,7 @@ class OverviewPanel:
 
     def _show_next_step(self) -> None:
         """The colored button: scan what is not up to date, else sync with the golden copy, else export."""
-        step, number = workbench_way.next_step(self.rows.values())
+        step, number = workbench_way.next_step(self.rows.values(), self.window._way_facts)
         if step == workbench_way.DEVICES:  # the page with the profiles, where the export starts
             self.next_button.configure(text=tr("profile.export"), style=_PRIMARY[step],
                                        command=lambda: self.window.go_station(workbench_way.DEVICES))
@@ -4316,6 +4308,8 @@ def _when(moment: str | None) -> str:
 
 
 class ReviewWindow:
+    _starting = False  # while the game repository of the last time opens at the start (Merkliste 313)
+
     def __init__(
         self, analyze, directory: Path | None, scope: str | None = None, settings_path: Path = SETTINGS_PATH,
         config_file=None, config_loader=None, practice: Path | None = None,
@@ -4402,10 +4396,9 @@ class ReviewWindow:
         self.root.bind("<Destroy>", lambda event: _WINDOWS.pop(str(self.root), None) if event.widget is self.root else None,
                        add="+")
 
-        self._way_facts = None  # (collections, profiles) of the overview shown last, for the way on top
+        self._way_facts = None  # way_facts of the overview shown last, for the way on top
         self._bar_on = False  # the bar in the status row belongs to work that runs
         self._gc_later, self._tidied = None, time.monotonic()  # when memory is tidied up again, and when it was
-        self._bar_owner = None  # the page Devices, while only its comparing moves the bar (Merkliste 292)
         self._zoom_steps, self._zoom_waits = 0, False
         self._build_widgets()
         workbench_font.loaded()
@@ -4690,7 +4683,9 @@ class ReviewWindow:
         collection opens as part of it, so that Esc leads to its overview. The next start without a
         folder opens the game repository (its overview).
         """
-        from workbench_db import collection_root, is_collection, originals_of, other_system_message, start_folder
+        from workbench_db import (
+            collection_root, in_use_message, is_collection, originals_of, other_system_message, start_folder,
+        )
 
         if self.config_loader is not None:
             refused = other_system_message(folder)  # created under the other operating system (Merkliste 98)
@@ -4712,6 +4707,15 @@ class ReviewWindow:
             if not is_collection(folder) and collection_root(folder) is None:
                 messagebox.showinfo(tr("repository.title"), tr("folder.no_collection", folder=folder),
                                     parent=self.root)
+                self.directory = None
+                self.status.set(tr("window.choose_folder_status"))
+                return
+            in_use = in_use_message(folder)  # open in another program (Merkliste 313)
+            if in_use is not None:
+                messagebox.showerror(tr("repository.title"), in_use, parent=self.root)
+                if self._starting:  # started twice by mistake: the first one is there, this one goes
+                    self.root.destroy()
+                    return
                 self.directory = None
                 self.status.set(tr("window.choose_folder_status"))
                 return
@@ -5391,6 +5395,14 @@ class ReviewWindow:
         self.tree.bind("<<TreeviewSelect>>", lambda _event: self._drop_separators_from_selection())
         self.tree.bind("<Double-Button-1>", self._file_double_clicked)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.bind("<Destroy>", self._let_go, add="+")
+
+    def _let_go(self, event) -> None:
+        """The window is gone: another program may open the game repository."""
+        if event.widget is self.root:
+            import workbench_lock
+
+            workbench_lock.release()
 
     def _bind_search_entry(self) -> None:
         # Without the window's bindtag, typing an "x" or "k" here cannot change a deletion mark.
@@ -5762,7 +5774,8 @@ class ReviewWindow:
         panel = self.golden_panel
         self.devices_search.set("")
         panel.set_profiles(load_profiles(self.collection_root), profile.name)
-        self._way_facts = ((self._way_facts or (1, 0))[0], len(panel.profiles))
+        self._way_facts = ((self._way_facts or (1, 0))[0], len(panel.profiles),
+                           workbench_way.waiting(self._way_facts))
         panel.check(profile.name)
         self._refresh_way()  # the number of profiles on top (Merkliste 245)
         self.status.set(tr("profile.saved", name=profile.name))
@@ -5784,7 +5797,8 @@ class ReviewWindow:
             return
         delete_profile(self.collection_root, name)
         panel.set_profiles(load_profiles(self.collection_root))
-        self._way_facts = ((self._way_facts or (1, 0))[0], len(panel.profiles))
+        self._way_facts = ((self._way_facts or (1, 0))[0], len(panel.profiles),
+                           workbench_way.waiting(self._way_facts))
         panel.check("")
         self._refresh_way()
         self.status.set(tr("profile.deleted", name=name))
@@ -5967,7 +5981,7 @@ class ReviewWindow:
 
     def _scrape(self, logins, only: str) -> None:
         """The folder only, or all of them (""), with this account."""
-        from workbench_scrape_run import error_text, load_choice, prepare_run, run_scrape
+        from workbench_scrape_run import error_text, load_check, load_choice, prepare_run, run_scrape
         from workbench_screenscraper import LOGIN, Client
 
         title, root, okay = "ScreenScraper", self.collection_root, (("dialog.ok", True),)
@@ -6021,7 +6035,8 @@ class ReviewWindow:
                 self.golden_panel.tree.focus_set()
 
         self.scrape_stop = stop
-        self._in_background(lambda report: prepare_run(root, config, client, wanted, language, only or None, report),
+        check = load_check(self.settings_path)
+        self._in_background(lambda report: prepare_run(root, config, client, wanted, language, only or None, report, check),
                             planned, banner=tr("scrape.connecting"))
 
     def _refresh_golden_states(self, config, folders) -> None:
@@ -7421,7 +7436,7 @@ class ReviewWindow:
         bar = self.bottom_progress
         bar.stop()
         bar.configure(mode="determinate" if counting else "indeterminate", value=0, maximum=1 if counting else 100)
-        self._bar_on, self._bar_owner = True, None
+        self._bar_on = True
         self._fit_folder_text()  # the text of the status comes first, then the bar, then the folder
         bar.lift()
         if not counting:
@@ -7446,7 +7461,7 @@ class ReviewWindow:
             bar.place(in_=self.status_label, relx=1.0, rely=0.5, relwidth="", width=room, anchor="e", x=-12)
 
     def _hide_bar(self) -> None:
-        self._bar_on, self._bar_owner = False, None
+        self._bar_on = False
         self.bottom_progress.place_forget()
         self._fit_folder_text()
 
@@ -8365,9 +8380,19 @@ class ReviewWindow:
             self.status.set(tr("window.choose_folder_status"))
             self.root.after(100, self.choose_directory)
         else:
+            self._starting = True
             self.open_folder(directory)
+            self._starting = False
+            if self._closed():
+                return 1
         self.root.mainloop()
         return 1 if self.had_errors else 0
+
+    def _closed(self) -> bool:
+        try:
+            return not self.root.winfo_exists()
+        except tk.TclError:
+            return True
 
 
 def run_window(analyze, directory: Path | None, scope: str | None = None, config_file=None,

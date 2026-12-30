@@ -332,6 +332,18 @@ def practice_repository(practice: Path, known=()) -> Path | None:
     return None
 
 
+def _in_use(practice: Path) -> str | None:
+    """The message if the practice collection's game repository is open in the program (Merkliste 313)."""
+    import workbench_lock
+    from workbench_db import in_use_message
+
+    repository = practice_repository(practice)
+    try:
+        return in_use_message(repository) if repository is not None else None
+    finally:
+        workbench_lock.release()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Create the practice collection of the tutorial.")
     parser.add_argument("folder", type=Path, nargs="?", default=default_folder(),
@@ -348,6 +360,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if not args.replace:
             print(f"{target} already holds a practice collection. Use --replace to start again.", file=sys.stderr)
+            return 1
+        in_use = _in_use(target)
+        if in_use is not None:  # half of it would be gone before Windows refuses the open files
+            print(in_use, file=sys.stderr)
             return 1
         shutil.rmtree(target)
     build(target, args.language or _default_language())

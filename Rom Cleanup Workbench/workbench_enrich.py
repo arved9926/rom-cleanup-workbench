@@ -617,6 +617,26 @@ def donor_stamp(collection, donor: Path) -> str:
     return collection.files_stamp() + "|" + ";".join(parts)
 
 
+_PAIRED: dict[tuple, frozenset] = {}  # what waiting_platforms found out: listing a donor on a NAS takes a while
+
+
+def waiting_platforms(collection) -> frozenset:
+    """Our platform folders with a partner in a collection that was included only for its information and media and
+    waits for its first F12 (Merkliste 307): which of their games get something, only F12 finds out."""
+    waiting = set()
+    for name, folder in collection.donors():
+        if collection.donor_stamp(name) is not None:
+            continue
+        try:
+            key = (str(collection.root), str(folder), folder.stat().st_mtime_ns)
+        except OSError:  # away: F12 passes it over
+            continue
+        if key not in _PAIRED:
+            _PAIRED[key] = frozenset(collection.key(ours) for ours, _donor in pair_platforms(collection.root, folder)[0])
+        waiting |= _PAIRED[key]
+    return frozenset(waiting)
+
+
 def enrich_from_donors(root: Path, config, progress=None) -> list[tuple[str, int]]:
     """F12 enriches from every collection included only for its information and media (Merkliste 54),
     where it or the own collection changed since the last time: [(name, games enriched)]. One that cannot

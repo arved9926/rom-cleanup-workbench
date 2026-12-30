@@ -34,14 +34,22 @@ def title(station: str) -> str:
     return tr(_TITLES[station])
 
 
-def way_facts(root: Path) -> tuple[int, int]:
-    """(collections: the own one and the included ones, profiles), from the database."""
+def way_facts(root: Path) -> tuple[int, int, bool]:
+    """(collections: the own one and the included ones, profiles, whether F12 has yet to fill from a collection
+    included only for its information and media: Merkliste 307), from the database."""
     from workbench_db import Collection, listed_sources
     from workbench_profiles import load_profiles
 
     with Collection(root) as collection:
         sources, _listed = listed_sources(collection)
-    return 1 + len(sources), len(load_profiles(root))
+        unfilled = any(collection.donor_stamp(name) is None and folder.is_dir()  # away: F12 passes it over
+                       for name, folder in collection.donors())
+    return 1 + len(sources), len(load_profiles(root)), unfilled
+
+
+def waiting(facts) -> bool:
+    """Whether a collection included for its information and media waits for its first F12 (Merkliste 307)."""
+    return bool(facts and len(facts) > 2 and facts[2])
 
 
 def count(value: int) -> str:
@@ -69,25 +77,26 @@ def to_update(rows) -> int:
     return sum(row.golden in ("missing", "outdated", "scraped") for row in _platforms(rows))
 
 
-def next_step(rows) -> tuple[str, int]:
+def next_step(rows, facts: tuple | None = None) -> tuple[str, int]:
     """What the colored button of the overview offers (Merkliste 215): COLLECTION: scan so many platforms; GOLDEN:
-    sync; DEVICES: all is up to date, on to the export. Without a single scanned game it stays with syncing."""
+    sync; DEVICES: all is up to date, on to the export. Without a single scanned game it stays with syncing, as it
+    does while a collection included for its information and media waits for F12 (facts: way_facts)."""
     rows = list(rows)
     if number := to_scan(rows):
         return COLLECTION, number
     if number := to_update(rows):
         return GOLDEN, number
-    return (DEVICES if any(row.golden for row in _platforms(rows)) else GOLDEN), 0
+    return (DEVICES if any(row.golden for row in _platforms(rows)) and not waiting(facts) else GOLDEN), 0
 
 
-def details(rows, facts: tuple[int, int] | None, stale: int = 0) -> dict[str, str]:
+def details(rows, facts: tuple | None, stale: int = 0) -> dict[str, str]:
     """What stands below each station's name; empty while nothing is known (a platform opened directly). stale: so many
     devices an export would change, as far as the page Devices found out."""
     result = dict.fromkeys(STATIONS, "")
     if rows is None:
         return result
     platforms = _platforms(rows)
-    sources, profiles = facts or (1, 0)
+    sources, profiles = (facts or (1, 0))[:2]
     games = sum(row.games or 0 for row in platforms)
     result[COLLECTION] = f'{counted("way.sources", sources)} · {counted("way.games", games)}'
     states = [row.golden for row in platforms if row.golden]
@@ -95,6 +104,8 @@ def details(rows, facts: tuple[int, int] | None, stale: int = 0) -> dict[str, st
         result[GOLDEN] = tr("way.golden_none")
     elif to_update(rows):
         result[GOLDEN] = tr("way.golden_outdated", count=count(to_update(rows)))
+    elif waiting(facts):  # how many platforms get something only F12 finds out
+        result[GOLDEN] = tr("overview.golden.outdated")
     else:
         result[GOLDEN] = tr("way.golden_current")
     result[DEVICES] = counted("way.profiles", profiles) if profiles else tr("way.profiles_none")

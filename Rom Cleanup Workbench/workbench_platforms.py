@@ -169,11 +169,14 @@ BATOCERA = "batocera"
 ANBERNIC_LINUX = "anbernic_linux"
 ANBERNIC_ANDROID = "anbernic_android"
 MUOS = "muos"
+# Anbernic's own launcher on its Android devices (Merkliste 311): Android's folder names, list and pictures in them.
+RGLAUNCHER = "rglauncher"
 # Variants (Merkliste 83): the form of a base, games, media and game information, with folder names of their own.
 RETROPIE = "retropie"
 ONION = "onion"
 BASES = {RETROPIE: BATOCERA, ONION: ANBERNIC_LINUX}
-BACKENDS = (BATOCERA, RETROPIE, ANBERNIC_LINUX, ONION, ANBERNIC_ANDROID, MUOS)  # a variant under its base
+BACKENDS = (BATOCERA, RETROPIE, ANBERNIC_LINUX, ONION, ANBERNIC_ANDROID, RGLAUNCHER,
+            MUOS)  # a variant under its base
 
 
 def base_backend(backend: str) -> str:
@@ -399,6 +402,8 @@ def target_name(system: str, backend: str) -> str | None:
         return MUOS_SYSTEMS[system][0] if system in MUOS_SYSTEMS else None
     if backend == ONION:
         return ONION_SYSTEMS.get(system)
+    if backend == RGLAUNCHER:
+        return target_name(system, ANBERNIC_ANDROID)
     if backend == RETROPIE:
         name = RETROPIE_NAMES.get(system, system)
         return name if name in RETROPIE_FOLDERS else None

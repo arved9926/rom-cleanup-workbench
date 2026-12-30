@@ -27,7 +27,9 @@ Knulli and Batocera get the gamelist.xml and the media in the platform folder, a
 Anbernic's stock Linux one picture per game, Imgs/<ROM name>.png, and no gamelist; Android (ES-DE)
 ES-DE/gamelists/<system>/gamelist.xml and the media in ES-DE/downloaded_media/<system>/<covers, screenshots
 ...>, named like the ROM; muOS the games in ROMS/<folder muOS knows> and box art, preview, a manual that is a text and the
-description in MUOS/info/catalogue/<system>/<box, preview, manual, text>/<ROM name> (Merkliste 80).
+description in MUOS/info/catalogue/<system>/<box, preview, manual, text>/<ROM name> (Merkliste 80); Anbernic's
+RGLauncher (Android) a gamelist.xml with name, description and one picture per game, images/<ROM name>, both
+in the platform folder (Merkliste 311).
 """
 from __future__ import annotations
 
@@ -40,13 +42,13 @@ from pathlib import Path, PurePosixPath
 
 import workbench_cards
 from workbench_platforms import (
-    ANBERNIC_ANDROID, ANBERNIC_LINUX, BACKENDS, BATOCERA, MUOS, ONION, RETROPIE, base_backend, media_root,
-    muos_catalogue, target_name,
+    ANBERNIC_ANDROID, ANBERNIC_LINUX, BACKENDS, BATOCERA, MUOS, ONION, RETROPIE, RGLAUNCHER, base_backend,
+    media_root, muos_catalogue, target_name,
 )
 
 # The folder below the target that holds the platform folders.
 ROOT_FOLDERS = {BATOCERA: "roms", ANBERNIC_LINUX: "Roms", ANBERNIC_ANDROID: "ROMs", MUOS: "ROMS", RETROPIE: "roms",
-                ONION: "Roms"}
+                ONION: "Roms", RGLAUNCHER: "Roms"}
 TARGETS_FOLDER = "Targets"  # in the game repository, beside Golden Copy
 # In the folder of a profile's export: whose it is, and the files that export wrote, so that the next one removes
 # what the profile no longer takes (and nothing else).
@@ -55,7 +57,8 @@ EXPORT_LIST = workbench_cards.CARD_FILE
 MANY_GAMES, MANY_SHARE = 10, 0.25
 # The folder of each target system in Targets (Knulli takes the one of Batocera).
 TARGET_FOLDERS = {BATOCERA: "Batocera", ANBERNIC_LINUX: "Anbernic Linux", ANBERNIC_ANDROID: "Anbernic Android",
-                  MUOS: "muOS", RETROPIE: "RetroPie", ONION: "Onion"}
+                  MUOS: "muOS", RETROPIE: "RetroPie", ONION: "Onion",
+                  RGLAUNCHER: "Anbernic RGLauncher"}
 # Folders of a platform that hold media, not games: the games' media go along by the database instead.
 _MEDIA_FOLDERS = {"media", "downloaded_images", "downloaded_media", "imgs", "art", "artwork"}
 # Anbernic's stock Linux shows one picture per game: the first category a game has, in this order.
@@ -79,6 +82,24 @@ _EMULATOR_PARTS = {"ppsspp", "savedata", "ini"}
 _EXTRA_MEDIA = {"snap", "title", "thumb"}
 # Where a medium from outside the platform folder (ES-DE's downloaded_media) goes for Knulli and Batocera.
 _BATOCERA_FOLDERS = {"video": "videos", "manual": "manuals"}
+
+
+# File types the RGLauncher does not list though its emulators start them: on the card the game gets the other
+# ending of its system (Merkliste 312: of 444 SNES games it showed the 362 that were no .sfc).
+_LAUNCHER_ENDINGS = {"snes": {".sfc": ".smc"}}
+
+
+def _shown_as(backend: str, system: str, relative: str, others) -> str:
+    """The path a game gets in the target so that its launcher lists it. others: the platform's files, casefolded;
+    beside a Game.smc of its own, Game.sfc becomes Game [sfc].smc."""
+    path = PurePosixPath(relative)
+    ending = _LAUNCHER_ENDINGS.get(system, {}).get(path.suffix.casefold()) if backend == RGLAUNCHER else None
+    if ending is None:
+        return relative
+    shown = path.with_name(path.stem + ending)
+    if str(shown).casefold() in others:
+        shown = path.with_name(f"{path.stem} [{path.suffix[1:]}]{ending}")
+    return str(shown)
 
 
 def backend_label(backend: str) -> str:
@@ -253,7 +274,8 @@ class ExportPlan:
                 lines.append(tr("export.foreign", folders=folders, target=str(self.target)))
         if self.clear_others:
             lines.append(tr("export.others", missing=_megabytes(self.missing)))
-        form = {ANBERNIC_LINUX: "picture", ONION: "picture", ANBERNIC_ANDROID: "esde", MUOS: "muos"}.get(
+        form = {ANBERNIC_LINUX: "picture", ONION: "picture", ANBERNIC_ANDROID: "esde", MUOS: "muos",
+                RGLAUNCHER: "launcher"}.get(
             base_backend(self.backend), "gamelist")  # only what this target gets (Merkliste 298)
         lines.append(tr(f"export.rules.{form}", backend=backend_label(self.backend)) + " " + tr("export.rules"))
         return "\n\n".join(lines)
@@ -597,6 +619,7 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             is_start_file(relative) and (chosen is None or relative in chosen[folder])
             and relative not in locked.get(folder, ()) and not unsupported(extensions, name, relative)
             for relative in game_files)
+        others = {relative.casefold() for relative in game_files}
         for relative in game_files:
             if _left_out(relative):
                 continue
@@ -619,10 +642,11 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
             if emulator_file(relative) and not (port_data and "/" in relative):
                 continue  # save games, save states and settings stay out (Merkliste 82); the device's own stay
             if relative in locked.get(folder, ()):
-                if listings.is_file(target / name / relative):
-                    plan.deletions.append(target / name / relative)  # an earlier export put it there
+                for there in {relative, _shown_as(backend, system, relative, others)}:
+                    if listings.is_file(target / name / there):
+                        plan.deletions.append(target / name / there)  # an earlier export put it there
                 continue
-            destination = relative
+            destination = _shown_as(backend, system, relative, others)
             if "/" in relative and relative.split("/", 1)[0] in flat:
                 destination = relative.split("/", 1)[1]
             owner = taken.get(destination.casefold())
@@ -639,7 +663,10 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
                 platform.current += 1
                 continue
             platform.copies.append((relative, destination))
-            if listings.is_file(target / name / destination):
+            before = target / name / relative  # the same game under its old ending (Merkliste 312)
+            if listings.is_file(target / name / destination) or (
+                    PurePosixPath(destination).suffix != PurePosixPath(relative).suffix and before in plan.own
+                    and listings.is_file(before)):
                 platform.replaced.add(relative)
             stat = listings.stat(source_dir / relative)
             platform.size += stat.st_size if stat is not None else 0
@@ -650,7 +677,8 @@ def export_plan(root: Path, backend: str, config, progress=None, profile=None, f
         plan.deletions = sorted(path for path in plan.own if path not in wanted
                                 and not _emulator_path(plan.target, path))
         _plan_old_gamelists(plan)
-        plan.going = (len(games_among(plan, plan.deletions)), len(games_among(plan, plan.own)))
+        # a game that only gets another ending (Merkliste 312) does not go
+        plan.going = (len(games_among(plan, plan.deletions) - games_among(plan, wanted)), len(games_among(plan, plan.own)))
         plan.held = sum(stat.st_size for path in plan.own | wanted if (stat := listings.stat(path)) is not None)
         if not fresh and count_foreign:
             plan.foreign = _foreign(plan, target_step)
@@ -1255,13 +1283,18 @@ def _plan_information(plan: ExportPlan, infos: dict, listings: _Listings, progre
                 _anbernic_picture(plan, platform, rom, media, converting, listings)
             elif plan.backend == MUOS:
                 _muos_media(plan, platform, rom, media, item, converting, listings)
+            elif plan.backend == RGLAUNCHER:
+                picture = _launcher_picture(plan, platform, rom, media, converting, used, listings)
+                gamelists.setdefault(plan.target / platform.target / "gamelist.xml", []).append({
+                    "kind": item["kind"], "rom": rom, "name": item.get("name"), "description": item.get("description"),
+                    "media": {"image": [picture]} if picture else {}})
             else:
                 _esde_media(plan, platform, rom, media, used, listings)
                 gamelists.setdefault(plan.esde / "gamelists" / platform.target / "gamelist.xml",
                                      []).append(entry)
     for path, entries in sorted(gamelists.items()):
         plan.wanted.add(path)
-        text = build_gamelist(entries, None, path.parent.name)
+        text = build_gamelist(entries, None, path.parent.name if plan.backend != RGLAUNCHER else None)
         try:
             existing = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -1333,9 +1366,9 @@ def esde_media(media: dict) -> list:
 
 def exported_media(backend: str, media: dict) -> list:
     """The paths of a game's media ({category: [path]}) an export for backend writes: Knulli and Batocera
-    all, Anbernic Linux one picture, Android (ES-DE) one per ES-DE folder. A profile's size limit counts only
+    all, Anbernic Linux and the RGLauncher one picture, Android (ES-DE) one per ES-DE folder. A profile's size limit counts only
     these (Merkliste 81)."""
-    if base_backend(backend) == ANBERNIC_LINUX:
+    if base_backend(backend) in (ANBERNIC_LINUX, RGLAUNCHER):
         picture = anbernic_picture(media)
         return [picture] if picture is not None else []
     if backend == ANBERNIC_ANDROID:
@@ -1435,6 +1468,29 @@ def _anbernic_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, medi
         platform.no_png += 1
 
 
+_LAUNCHER_PICTURES = (".png", ".jpg", ".jpeg")
+
+
+def _launcher_picture(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, converting: bool, used: dict,
+                      listings: _Listings) -> str | None:
+    """Anbernic's RGLauncher: one picture per game, images/<ROM name>.<png or jpg>, as its gamelist.xml names it; a
+    picture in another format is converted if Pillow is there, else counted as left out (Merkliste 311)."""
+    path = anbernic_picture(media)
+    if path is None:
+        return None
+    source, game = _source_of(plan.root, platform.folder, path), PurePosixPath(rom)
+    suffix = source.suffix.casefold()
+    convert = suffix not in _LAUNCHER_PICTURES
+    if convert and not converting:
+        platform.no_png += 1
+        return None
+    folder, suffix = plan.target / platform.target, ".png" if convert else suffix
+    target = folder / "images" / game.parent / (game.stem + suffix)
+    if used.get(target) not in (None, source):  # Game.sfc and Game.smc, each with a picture of its own
+        target = target.with_name(game.name + suffix)
+    return _add_medium(platform, source, target, used, listings, convert=convert).relative_to(folder).as_posix()
+
+
 def _esde_media(plan: ExportPlan, platform: ExportPlatform, rom: str, media: dict, used: dict,
                 listings: _Listings) -> None:
     """Android with ES-DE: ES-DE/downloaded_media/<system>/<folder>/<ROM name>.<ext>, the first fitting
@@ -1471,7 +1527,7 @@ class ExportOutcome:
         if self.removed:
             text += "\n" + tr("export.removed", count=self.removed)
         if not self.lost and (self.copied or self.converted or self.gamelists or self.removed):
-            text += "\n\n" + tr("export.read_again")  # Merkliste 192
+            text += "\n\n" + tr("export.read_again" if plan.backend != RGLAUNCHER else "export.read_again.launcher")
         if self.errors:
             text += "\n\n" + tr("export.errors", errors="\n".join(self.errors[:20]))
             if len(self.errors) > 20:

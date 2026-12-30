@@ -671,8 +671,17 @@ def _rules_besides(profile) -> list[tuple[str, str]]:
 
 
 def _transferred(profile) -> str:
-    return tr("devices.rule.without", what=", ".join(tr(f"profile.transfer.{name}") for name in profile.leave_out)) \
-        if profile.leave_out else tr("devices.rule.everything")
+    """Whichever list is shorter: what stays behind, or what goes along (Merkliste 317)."""
+    from workbench_profiles import TRANSFERS
+
+    if not profile.leave_out:
+        return tr("devices.rule.everything")
+    kept = [name for name in TRANSFERS if name not in profile.leave_out]
+    if not kept:
+        return tr("devices.rule.name_only")
+    only = len(kept) < len(profile.leave_out)
+    return tr("devices.rule.only" if only else "devices.rule.without",
+              what=", ".join(tr(f"profile.transfer.{name}") for name in (kept if only else profile.leave_out)))
 
 
 def form_text(profile, group: str) -> str:

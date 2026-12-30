@@ -21,6 +21,9 @@ build_file.write_text(workbench_version.describe(program), encoding="utf-8")
 
 access_path, access_module = developer_access.module(workpath)  # ScreenScraper (Merkliste 163, 172)
 
+# a release may come without the network that looks at pictures (workbench_picture.py)
+picture_net = [(str(program / "picture_net.bin"), ".")] if (program / "picture_net.bin").is_file() else []
+
 a = Analysis(
     [str(program / "rom_cleanup_workbench.py")],
     pathex=[str(program)] + access_path,
@@ -30,10 +33,10 @@ a = Analysis(
         "rom_cleanup_workbench_window", "rom_cleanup_workbench_tui", "workbench_db", "workbench_view",
         "workbench_golden", "workbench_menu", "workbench_export", "workbench_profiles", "workbench_gamelist", "workbench_gameview", "workbench_genres",
         "workbench_platforms", "workbench_enrich", "workbench_distribute", "workbench_extension_table",
-        "workbench_extensions", "workbench_keys", "workbench_names", "workbench_names_texts", "workbench_numbers", "workbench_ports", "workbench_regions", "workbench_scrape", "workbench_scrape_run", "workbench_screenscraper", "workbench_state", "workbench_font", "workbench_way", "workbench_tooltip", "workbench_games_page", "workbench_devices", "workbench_cards", "workbench_version", "workbench_filter", "workbench_search", "translations", "make_tutorial_collection",
+        "workbench_extensions", "workbench_keys", "workbench_names", "workbench_names_texts", "workbench_numbers", "workbench_picture", "workbench_ports", "workbench_regions", "workbench_scrape", "workbench_scrape_run", "workbench_screenscraper", "workbench_lock", "workbench_state", "workbench_font", "workbench_way", "workbench_tooltip", "workbench_games_page", "workbench_devices", "workbench_cards", "workbench_version", "workbench_filter", "workbench_search", "translations", "make_tutorial_collection",
         "PIL.Image",
     ] + collect_submodules("textual") + collect_submodules("rich"),
-    datas=collect_data_files("textual") + [(str(program / "icon.png"), "."), (str(program / "fonts"), "fonts"), (str(build_file), ".")],
+    datas=collect_data_files("textual") + [(str(program / "icon.png"), "."), (str(program / "fonts"), "fonts"), *picture_net, (str(build_file), ".")],
     excludes=["test_rom_cleanup_workbench", "run_tests"],
     noarchive=False,
 )

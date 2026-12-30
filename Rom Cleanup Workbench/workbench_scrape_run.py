@@ -146,6 +146,7 @@ def _windows_protection(function: str, data: bytes) -> bytes:
 # What the user wants ---------------------------------------------------------------------------------
 
 _SETTINGS_KEY = "screenscraper"
+CATEGORIES = {"boxart": ("boxart", "box", "cover"), "wheel": ("wheel", "logo", "marquee")}  # the first is shown
 
 
 def load_choice(settings_path: Path) -> tuple[frozenset, str | None]:
@@ -160,9 +161,18 @@ def load_choice(settings_path: Path) -> tuple[frozenset, str | None]:
     return wanted, language if isinstance(language, str) and language in LANGUAGES else None
 
 
-def save_choice(settings_path: Path, wanted, language: str | None) -> None:
+def load_check(settings_path: Path) -> bool:
+    """Whether box art and logos are looked at and fetched anew if they show something else (workbench_picture)."""
+    from workbench_picture import there
+
+    values = _load_settings(Path(settings_path)).get(_SETTINGS_KEY)
+    return there() and isinstance(values, dict) and values.get("check_pictures") is True
+
+
+def save_choice(settings_path: Path, wanted, language: str | None, check: bool = False) -> None:
     _save_settings(Path(settings_path), **{_SETTINGS_KEY: {
-        "wanted": [name for name in (*FIELDS, *MEDIA) if name in wanted], "language": language}})
+        "wanted": [name for name in (*FIELDS, *MEDIA) if name in wanted], "language": language,
+        **({"check_pictures": True} if check else {})}})
 
 
 def languages_of(language: str | None) -> list[str]:
@@ -212,6 +222,7 @@ class ScrapePlan:
     no_system: list = field(default_factory=list)  # folders of no system there
     known_gaps: int = 0  # games with gaps ScreenScraper has nothing for, by the kept answers
     limits: Limits | None = None
+    looking: object = None  # progress(platform, number, count) while pictures are looked at; None: they are not
 
     @property
     def requests(self) -> int:
@@ -230,6 +241,8 @@ class ScrapePlan:
         lacking = Counter(gap for job in self.jobs for gap in job.gaps)
         lines += ["", tr("scrape.lacking")]
         lines += [f"  {shown_name(name)}: {_number(lacking[name])}" for name in (*FIELDS, *MEDIA) if lacking[name]]
+        if doubted := sum(bool((job.info or {}).get("doubted")) for job in self.jobs):
+            lines.append(tr("scrape.doubted", count=_number(doubted)))
         lines += ["", tr("scrape.platforms")]
         lines += [f"  {_shown(folder)}: {_number(count)}"
                   for folder, count in sorted(Counter(job.folder for job in self.jobs).items())]
@@ -275,16 +288,17 @@ def _span(seconds: float) -> str:
 
 
 def scrape_plan(root: Path, config, wanted, languages: list[str], only: str | None = None, progress=None,
-                now=None) -> ScrapePlan:
+                now=None, looking=None) -> ScrapePlan:
     """The kept games of the collection that lack something of wanted. only: one folder of the golden copy.
-    Reads only the database and asks ScreenScraper nothing. progress(platform, number, count)."""
+    Reads only the database and asks ScreenScraper nothing. progress(platform, number, count). looking: the same
+    for the pictures; if given, box art and logos are looked at, and one that shows something else is a gap."""
     from workbench_db import (
         CHANGED, NO_GAMES_STATES, NOT_SCANNED, Collection, golden_target, open_platform, folder_path, overview,
         with_own_settings,
     )
 
     root = Path(root)
-    plan = ScrapePlan(root, frozenset(wanted), languages)
+    plan = ScrapePlan(root, frozenset(wanted), languages, looking=looking)
     rows = [row for row in overview(root, config) if not row.merged_into and not row.parent
             and row.state not in NO_GAMES_STATES and (row.has_games or row.sources)]
     rows = [row for row in rows if only is None or golden_target(row) == only]
@@ -304,17 +318,27 @@ def scrape_plan(root: Path, config, wanted, languages: list[str], only: str | No
 
 
 def prepare_run(root: Path, config, client: Client, wanted, language: str | None, only: str | None,
-                report) -> ScrapePlan | None:
+                report, check: bool = False) -> ScrapePlan | None:
     """The plan with what the account still allows today; None if stopped. report(text, done, total) tells the
-    progress; ValueError with the text to show if ScreenScraper refuses."""
+    progress; ValueError with the text to show if ScreenScraper refuses. check: look at the pictures too."""
+    def looking(platform: str, number: int, count: int) -> None:
+        if client.stopped:
+            raise Stopped
+        report(tr("scrape.looking", platform=_shown(platform), number=_number(number), count=_number(count)), number, count)
+
+
     try:
         client.account()
     except Stopped:
         return None
     except ScreenScraperError as error:
         raise ValueError(error_text(error.kind)) from None
-    plan = scrape_plan(root, config, wanted, languages_of(language), only, lambda platform, number, count: report(
-        tr("scrape.planning", platform=platform, number=number, count=count), number, count))
+    try:
+        plan = scrape_plan(root, config, wanted, languages_of(language), only, lambda platform, number, count: report(
+            tr("scrape.planning", platform=platform, number=number, count=count), number, count),
+            looking=looking if check else None)
+    except Stopped:
+        return None
     plan.limits = client.limits
     return plan
 
@@ -331,6 +355,7 @@ def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, co
     kept_files = {_path_key(entry.path) for result in results for entry in result.keep}
     infos = {folder: collection.game_info(folder) for folder in members}
     by_rom = {folder: {rom.casefold(): info for rom, info in infos[folder].items()} for folder in members}
+    doubts = _Doubts(plan, collection, members, infos, kept_files) if plan.looking else None
     for folder in members:
         directory = folder_path(plan.root, folder)
         system = system_number(folder, collection.assigned_system(folder))
@@ -357,6 +382,8 @@ def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, co
             info = _with_twins(info, folder, item.name, heirs, by_rom)
             info = _with_parts(info, [_with_twins(by_rom[folder].get(name.casefold()), folder, name, heirs, by_rom)
                                       for name in parts.get(item.name, ())])
+            if doubts is not None:
+                info = doubts.of(info, folder)
             gaps = missing(info, plan.wanted)
             if not gaps:
                 continue
@@ -381,6 +408,52 @@ def _plan_platform(plan: ScrapePlan, collection, members: list[str], results, co
             job.requests += len(media)
             job.seconds += sum(_MEDIUM_TIME[name] for name in media)
             plan.jobs.append(job)
+
+
+class _Doubts:
+    """The box art and logos of a platform that show something else (workbench_picture). The user's files stay as
+    they are: such a medium only counts as missing."""
+
+    def __init__(self, plan: ScrapePlan, collection, members: list[str], infos: dict, kept_files: set):
+        from workbench_db import folder_path
+        from workbench_picture import RIGHT, Judge
+
+        self.judge, self.wanted = Judge(collection._db), [name for name in RIGHT if name in plan.wanted]
+        self.folders = {folder: folder_path(plan.root, folder) for folder in members}
+        self.fetched = media_folder(collection).as_posix().casefold() + "/"
+        # all at once, several at a time; what other versions hand over is looked at when its game comes
+        places = [place for folder in members for rom, info in infos[folder].items()
+                  if _path_key(self.folders[folder] / rom) in kept_files
+                  for _name, path in self._shown(info) if (place := self._place(folder, path)) is not None]
+        self.judge.look(places, lambda number, count: plan.looking(members[0], number, count))
+
+    def _shown(self, info: dict | None):
+        """(category, the path of the picture shown for it), without those that came from ScreenScraper."""
+        from workbench_gamelist import is_box_art
+
+        media = (info or {}).get("media") or {}
+        for name in self.wanted:
+            path = next((path for category in CATEGORIES[name] for path in media.get(category, ())), None)
+            if path is None and name == "boxart":
+                path = next(filter(is_box_art, media.get("image", ())), None)
+            if path is not None and not path.casefold().startswith(self.fetched):
+                yield name, path
+
+    def _place(self, folder: str, path: str) -> Path | None:
+        """The file: in the game's folder or, handed over by another version, in that one's."""
+        folders = [self.folders[folder], *(place for name, place in self.folders.items() if name != folder)]
+        return next((place for base in folders if (place := base / path).is_file()), None)
+
+    def of(self, info: dict | None, folder: str) -> dict | None:
+        """The game's information, with "doubted": category -> the path of the picture that is something else."""
+        from workbench_picture import is_right
+
+        doubted = {}
+        for name, path in self._shown(info):
+            place = self._place(folder, path)
+            if place is not None and not is_right(self.judge.look([place])[place], name):
+                doubted[name] = path
+        return dict(info, doubted=doubted) if doubted else info
 
 
 _SHEETS = {".cue", ".ccd", ".gdi"}  # the game of a disc image; its tracks are files beside it

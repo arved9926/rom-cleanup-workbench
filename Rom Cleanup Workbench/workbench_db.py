@@ -350,6 +350,23 @@ def read_repository(folder: Path) -> Repository | None:
     return repository
 
 
+def in_use_message(folder: Path) -> str | None:
+    """Locks the game repository of folder (itself, its roms folder or a platform) for this program; the message
+    if another program has it open (Merkliste 313)."""
+    import workbench_lock
+    from translations import tr
+
+    repository = read_repository(folder) or repository_of(collection_root(folder) or Path(folder))
+    if repository is None:
+        return None
+    other = workbench_lock.take(repository.database)
+    if other is None:
+        return None
+    who = tr("repository.in_use_by", computer=other["computer"], since=str(other.get("since", "?")).replace("T", " ")) \
+        if other.get("computer") else ""
+    return tr("repository.in_use", folder=repository.folder, who=who)
+
+
 def is_repository(folder: Path) -> bool:
     return read_repository(folder) is not None
 
@@ -461,6 +478,7 @@ class Collection:
         folder.mkdir(exist_ok=True)
         self.path = folder / DATABASE_NAME
         self._db = sqlite3.connect(self.path)
+        self.waiting = None  # the platforms a donor waits for (_waits_for_donor)
         self._db.execute("PRAGMA foreign_keys = ON")
         with self._db:
             self._db.executescript(_SCHEMA)
@@ -1478,6 +1496,10 @@ class Collection:
                                                     "ORDER BY category, path", (platform_id,)):
             if rom in info:
                 info[rom]["media"].setdefault(category, []).append(path)
+        for rom, path in self._put_last(platform_id):
+            for paths in info[rom]["media"].values() if rom in info else ():
+                if path in paths:
+                    paths.append(paths.pop(paths.index(path)))
         days = None  # read only where something came from ScreenScraper
         for values in info.values():
             sources = [*values["donor"].values(), *(path for paths in values["media"].values() for path in paths)]
@@ -1485,6 +1507,20 @@ class Collection:
                 days = self.scraper_days() if days is None else days
                 values["scraped"] = scraped_on(sources, days)
         return info
+
+    def put_last(self, folder: str, rom: str, paths: list[str]) -> None:
+        """These media of a game show something else than they should (workbench_picture): from now on every other
+        one of the same category goes before them. The caller commits."""
+        self._db.execute("CREATE TABLE IF NOT EXISTS media_last (platform_id INTEGER, rom TEXT, path TEXT, "
+                         "PRIMARY KEY (platform_id, rom, path))")
+        self._db.executemany("INSERT OR IGNORE INTO media_last VALUES (?, ?, ?)",
+                             [(self._platform_id(folder), rom, path) for path in paths])
+
+    def _put_last(self, platform_id: int) -> list[tuple[str, str]]:
+        try:
+            return self._db.execute("SELECT rom, path FROM media_last WHERE platform_id = ?", (platform_id,)).fetchall()
+        except sqlite3.OperationalError:  # no picture was ever replaced: no such table
+            return []
 
     def scraper_days(self) -> dict[tuple[str, str], str]:
         """(system, game) at ScreenScraper -> when it was asked for last ("2026-12-28T16:36:26")."""
@@ -3356,7 +3392,19 @@ def _overview_row(collection: "Collection", directory: Path, config: Config, sta
                       family)
     row.golden_name = collection.golden_name(row.folder)
     row.golden = golden_state(collection, row, config)
+    if row.golden == "current" and _waits_for_donor(collection, row):
+        row.golden = "outdated"
     return row
+
+
+def _waits_for_donor(collection: "Collection", row: OverviewRow) -> bool:
+    """Whether the next F12 looks for information and media for this platform in a collection just included for them
+    (Merkliste 307). Only what is shown: golden_state stays as it is, so F12 compares no more files for it."""
+    from workbench_enrich import waiting_platforms
+
+    if collection.waiting is None:  # once for all rows
+        collection.waiting = waiting_platforms(collection)
+    return not collection.waiting.isdisjoint((row.folder, *row.sources))
 
 
 def golden_state(collection: "Collection", row: OverviewRow, config: Config) -> str | None:

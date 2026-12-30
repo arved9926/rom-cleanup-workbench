@@ -21,7 +21,7 @@ Turns several ROM collections into one clean copy, the golden copy, and that int
 
 ## Installation
 
-The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.55`.
+The finished packages are with the [latest release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) under **Assets**. You do not need Python for them. `<Version>` stands for the number, such as `0.55.1`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ You need no administrator rights. It also works without the setup: unpack `RomCl
 
 ### Linux
 
-The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.55:
+The AppImage is a single file and runs on x86_64 PCs, under the common distributions from about 2022 on ([which ones exactly](docs/reference.md#installation)). The window and the terminal version are both included. Put the file into a folder where it can stay, open a terminal there and start it, here for version 0.55.1:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.55-x86_64.AppImage
-./RomCleanupWorkbench-0.55-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55.1-x86_64.AppImage
+./RomCleanupWorkbench-0.55.1-x86_64.AppImage
 ```
 
 On the first start the program asks whether it should add itself to the desktop menu.
@@ -108,8 +108,9 @@ The best way to get to know the program is the **tutorial**: the start menu entr
 | **Onion (Miyoo Mini)** | `FC`, `PS` | one picture per game in `Imgs`; no ports, no ScummVM |
 | **Anbernic Linux** (stock firmware) | `SFC`, `MD`, `PS` | one picture per game in `Imgs` |
 | **Anbernic Android** | names of ES-DE: `snes`, `genesis` | `gamelists` and `downloaded_media` of ES-DE |
+| **Anbernic Android (RGLauncher)** | as Anbernic Android | `gamelist.xml` and `images` in the platform folder |
 
-Daijišhō and the RGLauncher take the folders of Anbernic Android too. The details are in the [research on the target systems](docs/target-systems-research.md) and in the [table of file extensions](docs/extensions-table.md).
+Daijišhō takes the folders of Anbernic Android too. The details are in the [research on the target systems](docs/target-systems-research.md) and in the [table of file extensions](docs/extensions-table.md).
 
 What `[!]`, `(Rev A)` or a folder such as `fbneo` mean is explained in [What the names of ROMs and folders mean](docs/rom-names.md).
 

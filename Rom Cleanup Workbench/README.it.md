@@ -21,7 +21,7 @@ Trasforma più raccolte di ROM in un'unica copia pulita, la copia master, e ques
 
 ## Installazione
 
-I pacchetti pronti si trovano nell'[ultima release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) sotto **Assets**. Python non serve. `<Version>` sta per il numero, per esempio `0.55`.
+I pacchetti pronti si trovano nell'[ultima release](https://github.com/arved9926/rom-cleanup-workbench/releases/latest) sotto **Assets**. Python non serve. `<Version>` sta per il numero, per esempio `0.55.1`.
 
 ### Windows
 
@@ -33,11 +33,11 @@ Non servono diritti di amministratore. Funziona anche senza setup: decomprimi `R
 
 ### Linux
 
-L'AppImage è un solo file e funziona sui PC x86_64, con le distribuzioni più diffuse dal 2022 circa in poi ([quali esattamente](docs/reference.md#installation), in inglese). Contiene sia la finestra sia la versione per terminale. Metti il file in una cartella in cui può restare, apri lì un terminale e avvialo, qui per la versione 0.55:
+L'AppImage è un solo file e funziona sui PC x86_64, con le distribuzioni più diffuse dal 2022 circa in poi ([quali esattamente](docs/reference.md#installation), in inglese). Contiene sia la finestra sia la versione per terminale. Metti il file in una cartella in cui può restare, apri lì un terminale e avvialo, qui per la versione 0.55.1:
 
 ```bash
-chmod +x RomCleanupWorkbench-0.55-x86_64.AppImage
-./RomCleanupWorkbench-0.55-x86_64.AppImage
+chmod +x RomCleanupWorkbench-0.55.1-x86_64.AppImage
+./RomCleanupWorkbench-0.55.1-x86_64.AppImage
 ```
 
 Al primo avvio il programma chiede se deve aggiungersi al menu del desktop.
@@ -108,8 +108,9 @@ Il modo migliore per conoscere il programma è il **tutorial**: la voce `Rom Cle
 | **Onion (Miyoo Mini)** | `FC`, `PS` | un'immagine per gioco in `Imgs`; niente port né ScummVM |
 | **Anbernic Linux** (firmware originale) | `SFC`, `MD`, `PS` | un'immagine per gioco in `Imgs` |
 | **Anbernic Android** | nomi di ES-DE: `snes`, `genesis` | `gamelists` e `downloaded_media` di ES-DE |
+| **Anbernic Android (RGLauncher)** | come Anbernic Android | `gamelist.xml` e `images` nella cartella della piattaforma |
 
-Anche Daijišhō e RGLauncher accettano le cartelle di Anbernic Android. I dettagli si trovano nella [ricerca sui sistemi di destinazione](docs/target-systems-research.md) e nella [tabella delle estensioni](docs/extensions-table.md) (in inglese).
+Anche Daijišhō accetta le cartelle di Anbernic Android. I dettagli si trovano nella [ricerca sui sistemi di destinazione](docs/target-systems-research.md) e nella [tabella delle estensioni](docs/extensions-table.md) (in inglese).
 
 Che cosa significano `[!]`, `(Rev A)` o una cartella come `fbneo` è spiegato in [Cosa significano i nomi di ROM e cartelle](docs/rom-names.it.md).
 

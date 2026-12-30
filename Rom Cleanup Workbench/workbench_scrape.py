@@ -195,17 +195,18 @@ def region_codes(file_name: str, config) -> list[str]:
 
 def missing(info: dict | None, wanted=DEFAULT_WANTED) -> list[str]:
     """Which of the wanted fields and media a game lacks; info: its entry of Collection.game_info. What was
-    edited by hand is no gap, also if it was emptied."""
+    edited by hand is no gap, also if it was emptied. info["doubted"]: media that show something else."""
     from workbench_gamelist import is_box_art
 
     info = info or {}
     edited = info.get("edited") or set()
     media = info.get("media") or {}
+    doubted = info.get("doubted") or {}
     have = set(media)
     if isinstance(media, dict) and any(map(is_box_art, media.get("image") or ())):
         have.add("boxart")
     return [name for name in FIELDS if name in wanted and name not in edited and info.get(name) in (None, "")] + [
-        name for name in MEDIA if name in wanted and not have & _SERVED_BY[name]]
+        name for name in MEDIA if name in wanted and (name in doubted or not have & _SERVED_BY[name])]
 
 
 @dataclass
@@ -328,8 +329,9 @@ def fill(client: Client, collection, folder: str, rom: str, answer: Answer, syst
     for category, medium in gift.media.items():
         if path := _load(client, medium, place, answer.game):
             loaded[category] = path
-    have = set((info or {}).get("media") or {})
-    if "boxart" in loaded and "image" not in loaded and not have & _SERVED_BY["image"]:
+    media, doubted = (info or {}).get("media") or {}, (info or {}).get("doubted") or {}
+    pictures = {path for name in _SERVED_BY["image"] & set(media) for path in media[name]}
+    if "boxart" in loaded and "image" not in loaded and pictures <= set(doubted.values()):
         loaded["image"] = loaded["boxart"]  # else the game has no picture in Batocera and Knulli
     gift.media = loaded
     if gift.values or loaded:
@@ -341,6 +343,8 @@ def fill(client: Client, collection, folder: str, rom: str, answer: Answer, syst
             # kept in the repository from the start: discarding then removes the files too
             collection._db.executemany("UPDATE media SET kept_from = path WHERE origin = 'donor' AND path = ? "
                                        "AND kept_from IS NULL", [(path,) for _category, path in paths])
+            if replaced := [doubted[name] for name in loaded if name in doubted]:
+                collection.put_last(folder, rom, replaced)
     return gift
 
 
