@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ctypes
 import gc
+import math
 import os
 import queue
 import threading
@@ -389,6 +390,7 @@ class DatPanel:
             anchor = "e" if column in self.dat.NUMBERS else "w"
             tree.heading(column, text=(_CELL_GAP if column == "list" else "") + tr(f"dat.column.{column}"), anchor=anchor)
             tree.column(column, anchor=anchor, stretch=column == "list")
+        tree.heading("verified", image=window.check_mark())
         tree.tag_configure("without", foreground=_LINE_COLOR)
         tree.grid(row=3, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
@@ -422,11 +424,14 @@ class DatPanel:
 
     def fit_columns(self) -> None:
         font = tkfont.nametofont("TkDefaultFont")
+        mark = self.window.check_mark()
+        self.tree.heading("verified", image=mark)
         cells = [self._cells(row) for row in self.rows.values()]
         names = [tr("dat.column.platform"), *map(_shown_key, self.rows)]
         self.tree.column("#0", width=max(map(font.measure, names)) + 48, stretch=False)
         for index, column in enumerate(self.dat.COLUMNS):
             width = max(font.measure(text) for text in [tr(f"dat.column.{column}"), *(line[index] for line in cells)])
+            width += mark.width() if column == "verified" else 0
             self.tree.column(column, width=width + 24, minwidth=120 if column == "list" else width + 24)
 
     def selected(self):
@@ -1613,9 +1618,6 @@ class GoldenPanel:
 def _sign_png(kind: str, size: int) -> bytes:
     """The sign in front of a device: a dot for the network and a drive, a square for a card, a ring for offline
     (Merkliste 294). Smooth edges, with room to the right."""
-    import struct
-    import zlib
-
     color, shape = _SIGN_LOOKS[kind]
     red, green, blue = (int(color[at:at + 2], 16) for at in (1, 3, 5))
     width, middle, fine = 2 * size, size / 2, 4
@@ -1626,15 +1628,59 @@ def _sign_png(kind: str, size: int) -> bytes:
             return max(abs(x - middle), abs(y - middle)) <= middle * 0.85
         return away <= middle ** 2 and (shape == "dot" or away >= (middle * 0.68) ** 2)
 
-    lines = b"".join(b"\0" + b"".join(bytes((red, green, blue, 255 * sum(
-        inside(x + (a + 0.5) / fine, y + (b + 0.5) / fine) for a in range(fine) for b in range(fine)) // fine ** 2))
-        for x in range(width)) for y in range(size))
+    return _png([[(red, green, blue, 255 * sum(
+        inside(x + (a + 0.5) / fine, y + (b + 0.5) / fine) for a in range(fine) for b in range(fine)) // fine ** 2)
+        for x in range(width)] for y in range(size)])
+
+
+def _png(rows: list) -> bytes:
+    """A PNG file of rows of (red, green, blue, alpha)."""
+    import struct
+    import zlib
 
     def chunk(name: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, size, 8, 6, 0, 0, 0))
+    lines = b"".join(b"\0" + b"".join(map(bytes, row)) for row in rows)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", len(rows[0]), len(rows), 8, 6, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b""))
+
+
+def _check_png(size: int, shown: bool = True) -> bytes:
+    """The mark of a verified file: a cream check in an orange circle with a brown edge, with room to the right.
+    Drawn for each size, so that it stays sharp. shown=False: only its room, so that the names below each other
+    begin at the same place."""
+    width, fine = size + max(size // 3, 4), 4
+    if not shown:
+        return _png([[(0, 0, 0, 0)] * width] * size)
+    brown, orange, cream = (90, 37, 18), (229, 100, 36), (253, 240, 222)
+    points = (0.286, 0.522), (0.426, 0.660), (0.712, 0.369)  # the check, in parts of the circle's width
+
+    def away(x: float, y: float) -> float:
+        """How far from the line of the check."""
+        found = 1.0
+        for (x1, y1), (x2, y2) in zip(points, points[1:]):
+            part = ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / ((x2 - x1) ** 2 + (y2 - y1) ** 2)
+            part = min(max(part, 0), 1)
+            found = min(found, math.hypot(x - x1 - part * (x2 - x1), y - y1 - part * (y2 - y1)))
+        return found
+
+    def color(x: float, y: float):
+        middle = math.hypot(x - 0.5, y - 0.5)
+        if middle > 0.5:
+            return None
+        line = away(x, y)
+        return cream if line <= 0.062 else brown if line <= 0.108 or middle > 0.444 else orange
+
+    def pixel(column: int, row: int) -> tuple:
+        found = [part for a in range(fine) for b in range(fine) if (part := color(
+            (column + (a + 0.5) / fine) / size, (row + (b + 0.5) / fine) / size)) is not None]
+        if not found:
+            return 0, 0, 0, 0
+        return (*(sum(part[index] for part in found) // len(found) for index in range(3)),
+                255 * len(found) // fine ** 2)
+
+    return _png([[pixel(column, row) for column in range(width)] for row in range(size)])
 
 
 def _box(parent, padx: int = 0, pady: int = 0) -> tk.Frame:
@@ -3344,6 +3390,8 @@ class GamePanel:
                 text.insert("end", block[1].upper() + "\n", "heading")
             elif block[0] == "field":
                 text.insert("end", block[1] + ": ", ("label", "value"))
+                if block[3:] == ("verified",):
+                    text.image_create("end", image=self.window.check_mark(), align="center")
                 text.insert("end", block[2] + "\n", "value")
             else:
                 style = {"+": "keep", "-": "marked"}.get(block[1][:1]) if block[0] == "line" else block[0]
@@ -4642,6 +4690,8 @@ class ReviewWindow:
         self.folder_panel = None
         self.keys_panel = None  # all keys, on F1 or ?
         self.dat_panel = None  # No-Intro's lists, over the overview
+        self._check_marks: dict = {}  # (size, shown) -> the mark of a verified file
+        self._marks_shown = False  # whether the platform shown has a list
         self.info_panel = None  # the game view (i) or the gamelist report (g)
         self.scrape_stop = None  # the event that stops a run with ScreenScraper, while one runs
         self._reopen_list = False  # what came from ScreenScraper was discarded behind the settings
@@ -4844,6 +4894,8 @@ class ReviewWindow:
         self._group_ids = {}
         self._games = {}  # heading row -> game
         self._file_ids = {}
+        self._marks_shown = any(entry.checked is not None for result in review.results
+                                for entry in (*result.keep, *result.marked))
         self._files = {}
         for group_index, result in enumerate(review.results):
             self._group_ids[id(result)] = f"g{group_index}"
@@ -5342,6 +5394,7 @@ class ReviewWindow:
             self.overview_panel._fit_columns(self.overview_panel.rows.values())
         if self.golden_panel is not None:
             self.golden_panel.fit_columns()
+        self._fit_marks()
         if self.dat_panel is not None:
             self.dat_panel.fit_columns()
         page = getattr(self.info_panel, "back", None) or self.info_panel
@@ -7412,8 +7465,27 @@ class ReviewWindow:
         self.tree.insert(
             parent, "end", self._file_ids[id(entry)], text=f"{sign} {shown_name(entry, self.directory)}",
             values=("; ".join(notes), format_kb(entry.size()) + _CELL_GAP, "", "", "", ""),
-            tags=self._tags(group_id, *tags),
+            tags=self._tags(group_id, *tags), image=self._mark_of(entry),
         )
+
+    def check_mark(self, shown: bool = True):
+        """The mark of a verified file in the size of the font, or only its room."""
+        size = max(12, round(tkfont.nametofont("TkDefaultFont").metrics("linespace") * 0.8))
+        if (size, shown) not in self._check_marks:
+            self._check_marks[size, shown] = tk.PhotoImage(master=self.root, data=_check_png(size, shown))
+        return self._check_marks[size, shown]
+
+    def _mark_of(self, entry):
+        """What stands before a file: the mark, its room, or nothing on a platform without a list."""
+        from workbench_dat import is_verified
+
+        return self.check_mark(is_verified(entry)) if self._marks_shown else ""
+
+    def _fit_marks(self) -> None:
+        """After another font size."""
+        for row, (_result, entry) in self._files.items():
+            if self.tree.exists(row):
+                self.tree.item(row, image=self._mark_of(entry))
 
     def _show_name_column(self) -> None:
         """The genre column appears when the platform has genres, as wide as its texts. The name from the

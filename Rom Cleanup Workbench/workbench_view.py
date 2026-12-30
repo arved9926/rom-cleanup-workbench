@@ -16,6 +16,7 @@
 
 Both are a list of blocks; each user interface draws them in its own way:
 ("heading", text), ("field", label, value), ("line", text), ("note", text), ("text", a paragraph).
+A field may have a fourth part, "verified": the check mark stands before its value.
 """
 from __future__ import annotations
 

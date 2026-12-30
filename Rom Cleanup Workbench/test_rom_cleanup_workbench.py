@@ -25129,3 +25129,111 @@ class DatRuleTerminalTests(DatRuleBase, unittest.IsolatedAsyncioTestCase):
             app.go_station("collection")
             await self.settle(app, pilot)
             self.assertEqual((app.screen, overview.rows["nes"].golden), (overview, "current"))
+
+
+class DatMarkTests(DatCheckBase):
+    """The check mark before what the lists hold; nothing before the others."""
+
+    analyze = OverviewTerminalBase.analyze
+
+    def setUp(self):
+        super().setUp()
+        self.write("nes", "Good (USA).nes", b"good")
+        self.write("nes", "Mine (USA).nes", b"mine")
+        self.scan()
+
+    def with_list(self):
+        self.lists(self.entry("Good (USA)", b"good"))
+        self.check()
+
+    def window(self):
+        window = OverviewWindowBase.make_window(self, self.roms / "nes")
+        window.show_review(self.analyze(self.roms / "nes"))
+        return window
+
+    def marks(self, window):
+        """file name -> the image before it."""
+        return {entry.path.name: "".join(window.tree.item(row, "image")) for row, (_result, entry) in window._files.items()}
+
+    def test_the_list_marks_verified_files_only(self):
+        self.with_list()
+        window = self.window()
+        self.assertEqual(self.marks(window), {"Good (USA).nes": str(window.check_mark()),
+                                              "Mine (USA).nes": str(window.check_mark(False))})
+        self.assertEqual(window.check_mark().width(), window.check_mark(False).width())
+
+    def test_without_a_list_there_is_no_room_for_it(self):
+        self.assertEqual(set(self.marks(self.window()).values()), {""})
+
+    def test_the_mark_grows_with_the_font(self):
+        self.with_list()
+        window = self.window()
+        before = window.check_mark().height()
+        for _step in range(6):
+            window.change_font_size(1)
+        self.assertGreater(window.check_mark().height(), before)
+        self.assertEqual(self.marks(window)["Good (USA).nes"], str(window.check_mark()))
+
+    def test_the_game_view_marks_the_verified_file(self):
+        self.with_list()
+        window = self.window()
+        for name, shown in (("Good (USA).nes", 1), ("Mine (USA).nes", 0)):
+            row = next(row for row, (_result, entry) in window._files.items() if entry.path.name == name)
+            window.tree.selection_set(row)
+            window.tree.focus(row)
+            window._enter_key()
+            self.assertEqual(len(window.info_panel.text.image_names()), shown, name)
+            window.close_info()
+
+    def test_the_drawing(self):
+        import tkinter
+
+        window = self.window()
+        image = tkinter.PhotoImage(master=window.root, data=self.look(32))
+        self.assertEqual((image.width(), image.height()), (42, 32))
+        self.assertTrue(image.transparency_get(0, 0))
+        self.assertTrue(image.transparency_get(38, 16))
+        orange, cream = image.get(16, 5), image.get(13, 20)
+        self.assertGreater(orange[0], orange[2] + 100)
+        self.assertGreater(min(cream), 200)
+
+    @staticmethod
+    def look(size):
+        import rom_cleanup_workbench_window
+
+        return rom_cleanup_workbench_window._check_png(size)
+
+
+class DatMarkTerminalTests(DatCheckBase, unittest.IsolatedAsyncioTestCase):
+
+    app, settle, analyze = OverviewTerminalBase.app, OverviewTerminalBase.settle, OverviewTerminalBase.analyze
+
+    def setUp(self):
+        super().setUp()
+        try:
+            import rom_cleanup_workbench_tui as tui
+        except ImportError as error:
+            self.skipTest(f"Textual missing: {error}")
+        self.tui = tui
+        self.settings = self.roms.parent / "settings.json"
+        self.write("nes", "Good (USA).nes", b"good")
+        self.write("nes", "Mine (USA).nes", b"mine")
+        self.scan()
+
+    async def test_list_and_game_view(self):
+        from rom_cleanup_workbench_tui import GameTable, _cell, _hanging
+
+        self.lists(self.entry("Good (USA)", b"good"))
+        self.check()
+        app = self.app(self.roms / "nes")
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settle(app, pilot)
+            table = app.query_one("#games", GameTable)
+            names = {entry.path.name: str(table.get_row(key)[0]) for key, (_result, entry) in app.files.items()}
+            self.assertIn("+ ✓ Good (USA).nes", names["Good (USA).nes"])
+            self.assertIn("+   Mine (USA).nes", names["Mine (USA).nes"])
+            await pilot.press("enter")
+            await self.settle(app, pilot)
+            self.assertIn("Good (USA).nes: ✓ Verified", app.screen.text().plain)
+        first, second = _hanging(_cell("    + ✓ A Long Name of a Game (USA).nes"), 26).plain.split("\n")[:2]
+        self.assertEqual(first.index("A Long"), len(second) - len(second.lstrip()))

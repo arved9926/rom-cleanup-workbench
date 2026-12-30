@@ -1208,6 +1208,12 @@ def preview_text(found: list[PlatformChanges], on: bool) -> str:
     return "\n".join(lines)
 
 
+def is_verified(entry) -> bool:
+    """Whether a file gets the check mark: only what the lists hold. The others get no sign, for not being in a list
+    is no fault."""
+    return entry.checked is not None and entry.checked.result in (GOOD, RENAMED)
+
+
 def verdict_text(verdict: Verdict) -> str:
     """The result in words, for the game view."""
     if verdict.result == UNCHECKED:

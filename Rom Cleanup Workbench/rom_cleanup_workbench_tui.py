@@ -253,7 +253,7 @@ def _hanging(cell: Text, width: int) -> Text:
     body = plain.lstrip()
     lead = len(plain) - len(body)
     if body[:2] in ("+ ", "- "):  # a file: continue below the name
-        lead += 2
+        lead += 4 if body[2:4] in ("✓ ", "v ", "  ") else 2  # with the mark of a verified one before it
     prefix, name = plain[:lead], plain[lead:]
     room = max(8, width - lead - 1)
     lines = Text(name).wrap(_MEASURE, room)
@@ -2113,7 +2113,7 @@ class InfoScreen(Page):
     def _plain(self, text: str) -> str:
         if getattr(self.app, "ascii", False):
             for sign, plain in (("◀", "<"), ("★", "*"), ("–", "-"), ("✎", "(e)"), ("⇐", "<="), ("·", "-"),
-                                ("↑", " Up"), ("↓", " Down")):
+                                ("✓", "v"), ("↑", " Up"), ("↓", " Down")):
                 text = text.replace(sign, plain)
         return text
 
@@ -2125,7 +2125,7 @@ class InfoScreen(Page):
                             style=f"bold {green}".strip())
             elif block[0] == "field":
                 text.append("  " + self._plain(block[1]) + ": ", style="bold")
-                text.append(self._plain(block[2]) + "\n")
+                text.append(self._plain(("✓ " if block[3:] == ("verified",) else "") + block[2]) + "\n")
             elif block[0] == "note":
                 text.append("  " + self._plain(block[1]) + "\n", style="#888888")
             else:
@@ -3813,7 +3813,8 @@ class DatScreen(Page):
         chosen = _cursor_key(table)
         table.clear(columns=True)
         for column in ("platform", *workbench_dat.COLUMNS):
-            table.add_column(tr(f"dat.column.{column}"), key=column)
+            mark = ("v " if self.app.ascii else "✓ ") if column == "verified" else ""
+            table.add_column(mark + tr(f"dat.column.{column}"), key=column)
         for row in self.rows.values():
             style = "" if row.lists else "#888888"
             cells = [_padded(text, justify="right") if column in workbench_dat.NUMBERS else _padded(text, style=style)
@@ -5767,6 +5768,12 @@ class WorkbenchApp(App):
         self.files = {}
         self._games = {}
         moved = set()
+        from workbench_dat import is_verified
+
+        # Before a verified file a check mark, before the others its room; nothing on a platform without a list.
+        marks = {True: "v " if self.ascii else "✓ ", False: "  "} if any(
+            entry.checked is not None for result in self.review.results for entry in (*result.keep, *result.marked)) \
+            else {True: "", False: ""}
         rows = []  # (cells, key); collected first, so that the column widths are known before adding
         for place, result in enumerate(self._visible):
             game_index = self._game_numbers[id(result)]
@@ -5803,7 +5810,7 @@ class WorkbenchApp(App):
                     if entry.moved and self.colors16:
                         style = "bold" if color_style.startswith("bold") else ""
                     cells = (
-                        _cell(f"    {sign} {shown_name(entry, self.directory)}", style=style),
+                        _cell(f"    {sign} {marks[is_verified(entry)]}{shown_name(entry, self.directory)}", style=style),
                         _cell(format_kb(entry.size()), justify="right", style=style),
                         _cell("; ".join(notes), style="italic") if notes else "",
                     )
